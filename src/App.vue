@@ -374,7 +374,9 @@ function onDragEnter(event: DragEvent) {
   if (!hasFiles(event) || event.defaultPrevented || donut.busy.value) return
   event.preventDefault()
   if (overEditableSurface(event)) return
-  donut.beginDrag(event.clientX, event.clientY, describeDrag(event.dataTransfer!))
+  // Browsers fire dragenter on every element boundary, so an ongoing drag must not restart.
+  if (donut.phase.value === 'dragging') donut.moveDrag(event.clientX, event.clientY)
+  else donut.beginDrag(event.clientX, event.clientY, describeDrag(event.dataTransfer!))
 }
 
 function onDragOver(event: DragEvent) {
@@ -604,7 +606,6 @@ watch(tasks, (next, previous) => {
       @toggle-left="leftOpen = !leftOpen"
       @toggle-right="rightOpen = !rightOpen"
       @edit="openEditChapter()"
-      @export-chapter="exportCurrentChapter"
       @cancel-edit="guardDirty().then(ok => { if (ok) { authoring = null; editorDirty = false } })"
       @open-manager="openManager('sources')"
       @open-convert="openConvertMenu"

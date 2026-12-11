@@ -27,7 +27,6 @@ const emit = defineEmits<{
   'toggle-left': []
   'toggle-right': []
   edit: []
-  'export-chapter': []
   'cancel-edit': []
   'open-manager': []
   'open-convert': []
@@ -73,16 +72,6 @@ const emit = defineEmits<{
         <span class="top-btn-label">退出编辑</span>
       </button>
       <template v-else-if="canEdit">
-        <button
-          type="button"
-          class="top-btn"
-          aria-label="导出本章节 Markdown"
-          title="导出当前章节为 Markdown（含公式、学习笔记与便利贴）"
-          @click="emit('export-chapter')"
-        >
-          <AppIcon name="download" :size="15" />
-          <span class="top-btn-label">导出 MD</span>
-        </button>
         <button
           type="button"
           class="top-btn top-btn-accent"

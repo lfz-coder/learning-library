@@ -12,21 +12,29 @@ const props = defineProps<{ donut: ConvertDonutController }>()
 const donut = props.donut
 
 const rootRef = ref<HTMLElement>()
+const leaving = ref(false)
+let leaveTimer: number | undefined
+
 const ringCircumference = 2 * Math.PI * donut.geometry.ring
 
 const positions = computed(() =>
   donut.slices.value.map(slice => {
     const { mid } = sliceAngles(slice.index)
     const point = polar(donut.labelRadius, mid)
+    const length = Math.hypot(point.x, point.y) || 1
     return {
       left: `${(DONUT_CENTER + point.x).toFixed(2)}px`,
       top: `${(DONUT_CENTER + point.y).toFixed(2)}px`,
+      // Unit vector pointing away from the centre, so a hovered slice lifts outward.
+      liftX: (point.x / length).toFixed(3),
+      liftY: (point.y / length).toFixed(3),
     }
   }),
 )
 
 const dashOffset = computed(() => ringCircumference * (1 - Math.min(100, Math.max(0, donut.progress.value)) / 100))
 const showRing = computed(() => donut.phase.value === 'converting')
+const centerKey = computed(() => donut.phase.value)
 
 function showPopover() {
   const el = rootRef.value as (HTMLElement & { showPopover?: () => void }) | undefined
@@ -50,8 +58,18 @@ watch(
   () => donut.open.value,
   async open => {
     await nextTick()
-    if (open) showPopover()
-    else hidePopover()
+    if (open) {
+      window.clearTimeout(leaveTimer)
+      leaving.value = false
+      showPopover()
+      return
+    }
+    // Let the ring settle before it disappears.
+    leaving.value = true
+    leaveTimer = window.setTimeout(() => {
+      leaving.value = false
+      hidePopover()
+    }, 170)
   },
 )
 
@@ -60,6 +78,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.clearTimeout(leaveTimer)
   donut.rootEl.value = null
 })
 </script>
@@ -72,10 +91,12 @@ onBeforeUnmount(() => {
     aria-label="转换格式菜单"
     class="convert-donut"
     :class="{
-      visible: donut.open.value,
+      visible: donut.open.value || leaving,
+      'is-leaving': leaving,
       'is-dragging': donut.phase.value === 'dragging',
       'is-busy': donut.phase.value === 'converting',
       'is-error': donut.phase.value === 'error',
+      'has-hover': donut.hoverIndex.value >= 0 && donut.phase.value !== 'converting',
     }"
     :data-mode="donut.mode.value"
     :data-phase="donut.phase.value"
@@ -90,6 +111,7 @@ onBeforeUnmount(() => {
       class="convert-donut-stage"
       :style="{ width: `${donut.size}px`, height: `${donut.size}px` }"
     >
+      <div class="convert-donut-halo" aria-hidden="true" />
       <div class="convert-donut-plate" aria-hidden="true" />
 
       <svg
@@ -98,6 +120,12 @@ onBeforeUnmount(() => {
         aria-hidden="true"
         focusable="false"
       >
+        <defs>
+          <linearGradient id="donut-ring-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" style="stop-color: var(--accent)" />
+            <stop offset="100%" style="stop-color: var(--accent-hover)" />
+          </linearGradient>
+        </defs>
         <path
           v-for="slice in donut.slices.value"
           :key="slice.id"
@@ -109,6 +137,11 @@ onBeforeUnmount(() => {
             'is-active': slice.index === donut.activeIndex.value,
           }"
           :d="slicePath(slice.index)"
+          :style="{
+            '--i': slice.index,
+            '--lx': positions[slice.index].liftX,
+            '--ly': positions[slice.index].liftY,
+          }"
         />
         <circle
           class="convert-donut-ring-track"
@@ -145,7 +178,13 @@ onBeforeUnmount(() => {
         :data-format="slice.id"
         :aria-disabled="!slice.enabled"
         :aria-label="slice.mode === 'ingest' ? `${slice.label}（入库）` : slice.label"
-        :style="positions[slice.index]"
+        :style="{
+          left: positions[slice.index].left,
+          top: positions[slice.index].top,
+          '--i': slice.index,
+          '--lx': positions[slice.index].liftX,
+          '--ly': positions[slice.index].liftY,
+        }"
         @pointerenter="donut.setHover(slice.enabled ? slice.index : -1)"
         @pointerleave="donut.setHover(-1)"
         @focus="donut.setHover(slice.enabled ? slice.index : -1)"
@@ -156,15 +195,19 @@ onBeforeUnmount(() => {
       </button>
 
       <div class="convert-donut-center" aria-live="polite">
-        <strong class="convert-donut-title">{{ donut.title.value }}</strong>
-        <span v-if="donut.subtitle.value" class="convert-donut-sub">{{ donut.subtitle.value }}</span>
-        <span v-if="donut.hint.value && donut.phase.value === 'choose'" class="convert-donut-hint">
-          {{ donut.hint.value }}
-        </span>
-        <div v-if="donut.phase.value === 'error'" class="convert-donut-actions">
-          <button type="button" class="convert-donut-action" @click="donut.retry()">重试</button>
-          <button type="button" class="convert-donut-action" @click="donut.close()">关闭</button>
-        </div>
+        <Transition name="donut-center" mode="out-in">
+          <div :key="centerKey" class="convert-donut-center-body">
+            <strong class="convert-donut-title">{{ donut.title.value }}</strong>
+            <span v-if="donut.subtitle.value" class="convert-donut-sub">{{ donut.subtitle.value }}</span>
+            <span v-if="donut.hint.value && donut.phase.value === 'choose'" class="convert-donut-hint">
+              {{ donut.hint.value }}
+            </span>
+            <div v-if="donut.phase.value === 'error'" class="convert-donut-actions">
+              <button type="button" class="convert-donut-action" @click="donut.retry()">重试</button>
+              <button type="button" class="convert-donut-action" @click="donut.close()">关闭</button>
+            </div>
+          </div>
+        </Transition>
       </div>
     </div>
   </div>
