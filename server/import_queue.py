@@ -15,7 +15,7 @@ from .fetching import browser_profile
 from .import_control import BrowserSessionError
 from .import_history import ImportHistory
 from .import_scheduler import ImportJob, ImportScheduler
-from .models import ACTIVE_IMPORT_STATUSES, ImportProgress, SourceConfig
+from .models import ACTIVE_IMPORT_STATUSES, FILE_SOURCE_KIND, ImportProgress, SourceConfig
 from .snapshots import published_attempt
 from .task_store import TaskStore, utc_now
 
@@ -64,6 +64,12 @@ class ImportQueue:
             if task is None:
                 raise LookupError("任务不存在")
             return task
+
+    def track(self, task: ImportProgress) -> dict:
+        """Persist and expose a task owned by another importer (file conversion)."""
+        with self.lock:
+            self._save(task)
+            return self._history[task.task_id]
 
     def metrics(self) -> dict:
         with self.lock:
@@ -122,6 +128,10 @@ class ImportQueue:
     def _recover(self, task: ImportProgress) -> None:
         if task.status == "cancelling":
             task.status, task.message = "cancelled", "已取消"
+        elif isinstance(task.source, dict) and task.source.get("kind") == FILE_SOURCE_KIND:
+            # An upload is staged on disk, not archived, so a restart cannot resume it.
+            task.status, task.message = "failed", "服务重启，请重新上传文件"
+            task.error = "服务重启后无法继续文件转换"
         else:
             try:
                 source = SourceConfig.from_dict(task.source)
@@ -182,6 +192,8 @@ class ImportQueue:
             raise LookupError("任务不存在")
         if task.source_id in self._active:
             raise ImportConflict("此资料源已有导入任务")
+        if isinstance(task.source, dict) and task.source.get("kind") == FILE_SOURCE_KIND:
+            raise ImportConflict("文件导入任务请重新上传文件")
         if task.status not in {"needs_reimport", "failed", "cancelled"}:
             raise ImportConflict("只有失败或已取消的任务可以重试")
         original = SourceConfig.from_dict(task.source)

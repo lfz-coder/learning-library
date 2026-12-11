@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 
 
 ACTIVE_IMPORT_STATUSES = frozenset({"queued", "running", "waiting_login", "cancelling"})
+# Sources created from an uploaded document have no homepage to crawl.
+FILE_SOURCE_KIND = "file"
 
 
 @dataclass(frozen=True)

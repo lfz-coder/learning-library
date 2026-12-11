@@ -15,6 +15,7 @@ from urllib.parse import quote, unquote, parse_qsl
 
 from .chapters import ChapterConflict, Chapters
 from .exporter import export_chapter_markdown, export_source_markdown, export_source_zip
+from .file_import import FileImportService, file_import_enabled
 from .management import manage
 from .live_preview import live_preview
 from .import_control import BrowserSessionError
@@ -28,6 +29,7 @@ STORE = TaskStore(DATA / "tasks.sqlite")
 CHAPTERS = Chapters(STORE, ROOT)
 IMPORT_WORKERS = max(1, min(8, int(os.getenv("IMPORT_WORKERS", "2"))))
 IMPORTS = ImportQueue(STORE, ROOT, workers=IMPORT_WORKERS, manual_login=True)
+FILE_IMPORTS = FileImportService(STORE, ROOT, IMPORTS)
 METRICS = {"requests": 0}
 
 
@@ -106,6 +108,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(200, payload, etag=etag)
             elif method == "GET" and len(parts) == 1:
                 self.send_json(200, IMPORTS.get(parts[0]))
+            elif method == "POST" and parts == ["file"]:
+                if not file_import_enabled():
+                    raise LookupError("文件导入功能未启用")
+                self.send_json(202, FILE_IMPORTS.submit(self.read_json()))
             elif method == "POST" and not parts:
                 data = self.read_json()
                 source = SourceConfig.from_dict(data["source"])
