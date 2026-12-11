@@ -1,0 +1,554 @@
+import DOMPurify from 'dompurify'
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function escapeAttr(text: string): string {
+  return escapeHtml(text).replaceAll('\n', '&#10;').replaceAll('\r', '&#13;')
+}
+
+/**
+ * Compiles lightweight Markdown into clean semantic HTML while keeping
+ * LaTeX math spans ($$...$$, \[...\], \(...\), $...$) verbatim for KaTeX.
+ */
+export function renderMarkdownToHtml(source: string): string {
+  const normalized = source.replace(/\r\n?/g, '\n')
+  const mathTokens: string[] = []
+  const stashMath = (raw: string) => {
+    const idx = mathTokens.length
+    mathTokens.push(raw)
+    return `\uE000MATH${idx}\uE001`
+  }
+
+  // Extract fenced code blocks using a safe line-by-line parser (supports ```, ~~~, and accidental Chinese IME 、、、 / ｀｀｀ fences).
+  const codeBlocks: string[] = []
+  const rawLines = normalized.split('\n')
+  const processedLines: string[] = []
+  const openFenceRe = /^[ \t]*(```|~~~|、、、|｀｀｀)[ \t]*([a-zA-Z0-9_+-]*)[ \t]*$/
+  const closeFenceRe = /^[ \t]*(```|~~~|、、、|｀｀｀)[ \t]*$/
+  let li = 0
+  while (li < rawLines.length) {
+    const openMatch = rawLines[li].match(openFenceRe)
+    if (openMatch) {
+      const lang = (openMatch[2] || '').trim().toLowerCase()
+      const bodyLines: string[] = []
+      li++
+      while (li < rawLines.length && !closeFenceRe.test(rawLines[li])) {
+        bodyLines.push(rawLines[li])
+        li++
+      }
+      if (li < rawLines.length && closeFenceRe.test(rawLines[li])) {
+        li++ // consume closing fence
+      }
+      const idx = codeBlocks.length
+      const cls = lang ? ` class="language-${escapeAttr(lang)}"` : ''
+      const dataLang = lang ? ` data-lang="${escapeAttr(lang)}"` : ''
+      codeBlocks.push(
+        `<div class="code-copy-outer-scaffold"${dataLang}><button type="button" class="code-copy-button" aria-label="复制代码"></button><pre${dataLang}><code${cls}>${escapeHtml(bodyLines.join('\n'))}</code></pre></div>`,
+      )
+      processedLines.push(`\uE000CODE${idx}\uE001`)
+    } else {
+      processedLines.push(rawLines[li])
+      li++
+    }
+  }
+  const withCodePlaceholders = processedLines.join('\n')
+
+  // Protect display & inline LaTeX spans before inline markdown formatting.
+  const protectMath = (text: string): string => {
+    let out = text
+    out = out.replace(/\$\$[\s\S]+?\$\$/g, m => stashMath(m))
+    out = out.replace(/\\\[[\s\S]+?\\\]/g, m => stashMath(m))
+    out = out.replace(/\\\([\s\S]+?\\\)/g, m => stashMath(m))
+    out = out.replace(/(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g, m => stashMath(m))
+    return out
+  }
+
+  const formatInline = (raw: string): string => {
+    const inlineCodes: string[] = []
+    let text = raw.replace(/`([^`\n]+)`/g, (_m, code: string) => {
+      const idx = inlineCodes.length
+      inlineCodes.push(`<code>${escapeHtml(code)}</code>`)
+      return `\uE000ICODE${idx}\uE001`
+    })
+    text = protectMath(text)
+    text = escapeHtml(text)
+    // Images & links
+    text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string, url: string) => `<img src="${url}" alt="${alt}" />`)
+    text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`)
+    // Bold / Italic / Strikethrough (require boundary for __bold__ so Python __init__ is preserved)
+    text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    text = text.replace(/(^|\s)__([^_\n]+)__(?=\s|$|[.,!?;:。，！？；：])/g, '$1<strong>$2</strong>')
+    text = text.replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+    text = text.replace(/(^|\s)_([^_\n]+)_(?=\s|$|[.,!?;:。，！？；：])/g, '$1<em>$2</em>')
+    text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+    // Restore inline code and math (math is HTML-escaped except delimiters so KaTeX reads `<`/`>` safely).
+    text = text.replace(/\uE000ICODE(\d+)\uE001/g, (_m, i: string) => inlineCodes[Number(i)] ?? '')
+    text = text.replace(/\uE000MATH(\d+)\uE001/g, (_m, i: string) => escapeHtml(mathTokens[Number(i)] ?? ''))
+    return text
+  }
+
+  const lines = withCodePlaceholders.split('\n')
+  const blocks: string[] = []
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim()) {
+      i++
+      continue
+    }
+
+    const codeMatch = line.trim().match(/^\uE000CODE(\d+)\uE001$/)
+    if (codeMatch) {
+      blocks.push(codeBlocks[Number(codeMatch[1])] ?? '')
+      i++
+      continue
+    }
+
+    // Horizontal rule
+    if (/^\s*(?:---|\*\*\*|___)\s*$/.test(line)) {
+      blocks.push('<hr />')
+      i++
+      continue
+    }
+
+    // Heading (# .. ####)
+    const heading = line.match(/^(#{1,4})\s+(.+)$/)
+    if (heading) {
+      const level = Math.min(4, Math.max(2, heading[1].length === 1 ? 2 : heading[1].length))
+      blocks.push(`<h${level}>${formatInline(heading[2].trim())}</h${level}>`)
+      i++
+      continue
+    }
+
+    // GFM Pipe Table (header row + separator row like | --- | :---: | ---: |)
+    if (
+      line.includes('|') &&
+      i + 1 < lines.length &&
+      /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1])
+    ) {
+      const splitCells = (row: string) =>
+        row
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split(/(?<!\\)\|/)
+          .map(c => c.replace(/\\\|/g, '|').trim())
+      const headers = splitCells(line)
+      const aligns = splitCells(lines[i + 1]).map(sep => {
+        const left = sep.startsWith(':')
+        const right = sep.endsWith(':')
+        if (left && right) return ' style="text-align:center"'
+        if (right) return ' style="text-align:right"'
+        return ''
+      })
+      i += 2
+      const bodyRows: string[][] = []
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        bodyRows.push(splitCells(lines[i]))
+        i++
+      }
+      const thead = `<thead><tr>${headers.map((h, idx) => `<th${aligns[idx] ?? ''}>${formatInline(h)}</th>`).join('')}</tr></thead>`
+      const tbody = bodyRows.length
+        ? `<tbody>${bodyRows
+            .map(r => `<tr>${headers.map((_, idx) => `<td${aligns[idx] ?? ''}>${formatInline(r[idx] ?? '')}</td>`).join('')}</tr>`)
+            .join('')}</tbody>`
+        : ''
+      blocks.push(`<table>${thead}${tbody}</table>`)
+      continue
+    }
+
+    // Blockquote
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = []
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''))
+        i++
+      }
+      blocks.push(`<blockquote><p>${quoteLines.map(formatInline).join('<br />')}</p></blockquote>`)
+      continue
+    }
+
+    // Unordered & Ordered lists (supports continuation lines, nested indented lists, and <ol start="N">)
+    const ulMatch = line.match(/^([ \t]*)[-*+]\s+(.*)$/)
+    const olMatch = line.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
+    if (ulMatch || olMatch) {
+      const parseList = (minIndent: number, ordered: boolean): string => {
+        const items: string[] = []
+        let startNum = 1
+        let isFirst = true
+        while (i < lines.length) {
+          const cur = lines[i]
+          const m = ordered
+            ? cur.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
+            : cur.match(/^([ \t]*)[-*+]\s+(.*)$/)
+          if (!m) break
+          const indent = m[1].replace(/\t/g, '  ').length
+          if (indent < minIndent) break
+          if (indent > minIndent) {
+            // Nested sub-list belonging to previous item
+            const subHtml = parseList(indent, ordered)
+            if (items.length) {
+              items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, `${subHtml}</li>`)
+            }
+            continue
+          }
+          if (ordered && isFirst) {
+            startNum = Math.max(1, Number(m[2]))
+          }
+          isFirst = false
+          const textPart = ordered ? m[3] : m[2]
+          const itemLines = [formatInline(textPart)]
+          i++
+
+          // Consume continuation lines and indented nested sub-lists belonging to this list item
+          while (i < lines.length) {
+            const next = lines[i]
+            if (!next.trim()) break
+            if (/^\uE000CODE\d+\uE001$/.test(next.trim())) break
+            if (/^(#{1,4})\s+/.test(next) || /^\s*(?:---|\*\*\*|___)\s*$/.test(next) || /^\s*>\s?/.test(next)) break
+
+            const nextUl = next.match(/^([ \t]*)[-*+]\s+(.*)$/)
+            const nextOl = next.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
+            if (nextUl || nextOl) {
+              const nextIndent = (nextUl ? nextUl[1] : nextOl![1]).replace(/\t/g, '  ').length
+              if (nextIndent > indent) {
+                const nestedHtml = parseList(nextIndent, !!nextOl)
+                itemLines.push(nestedHtml)
+                continue
+              }
+              break
+            }
+            itemLines.push(`<br />${formatInline(next.trim())}`)
+            i++
+          }
+
+          items.push(`<li>${itemLines.join('')}</li>`)
+        }
+        if (ordered) {
+          const startAttr = startNum > 1 ? ` start="${startNum}"` : ''
+          return `<ol${startAttr}>${items.join('')}</ol>`
+        }
+        return `<ul>${items.join('')}</ul>`
+      }
+
+      const baseIndent = (ulMatch ? ulMatch[1] : olMatch![1]).replace(/\t/g, '  ').length
+      blocks.push(parseList(baseIndent, !!olMatch))
+      continue
+    }
+
+    // Display math block spanning multiple lines
+    if (/^\s*(\$\$|\\\[)/.test(line)) {
+      const closer = line.trim().startsWith('$$') ? '$$' : '\\]'
+      const mathLines = [line]
+      const singleLine =
+        (closer === '$$' && line.trim().length > 2 && line.trim().endsWith('$$')) ||
+        (closer === '\\]' && line.includes('\\]'))
+      i++
+      if (!singleLine) {
+        while (i < lines.length) {
+          mathLines.push(lines[i])
+          if (lines[i].includes(closer)) {
+            i++
+            break
+          }
+          i++
+        }
+      }
+      blocks.push(`<p>${escapeHtml(mathLines.join('\n'))}</p>`)
+      continue
+    }
+
+    // Paragraph (collect until blank line or block starter)
+    const para: string[] = []
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^\uE000CODE\d+\uE001$/.test(lines[i].trim()) &&
+      !/^(#{1,4})\s+/.test(lines[i]) &&
+      !/^\s*>\s?/.test(lines[i]) &&
+      !/^\s*[-*+]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !/^\s*(?:---|\*\*\*|___)\s*$/.test(lines[i])
+    ) {
+      para.push(formatInline(lines[i]))
+      i++
+    }
+    blocks.push(`<p>${para.join('<br />')}</p>`)
+  }
+
+  return DOMPurify.sanitize(blocks.join('\n'), {
+    FORBID_TAGS: ['form', 'style', 'iframe', 'object', 'embed', 'base', 'link', 'meta'],
+  })
+}
+
+export function wrapMarkdownSnapshot(source: string): string {
+  const rendered = renderMarkdownToHtml(source)
+  return `<div class="personal-markdown" data-markdown="${escapeAttr(source)}">${rendered}</div>`
+}
+
+export function extractMarkdownSource(html: string): { mode: 'markdown' | 'rich'; content: string } {
+  if (!html.trim()) return { mode: 'markdown', content: '' }
+  const wrapper = document.createElement('div')
+  wrapper.innerHTML = html
+  const first = wrapper.firstElementChild
+  if (wrapper.children.length === 1 && first instanceof HTMLElement) {
+    if (first.classList.contains('personal-markdown') && first.hasAttribute('data-markdown')) {
+      return { mode: 'markdown', content: first.getAttribute('data-markdown') ?? '' }
+    }
+    if (first.classList.contains('personal-text')) {
+      return { mode: 'markdown', content: first.textContent ?? '' }
+    }
+  }
+  return { mode: 'rich', content: html }
+}
+
+/**
+ * Returns true if the HTML contains rich layout widgets (tabs, callouts, custom grids, figures)
+ * that cannot be 100% represented in plain Markdown.
+ */
+export function hasComplexRichHtml(html: string): boolean {
+  if (!html.trim()) return false
+  const root = document.createElement('div')
+  root.innerHTML = html
+  return !!root.querySelector('.panel-tabset, .d2l-hero, .d2l-parts, .callout, .admonition, .cell-output, figure, table')
+}
+
+/**
+ * Converts rich chapter HTML into clean, structured Markdown while preserving headings,
+ * formatting, links, images, lists, blockquotes, fenced code blocks, tables, and LaTeX math.
+ */
+export function htmlToMarkdown(html: string): string {
+  if (!html.trim()) return ''
+  const extracted = extractMarkdownSource(html)
+  if (extracted.mode === 'markdown') return extracted.content
+
+  const root = document.createElement('div')
+  root.innerHTML = html
+
+  const extractTex = (el: Element): string | null => {
+    const dataTex = el.getAttribute('data-tex')
+    if (dataTex) return dataTex.trim()
+    const ann = el.querySelector('annotation[encoding="application/x-tex"], annotation')
+    if (ann?.textContent) return ann.textContent.trim()
+    return null
+  }
+
+  const inlineChildren = (parent: Node): string => {
+    let out = ''
+    for (const child of parent.childNodes) out += renderInline(child)
+    return out
+  }
+
+  const renderInline = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return (node.textContent ?? '').replace(/\s+/g, ' ')
+    }
+    if (!(node instanceof Element)) return ''
+    const tag = node.tagName.toLowerCase()
+
+    if (tag === 'button' && node.classList.contains('code-copy-button')) return ''
+    if (node.matches('.katex-display, .math.display')) {
+      const tex = extractTex(node) ?? node.textContent?.trim() ?? ''
+      return tex ? `\n\n$$\n${tex}\n$$\n\n` : ''
+    }
+    if (node.matches('.katex, .math, math')) {
+      const tex = extractTex(node) ?? node.textContent?.trim() ?? ''
+      if (!tex) return ''
+      if (/^(\$\$|\\\[|\\\(|[$])/.test(tex)) return tex
+      return `$${tex}$`
+    }
+    if (tag === 'br') return '\n'
+    if (tag === 'code') {
+      const text = node.textContent ?? ''
+      return text.includes('`') ? `\`\` ${text} \`\`` : `\`${text}\``
+    }
+    if (tag === 'strong' || tag === 'b') {
+      const inner = inlineChildren(node).trim()
+      return inner ? `**${inner}**` : ''
+    }
+    if (tag === 'em' || tag === 'i') {
+      const inner = inlineChildren(node).trim()
+      return inner ? `*${inner}*` : ''
+    }
+    if (tag === 'del' || tag === 's') {
+      const inner = inlineChildren(node).trim()
+      return inner ? `~~${inner}~~` : ''
+    }
+    if (tag === 'a') {
+      const href = node.getAttribute('href')?.trim() || ''
+      const text = inlineChildren(node).trim() || href
+      return href ? `[${text}](${href})` : text
+    }
+    if (tag === 'img') {
+      const src = node.getAttribute('src')?.trim() || ''
+      const alt = (node.getAttribute('alt') ?? '').trim()
+      return src ? `![${alt}](${src})` : ''
+    }
+    return inlineChildren(node)
+  }
+
+  const renderList = (listEl: Element, ordered: boolean, indent = 0): string => {
+    const lines: string[] = []
+    let idx = 1
+    const pad = '  '.repeat(indent)
+    for (const child of Array.from(listEl.children)) {
+      if (child.tagName.toLowerCase() !== 'li') continue
+      const marker = ordered ? `${idx++}. ` : '- '
+      const nested: string[] = []
+      let itemInline = ''
+      for (const n of Array.from(child.childNodes)) {
+        if (n instanceof Element && (n.tagName.toLowerCase() === 'ul' || n.tagName.toLowerCase() === 'ol')) {
+          nested.push(renderList(n, n.tagName.toLowerCase() === 'ol', indent + 1))
+        } else if (n instanceof Element && n.tagName.toLowerCase() === 'p') {
+          itemInline += (itemInline ? ' ' : '') + inlineChildren(n).trim()
+        } else {
+          itemInline += renderInline(n)
+        }
+      }
+      lines.push(`${pad}${marker}${itemInline.trim()}`)
+      for (const sub of nested) {
+        if (sub) lines.push(sub)
+      }
+    }
+    return lines.join('\n')
+  }
+
+  const renderTable = (table: Element): string => {
+    const rows = Array.from(table.querySelectorAll('tr')).map(tr =>
+      Array.from(tr.children).map(cell => inlineChildren(cell).trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')),
+    )
+    if (!rows.length) return ''
+    const cols = Math.max(...rows.map(r => r.length))
+    const padRow = (r: string[]) => `| ${Array.from({ length: cols }, (_, i) => r[i] ?? '').join(' | ')} |`
+    const head = padRow(rows[0])
+    const sep = `| ${Array.from({ length: cols }, () => '---').join(' | ')} |`
+    const body = rows.slice(1).map(padRow)
+    return [head, sep, ...body].join('\n')
+  }
+
+  const renderBlock = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = (node.textContent ?? '').trim()
+      return text ? text : ''
+    }
+    if (!(node instanceof Element)) return ''
+    const tag = node.tagName.toLowerCase()
+
+    if (tag === 'button' && node.classList.contains('code-copy-button')) return ''
+    if (node.matches('.katex-display, .math.display')) {
+      const tex = extractTex(node) ?? node.textContent?.trim() ?? ''
+      return tex ? `$$\n${tex}\n$$` : ''
+    }
+    if (/^h[1-6]$/.test(tag)) {
+      const level = Math.min(4, Math.max(1, Number(tag[1])))
+      const text = inlineChildren(node).trim()
+      return text ? `${'#'.repeat(level)} ${text}` : ''
+    }
+    if (tag === 'hr') return '---'
+    if (tag === 'pre' || node.classList.contains('code-copy-outer-scaffold')) {
+      const pre = tag === 'pre' ? node : node.querySelector('pre')
+      if (!pre) return ''
+      const codeEl = pre.querySelector('code')
+      const ignoredClasses = new Set([
+        'sourcecode',
+        'code-with-copy',
+        'hljs',
+        'numbersource',
+        'cell-code',
+        'highlight',
+        'codehilite',
+        'code-copy-outer-scaffold',
+      ])
+      const detectLang = (...els: Array<Element | null | undefined>): string => {
+        for (const el of els) {
+          if (!el) continue
+          const dl = el.getAttribute('data-lang')?.trim()
+          if (dl) return dl.toLowerCase()
+          const clsList = (el.getAttribute('class') || '').split(/\s+/).filter(Boolean)
+          for (const cls of clsList) {
+            const m = cls.match(/^(?:language|lang)-([a-z0-9_+-]+)$/i)
+            if (m) return m[1].toLowerCase()
+          }
+          for (const cls of clsList) {
+            const lower = cls.toLowerCase()
+            if (!ignoredClasses.has(lower) && /^[a-z][a-z0-9_+-]{0,15}$/.test(lower)) {
+              return lower
+            }
+          }
+        }
+        return ''
+      }
+      const lang = detectLang(codeEl, pre, node)
+      const text = (codeEl?.textContent ?? pre.textContent ?? '').replace(/\n$/, '')
+      return `\`\`\`${lang}\n${text}\n\`\`\``
+    }
+    if (tag === 'blockquote') {
+      const inner = renderBlocks(node)
+      return inner
+        ? inner
+            .split('\n')
+            .map(l => (l.trim() ? `> ${l}` : '>'))
+            .join('\n')
+        : ''
+    }
+    if (tag === 'ul') return renderList(node, false)
+    if (tag === 'ol') return renderList(node, true)
+    if (tag === 'table') return renderTable(node)
+    if (tag === 'figure') {
+      const parts: string[] = []
+      const img = node.querySelector('img')
+      if (img) parts.push(renderInline(img))
+      const cap = node.querySelector('figcaption')
+      if (cap) {
+        const capText = inlineChildren(cap).trim()
+        if (capText) parts.push(`*${capText}*`)
+      }
+      return parts.join('\n\n')
+    }
+    if (tag === 'p') {
+      return inlineChildren(node).trim()
+    }
+    if (['div', 'section', 'article', 'main', 'header', 'footer', 'aside'].includes(tag)) {
+      return renderBlocks(node)
+    }
+    return inlineChildren(node).trim()
+  }
+
+  const renderBlocks = (container: Element): string => {
+    const blocks: string[] = []
+    let inlineBuf = ''
+    const flushInline = () => {
+      const trimmed = inlineBuf.trim()
+      if (trimmed) blocks.push(trimmed)
+      inlineBuf = ''
+    }
+    for (const child of Array.from(container.childNodes)) {
+      if (
+        child.nodeType === Node.TEXT_NODE ||
+        (child instanceof Element &&
+          ['a', 'span', 'strong', 'b', 'em', 'i', 'code', 'del', 's', 'img', 'br', 'sub', 'sup', 'math'].includes(
+            child.tagName.toLowerCase(),
+          ) &&
+          !child.matches('.katex-display, .math.display'))
+      ) {
+        inlineBuf += renderInline(child)
+      } else {
+        flushInline()
+        const b = renderBlock(child)
+        if (b.trim()) blocks.push(b.trim())
+      }
+    }
+    flushInline()
+    return blocks.join('\n\n')
+  }
+
+  return renderBlocks(root).replace(/\n{3,}/g, '\n\n').trim()
+}

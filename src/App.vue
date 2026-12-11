@@ -1,0 +1,701 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import type { ContentPage, SelectionNote } from './types/library'
+import type { Passage } from './lib/selectionAnchor'
+import type { TocItem } from './lib/chapterTree'
+import { api } from './lib/request'
+import { catalogUpdate } from './lib/importStatus'
+import { chapterUrl } from './lib/catalog'
+import { downloadExport, exportChapterUrl, exportSourceUrl } from './lib/exportDownload'
+import { useImportMonitor } from './composables/useImportMonitor'
+import { useLibrary } from './composables/useLibrary'
+import { useSources } from './composables/useSources'
+import { useSelectionNotes } from './composables/useSelectionNotes'
+import { useReadingState } from './composables/useReadingState'
+import { useTheme } from './composables/useTheme'
+import { useConfirm } from './composables/useConfirm'
+import { useToast } from './composables/useToast'
+import TopBar from './components/TopBar.vue'
+import SourceSwitcher from './components/SourceSwitcher.vue'
+import PageTree from './components/PageTree.vue'
+import ReaderPane from './components/ReaderPane.vue'
+import CompanionPanel, { type CompanionTab } from './components/CompanionPanel.vue'
+import LibraryManagerDialog, { type ManagerTab } from './components/LibraryManagerDialog.vue'
+import ConfirmDialog from './components/ConfirmDialog.vue'
+import ToastStack from './components/ToastStack.vue'
+import AppIcon from './components/AppIcon.vue'
+import AppActionMenu, { type ActionMenuItem } from './components/AppActionMenu.vue'
+import OutlineList, { type OutlineItem } from './components/OutlineList.vue'
+
+const ChapterEditor = defineAsyncComponent(() => import('./components/ChapterEditor.vue'))
+const PageNoteEditor = defineAsyncComponent(() => import('./components/PageNoteEditor.vue'))
+
+const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, resetAppearance } = useTheme()
+const { confirm } = useConfirm()
+const { showToast } = useToast()
+
+const noteStore = useSelectionNotes()
+const library = useLibrary()
+const {
+  sources: configuredSources,
+  tasks,
+  currentTask,
+  activeId,
+  activeSource,
+  isBusy,
+  hasRunningImport,
+  error: importError,
+  trash: sourceTrash,
+  saveSource,
+  remove: removeSource,
+  restore: restoreSource,
+  removeTask,
+  runImport,
+  cancel: cancelImport,
+  retry: retryTask,
+  confirmLogin: confirmImportLogin,
+  skipPage: skipImportPage,
+  refreshTasks,
+  refreshSources,
+} = useSources()
+
+const { pages, trash: chapterTrash, reading, filtered, selected, localHtml, query, loading, error } = library
+const pageNotes = computed(() => noteStore.forPage(selected.value))
+const { state: pageState, error: stateError, update: updateState, retry: retryState } = useReadingState(selected)
+
+const { metrics, diagnostics, monitorError, diagnosticsError, onDiagnosticsVisible, refreshMonitor } =
+  useImportMonitor(hasRunningImport, refreshTasks, () => {
+    if (stateError.value) retryState()
+  })
+
+// Workbench pane visibility
+function readBool(key: string, fallback: boolean) {
+  const val = localStorage.getItem(key)
+  return val === null ? fallback : val === 'true'
+}
+const isMobile = () => window.matchMedia('(max-width: 760px)').matches
+const isMedium = () => window.matchMedia('(max-width: 1080px)').matches
+
+const leftOpen = ref(isMobile() ? false : readBool('learning-library:left-open', true))
+const rightOpen = ref(isMedium() ? false : readBool('learning-library:right-open', true))
+watch(leftOpen, v => { if (!isMobile() && !isFocusEditing.value) localStorage.setItem('learning-library:left-open', String(v)) })
+watch(rightOpen, v => { if (!isMedium() && !isFocusEditing.value) localStorage.setItem('learning-library:right-open', String(v)) })
+
+const centerStage = ref<HTMLElement>()
+const readerRef = ref<InstanceType<typeof ReaderPane>>()
+const chapterEditorRef = ref<InstanceType<typeof ChapterEditor>>()
+const managerRef = ref<InstanceType<typeof LibraryManagerDialog>>()
+
+// Authoring mode & Focus sidebar auto-collapse
+const authoring = ref<{ mode: 'create' | 'edit'; anchorPage?: ContentPage } | null>(null)
+const editorDirty = ref(false)
+const editorRailTab = ref<'outline' | 'catalog'>('outline')
+const editorOutline = ref<OutlineItem[]>([])
+const activeEditorHeadingId = ref('')
+const noteExpanded = ref(false)
+const isFocusEditing = computed(() => !!authoring.value || noteExpanded.value)
+const focusReading = ref(false)
+let preFocusReadingRails: { left: boolean; right: boolean } | null = null
+
+watch(focusReading, on => {
+  if (on) {
+    preFocusReadingRails = { left: leftOpen.value, right: rightOpen.value }
+    leftOpen.value = false
+    rightOpen.value = false
+  } else if (preFocusReadingRails) {
+    leftOpen.value = preFocusReadingRails.left
+    rightOpen.value = preFocusReadingRails.right
+    preFocusReadingRails = null
+  }
+})
+
+function handleResetAppearance() {
+  resetAppearance()
+  focusReading.value = false
+  showToast('已恢复默认阅读设置', 'info')
+}
+let panesBeforeFocus: { left: boolean; right: boolean } | null = null
+
+watch(isFocusEditing, (active, prev) => {
+  if (active && !prev) {
+    panesBeforeFocus = { left: leftOpen.value, right: rightOpen.value }
+    rightOpen.value = false
+    if (authoring.value) {
+      editorRailTab.value = 'outline'
+      leftOpen.value = window.innerWidth >= 1120
+    } else if (window.innerWidth < 1360) {
+      leftOpen.value = false
+    }
+  } else if (!active && prev && panesBeforeFocus) {
+    if (!isMobile()) leftOpen.value = panesBeforeFocus.left
+    if (!isMedium()) rightOpen.value = panesBeforeFocus.right
+    panesBeforeFocus = null
+  }
+})
+
+async function guardDirty(): Promise<boolean> {
+  if (!authoring.value || !editorDirty.value) return true
+  return confirm({
+    title: '放弃未保存的改动？',
+    message: '当前章节草稿尚未保存，切换后修改将会丢失。',
+    confirmText: '放弃并继续',
+    danger: true,
+  })
+}
+
+// Companion state
+const companionTab = ref<CompanionTab>('note')
+const tocItems = ref<TocItem[]>([])
+const activeHeadingId = ref('')
+const activeVariant = ref('')
+const variantOptions = ref<string[]>([])
+const noteVariants = ref<Record<string, string>>({})
+
+function onVariantChange(payload: { active: string; options: string[]; noteVariants: Record<string, string> }) {
+  activeVariant.value = payload.active
+  variantOptions.value = payload.options
+  noteVariants.value = payload.noteVariants
+}
+const annotationDraft = shallowRef<{ key: number; passage: Passage | null; note?: SelectionNote } | null>(null)
+let annotationSerial = 0
+
+function openCreateChapter(anchor?: ContentPage) {
+  void (async () => {
+    if (!(await guardDirty())) return
+    if (isMobile()) leftOpen.value = false
+    noteExpanded.value = false
+    authoring.value = { mode: 'create', anchorPage: anchor }
+    editorDirty.value = false
+    centerStage.value?.scrollTo(0, 0)
+  })()
+}
+
+function openEditChapter(page?: ContentPage) {
+  void (async () => {
+    const target = page ?? selected.value
+    if (!target) return
+    if (!(await guardDirty())) return
+    if (selected.value?.id !== target.id) {
+      await library.select(target)
+    }
+    if (isMobile()) leftOpen.value = false
+    noteExpanded.value = false
+    authoring.value = { mode: 'edit' }
+    editorDirty.value = false
+    centerStage.value?.scrollTo(0, 0)
+  })()
+}
+
+async function onChapterSaved(id: string) {
+  authoring.value = null
+  editorDirty.value = false
+  await library.load(activeId.value, id)
+}
+
+async function deleteChapter(page: ContentPage) {
+  const ok = await confirm({
+    title: '删除章节',
+    message: `将「${page.title}」移入章节回收站？子章节将显示在上一级。`,
+    confirmText: '移入回收站',
+    danger: true,
+  })
+  if (!ok) return
+  try {
+    await api(chapterUrl(activeId.value, page.id), 'DELETE')
+    if (selected.value?.id === page.id) authoring.value = null
+    showToast('章节已移入回收站', 'info')
+    await library.load(activeId.value, page.parentId ?? undefined)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '删除章节失败', 'error')
+  }
+}
+
+async function restoreChapter(pageId: string) {
+  try {
+    await api(chapterUrl(activeId.value, pageId) + '/restore', 'PUT')
+    showToast('章节已恢复', 'success')
+    await library.load(activeId.value, pageId)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '恢复章节失败', 'error')
+  }
+}
+
+async function choosePage(page: ContentPage) {
+  if (!(await guardDirty())) return
+  authoring.value = null
+  noteExpanded.value = false
+  editorDirty.value = false
+  annotationDraft.value = null
+  if (isMobile()) leftOpen.value = false
+  await library.select(page)
+  centerStage.value?.scrollTo({ top: 0, behavior: 'auto' })
+  if (isMobile()) window.scrollTo(0, 0)
+}
+
+async function switchSource(id: string) {
+  if (id === activeId.value) {
+    managerRef.value?.close()
+    return
+  }
+  if (!(await guardDirty())) return
+  authoring.value = null
+  noteExpanded.value = false
+  editorDirty.value = false
+  annotationDraft.value = null
+  activeId.value = id
+  managerRef.value?.close()
+  centerStage.value?.scrollTo({ top: 0, behavior: 'auto' })
+  if (isMobile()) window.scrollTo(0, 0)
+}
+
+async function exportCurrentChapter() {
+  if (!activeId.value || !selected.value) return
+  try {
+    const filename = await downloadExport(
+      exportChapterUrl(activeId.value, selected.value.id),
+      `${selected.value.title || 'chapter'}.md`,
+    )
+    showToast(`已导出 ${filename}`, 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '导出章节失败', 'error')
+  }
+}
+
+async function exportActiveSource(format: 'zip' | 'md') {
+  if (!activeId.value) return
+  try {
+    const name = activeSource.value?.name || activeId.value
+    showToast(format === 'zip' ? '正在打包资料源 ZIP…' : '正在生成合集 Markdown…', 'info')
+    const filename = await downloadExport(exportSourceUrl(activeId.value, format), `${name}.${format}`)
+    showToast(`已导出 ${filename}`, 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '导出资料源失败', 'error')
+  }
+}
+
+const activeSourceExportItems = computed<ActionMenuItem[]>(() => [
+  {
+    id: 'zip',
+    label: '导出离线知识包 (ZIP)',
+    description: '含目录层级、本地图片与笔记',
+    icon: 'folder',
+    onSelect: () => void exportActiveSource('zip'),
+  },
+  {
+    id: 'md',
+    label: '导出单文件合集 (MD)',
+    description: '整本合并为单份 Markdown',
+    icon: 'file-text',
+    onSelect: () => void exportActiveSource('md'),
+  },
+])
+
+function openManager(tab: ManagerTab = 'sources') {
+  void refreshMonitor()
+  managerRef.value?.open(tab)
+}
+
+async function onBackupRestored() {
+  await refreshSources()
+  await library.load(activeId.value, selected.value?.id)
+  void noteStore.loadRemote(selected.value)
+  retryState()
+}
+
+function handleAnnotate(payload: { passage: Passage; existing?: SelectionNote }) {
+  annotationDraft.value = {
+    key: ++annotationSerial,
+    passage: payload.passage,
+    note: payload.existing,
+  }
+  companionTab.value = 'annotations'
+  rightOpen.value = true
+}
+
+function handleOpenNote(note: SelectionNote, scrollToArticle = false) {
+  annotationDraft.value = {
+    key: ++annotationSerial,
+    passage: null,
+    note,
+  }
+  companionTab.value = 'annotations'
+  rightOpen.value = true
+  if (scrollToArticle) {
+    if (isMobile()) rightOpen.value = false
+    void nextTick(() => readerRef.value?.scrollToNote(note))
+  }
+}
+
+async function saveSelection(passage: Passage | null, content: string, existing?: SelectionNote) {
+  if (!selected.value) return
+  await noteStore.save(selected.value, passage, content, existing)
+  showToast('便利贴已保存', 'success')
+}
+
+async function removeSelection(id: string) {
+  await noteStore.remove(id)
+  if (annotationDraft.value?.note?.id === id) annotationDraft.value = null
+  showToast('便利贴已删除', 'info')
+}
+
+function jumpHeading(id: string) {
+  activeHeadingId.value = id
+  if (isMobile()) rightOpen.value = false
+  readerRef.value?.scrollToHeading(id)
+}
+
+function jumpEditorOutline(item: OutlineItem) {
+  activeEditorHeadingId.value = item.id
+  if (isMobile()) leftOpen.value = false
+  chapterEditorRef.value?.jumpToOutline(item)
+}
+
+function onCenterScroll() {
+  if (!centerStage.value) return
+  const containerTop = centerStage.value.getBoundingClientRect().top
+  if (authoring.value) {
+    if (!editorOutline.value.length) return
+    const editable = centerStage.value.querySelector('.editable-body')
+    if (!editable) return
+    const headings = Array.from(editable.querySelectorAll('h2, h3, h4')).filter(
+      el => !el.closest('[hidden], .fw-hidden-slot'),
+    )
+    let current = editorOutline.value[0]?.id || ''
+    for (let idx = 0; idx < headings.length && idx < editorOutline.value.length; idx++) {
+      if (headings[idx].getBoundingClientRect().top - containerTop <= 140) {
+        current = editorOutline.value[idx].id
+      }
+    }
+    activeEditorHeadingId.value = current
+    return
+  }
+  if (!tocItems.value.length) return
+  let current = tocItems.value[0].id
+  for (const item of tocItems.value) {
+    const el = centerStage.value.querySelector('#' + CSS.escape(item.id))
+    if (el && el.getBoundingClientRect().top - containerTop <= 96) {
+      current = item.id
+    }
+  }
+  activeHeadingId.value = current
+}
+
+function closeDrawers() {
+  if (isMobile()) leftOpen.value = false
+  if (isMedium()) rightOpen.value = false
+}
+
+onMounted(() => {
+  void library.load(activeId.value)
+  void refreshSources().catch(() => {
+    monitorError.value = '资料源同步失败，请检查本地服务。'
+  })
+})
+
+watch(activeId, id => {
+  query.value = ''
+  tocItems.value = []
+  annotationDraft.value = null
+  void library.load(id)
+})
+watch(selected, page => {
+  annotationDraft.value = null
+  tocItems.value = []
+  activeHeadingId.value = ''
+  void noteStore.loadRemote(page)
+})
+watch(tasks, (next, previous) => {
+  const previousById = new Map(previous.map(task => [task.id, task]))
+  for (const task of next) {
+    if (task.status === 'waiting_login' && previousById.get(task.id)?.status !== 'waiting_login') {
+      const name = configuredSources.value.find(s => s.id === task.sourceId)?.name
+      showToast((name ? name + ' · ' : '') + task.message, 'info')
+    }
+  }
+  const currentActive = currentTask.value
+  if (!currentActive) return
+  const prevActive = previousById.get(currentActive.id)
+  const update = catalogUpdate(currentActive, prevActive)
+  if (update === 'reload' && (prevActive || (!loading.value && !selected.value))) {
+    void library.load(activeId.value, selected.value?.id)
+  } else if (update === 'refresh' && !activeSource.value?.imported) {
+    void library.refreshCatalog(activeId.value)
+  }
+})
+</script>
+<template>
+  <div
+    class="reading-app"
+    :data-theme="theme"
+    :data-size="textSize"
+    :data-measure="measure"
+    :data-font="fontFamily"
+    :data-code-font="codeFont"
+    :data-leading="lineHeight"
+    :data-code-wrap="codeWrap ? 'true' : 'false'"
+  >
+    <TopBar
+      v-model:theme="theme"
+      v-model:size="textSize"
+      v-model:measure="measure"
+      v-model:font-family="fontFamily"
+      v-model:code-font="codeFont"
+      v-model:line-height="lineHeight"
+      v-model:code-wrap="codeWrap"
+      v-model:focus-mode="focusReading"
+      :source-name="activeSource?.name || ''"
+      :chapter-title="selected?.title || ''"
+      :can-edit="!!selected && !loading && !reading && !error"
+      :editing="!!authoring"
+      :left-open="leftOpen"
+      :right-open="rightOpen"
+      :has-running-import="hasRunningImport"
+      @toggle-left="leftOpen = !leftOpen"
+      @toggle-right="rightOpen = !rightOpen"
+      @edit="openEditChapter()"
+      @export-chapter="exportCurrentChapter"
+      @cancel-edit="guardDirty().then(ok => { if (ok) { authoring = null; editorDirty = false } })"
+      @open-manager="openManager('sources')"
+      @reset-appearance="handleResetAppearance"
+    />
+
+    <div class="workbench" :class="{ 'left-open': leftOpen, 'right-open': rightOpen }">
+      <div
+        class="drawer-backdrop"
+        :class="{ active: leftOpen || rightOpen }"
+        @click="closeDrawers"
+      />
+
+      <!-- Left Navigation Rail (Auto-switches to Live Editor Outline when authoring) -->
+      <aside v-show="leftOpen" id="chapter-nav" class="catalog-rail" :aria-label="authoring ? '编辑大纲与目录' : '章节导航'">
+        <div v-if="authoring" class="editor-rail-tabs" role="tablist" aria-label="编辑侧栏切换">
+          <div class="segmented" style="grid-template-columns: repeat(2, 1fr); width: 100%">
+            <button
+              type="button"
+              role="tab"
+              :class="{ active: editorRailTab === 'outline' }"
+              :aria-selected="editorRailTab === 'outline'"
+              @click="editorRailTab = 'outline'"
+            >
+              本文大纲
+              <span v-if="editorOutline.length" class="tab-badge" style="margin-left: 4px">{{ editorOutline.length }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :class="{ active: editorRailTab === 'catalog' }"
+              :aria-selected="editorRailTab === 'catalog'"
+              @click="editorRailTab = 'catalog'"
+            >
+              全部目录
+            </button>
+          </div>
+        </div>
+
+        <Transition name="stage-fade" mode="out-in">
+          <div v-if="authoring && editorRailTab === 'outline'" key="editor-outline" class="editor-outline-pane">
+            <div class="editor-outline-head">
+              <span class="editor-outline-caption">{{ authoring.mode === 'edit' ? (selected?.title || '当前章节') : '新章节草稿' }}</span>
+              <span class="editor-outline-count">{{ editorOutline.length }} 个小节</span>
+            </div>
+            <div class="editor-outline-scroll">
+              <OutlineList
+                :items="editorOutline"
+                :active-id="activeEditorHeadingId"
+                searchable
+                empty-text="输入 ## 或点击上方 H2 / H3 按钮，本文大纲会实时同步生成。"
+                @select="jumpEditorOutline"
+              />
+            </div>
+          </div>
+
+          <div v-else key="book-catalog" class="catalog-pane-inner">
+            <div class="rail-top">
+              <SourceSwitcher
+                :sources="configuredSources"
+                :active-id="activeId"
+                @select="switchSource"
+                @manage="openManager('sources')"
+              />
+              <div class="rail-search-row">
+                <div class="search-box">
+                  <AppIcon name="search" :size="13" />
+                  <input v-model="query" type="search" aria-label="搜索章节" placeholder="搜索章节…" />
+                </div>
+                <button
+                  type="button"
+                  class="btn-primary btn-sm"
+                  aria-label="新增章节"
+                  title="新增章节"
+                  :disabled="!activeId || loading"
+                  @click="openCreateChapter()"
+                >
+                  <AppIcon name="plus" :size="14" />
+                </button>
+              </div>
+              <div class="rail-meta">
+                <span>{{ filtered.length }} 个条目</span>
+                <button
+                  v-if="chapterTrash.length"
+                  type="button"
+                  class="btn-ghost btn-sm"
+                  style="padding: 1px 5px; font-size: 11px"
+                  @click="openManager('trash')"
+                >
+                  回收站 ({{ chapterTrash.length }})
+                </button>
+              </div>
+            </div>
+
+            <PageTree
+              :searching="!!query.trim()"
+              :pages="filtered"
+              :selected="selected"
+              :loading="loading"
+              :error="error"
+              @select="choosePage"
+              @add-child="openCreateChapter"
+              @edit="openEditChapter"
+              @remove="deleteChapter"
+            />
+          </div>
+        </Transition>
+
+        <footer class="rail-footer">
+          <button type="button" class="rail-footer-btn" @click="openManager('sources')">
+            <AppIcon name="database" :size="14" />
+            <span>资料库与导入</span>
+            <span v-if="hasRunningImport" class="live-dot" style="margin-left: auto" />
+          </button>
+          <AppActionMenu
+            v-if="activeId && pages.length"
+            :items="activeSourceExportItems"
+            icon="download"
+            aria-label="导出当前资料源"
+            title="导出当前资料源（ZIP / 合集 MD）"
+            variant="icon"
+            align="left"
+          />
+        </footer>
+      </aside>
+
+      <!-- Center Stage: Authoring OR Expanded Page Note OR Reading -->
+      <main ref="centerStage" class="center-stage" @scroll.passive="onCenterScroll">
+        <Transition name="stage-fade" mode="out-in">
+          <ChapterEditor
+            v-if="authoring && activeId"
+            ref="chapterEditorRef"
+            :key="'edit-' + (authoring.mode === 'edit' ? selected?.id : 'new') + '-' + (authoring.anchorPage?.id || '')"
+            :source-id="activeId"
+            :page="selected"
+            :pages="pages"
+            :html="localHtml"
+            :anchor-page="authoring.anchorPage"
+            :mode="authoring.mode"
+            @saved="onChapterSaved"
+            @cancel="authoring = null; editorDirty = false"
+            @dirty-change="editorDirty = $event"
+            @outline-change="editorOutline = $event; if (!activeEditorHeadingId && $event.length) activeEditorHeadingId = $event[0].id"
+          />
+          <PageNoteEditor
+            v-else-if="noteExpanded && selected"
+            :key="'note-' + selected.id"
+            :chapter-title="selected.title"
+            :model-value="pageState?.note || ''"
+            :error="stateError || ''"
+            @update:model-value="updateState({ note: $event })"
+            @collapse="noteExpanded = false"
+            @retry="retryState"
+          />
+          <div v-else :key="'read-' + activeId + '/' + selected?.id">
+            <ReaderPane
+              ref="readerRef"
+              :source="activeSource"
+              :importing="!!activeId && isBusy(activeId)"
+              :task="currentTask"
+              :import-error="importError || (hasRunningImport ? monitorError : '')"
+              :page="selected"
+              :pages="pages"
+              :html="localHtml"
+              :loading="loading"
+              :reading="reading"
+              :progress="pageState?.progress || 0"
+              :notes="pageNotes"
+              :active-note-id="annotationDraft?.note?.id ?? null"
+              :follow-link="library.followLink"
+              @annotate="handleAnnotate"
+              @open-note="handleOpenNote($event, false)"
+              @toc-change="tocItems = $event"
+              @variant-change="onVariantChange"
+              @select-page="choosePage"
+              @mark-done="updateState({ progress: 100 }); showToast('已标记为完成学习', 'success')"
+              @new-chapter="openCreateChapter()"
+              @start-import="activeId && runImport(activeId)"
+              @retry-import="retryTask"
+              @cancel-import="cancelImport(activeId)"
+              @confirm-login="confirmImportLogin($event)"
+              @skip-page="skipImportPage($event)"
+              @show-tasks="openManager('tasks')"
+            />
+          </div>
+        </Transition>
+      </main>
+
+      <!-- Right Study Companion -->
+      <CompanionPanel
+        v-show="rightOpen"
+        v-model:active-tab="companionTab"
+        :page="selected"
+        :toc="tocItems"
+        :active-heading-id="activeHeadingId"
+        :state="pageState"
+        :state-error="stateError || ''"
+        :notes="pageNotes"
+        :active-variant="activeVariant"
+        :variant-options="variantOptions"
+        :note-variants="noteVariants"
+        :note-expanded="noteExpanded"
+        :draft="annotationDraft"
+        :save-selection="saveSelection"
+        :remove-selection="removeSelection"
+        @jump-heading="jumpHeading"
+        @progress="updateState({ progress: $event })"
+        @note="updateState({ note: $event })"
+        @toggle-note-expand="noteExpanded = !noteExpanded; if (noteExpanded) { authoring = null; centerStage?.scrollTo({ top: 0, behavior: 'smooth' }) }"
+        @retry-state="retryState"
+        @download-notes="noteStore.download(pageNotes, selected?.title)"
+        @select-note="handleOpenNote($event, true)"
+        @close-draft="annotationDraft = null"
+      />
+    </div>
+
+    <LibraryManagerDialog
+      ref="managerRef"
+      :sources="configuredSources"
+      :source-trash="sourceTrash"
+      :chapter-trash="chapterTrash"
+      :tasks="tasks"
+      :metrics="metrics"
+      :diagnostics="diagnostics"
+      :active-id="activeId"
+      :is-busy="isBusy"
+      :error="importError || monitorError || diagnosticsError"
+      :save-source="saveSource"
+      @select="switchSource"
+      @remove-source="removeSource($event)"
+      @restore-source="restoreSource($event)"
+      @restore-chapter="restoreChapter($event)"
+      @import-source="runImport($event)"
+      @cancel-import="cancelImport($event)"
+      @retry-task="retryTask($event)"
+      @confirm-login="confirmImportLogin($event)"
+      @skip-page="skipImportPage($event)"
+      @remove-task="removeTask($event)"
+      @diagnostics-visible="onDiagnosticsVisible"
+      @restored="onBackupRestored"
+    />
+
+    <ConfirmDialog />
+    <ToastStack />
+  </div>
+</template>

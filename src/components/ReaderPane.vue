@@ -1,0 +1,232 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import type { ContentPage, ImportTask, SelectionNote, SourceConfig } from '../types/library'
+import { useLivePreview } from '../composables/useLivePreview'
+import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
+import type { Passage } from '../lib/selectionAnchor'
+import { adjacentChapters, type TocItem } from '../lib/chapterTree'
+import AnnotatedSnapshot from './AnnotatedSnapshot.vue'
+import AppIcon from './AppIcon.vue'
+
+const props = defineProps<{
+  source?: SourceConfig | null
+  importing?: boolean
+  task?: ImportTask
+  importError?: string
+  page: ContentPage | null
+  pages: ContentPage[]
+  html: string
+  loading: boolean
+  reading: boolean
+  progress: number
+  notes: SelectionNote[]
+  activeNoteId?: string | null
+  followLink: (url: URL) => boolean
+}>()
+
+const emit = defineEmits<{
+  annotate: [payload: { passage: Passage; existing?: SelectionNote }]
+  'open-note': [note: SelectionNote]
+  'toc-change': [items: TocItem[]]
+  'variant-change': [payload: { active: string; options: string[]; noteVariants: Record<string, string> }]
+  'select-page': [page: ContentPage]
+  'mark-done': []
+  'new-chapter': []
+  'start-import': []
+  'retry-import': [taskId: string]
+  'cancel-import': []
+  'confirm-login': [taskId: string]
+  'skip-page': [taskId: string]
+  'show-tasks': []
+}>()
+
+const snapshotRef = ref<InstanceType<typeof AnnotatedSnapshot>>()
+const neighbors = computed(() => adjacentChapters(props.pages, props.page?.id))
+const activeTask = computed(() => props.task && isActiveImport(props.task) ? props.task : undefined)
+const taskError = computed(() => props.importError || props.task?.error)
+const retryableTask = computed(() => props.task && props.source?.homepage && canRetryImport(props.task)
+  ? props.task : undefined)
+
+const { livePage, liveLoading, liveError, previewUrl, retryPreview, followLiveLink } =
+  useLivePreview(props, taskError)
+
+function scrollToNote(note: SelectionNote) {
+  snapshotRef.value?.scrollToNote(note)
+}
+function scrollToHeading(id: string) {
+  snapshotRef.value?.scrollToHeading(id)
+}
+
+defineExpose({ scrollToNote, scrollToHeading })
+</script>
+<template>
+  <div class="reading-progress-bar" aria-hidden="true">
+    <div class="reading-progress-fill" :style="{ width: Math.min(100, Math.max(0, progress)) + '%' }" />
+  </div>
+
+  <div class="reading-main">
+    <div v-if="activeTask" class="live-preview-banner import-status" role="status">
+      <div class="live-preview-info">
+        <strong>{{ statusLabels[activeTask.status] }} · {{ activeTask.progress }}%</strong>
+        <span>{{ activeTask.message }}</span>
+        <span v-if="importError" class="task-error" role="alert">{{ importError }}</span>
+      </div>
+      <div class="manage-actions import-status-actions">
+        <template v-if="activeTask.status === 'waiting_login'">
+          <button type="button" class="btn-primary btn-sm" @click="emit('confirm-login', activeTask.id)">
+            <AppIcon name="check" :size="13" />
+            <span>我已登录，继续导入</span>
+          </button>
+          <button type="button" class="btn-sm" @click="emit('skip-page', activeTask.id)">跳过此篇，继续后续</button>
+        </template>
+        <button v-if="activeTask.status !== 'cancelling'" type="button" class="btn-ghost btn-sm" @click="emit('cancel-import')">取消导入</button>
+      </div>
+    </div>
+    <div
+      v-else-if="taskError || (retryableTask && !source?.imported)"
+      class="live-preview-banner import-status"
+      :role="taskError ? 'alert' : 'status'"
+    >
+      <span :class="{ 'task-error': taskError }">{{ taskError || retryableTask?.message }}</span>
+      <div class="manage-actions">
+        <button
+          v-if="retryableTask"
+          type="button"
+          class="btn-sm"
+          :disabled="importing"
+          @click="emit('retry-import', retryableTask.id)"
+        >继续导入</button>
+        <button type="button" class="btn-sm" @click="emit('show-tasks')">查看任务</button>
+      </div>
+    </div>
+    <article v-if="page" class="reader">
+      <h1>{{ page.title }}</h1>
+
+      <p v-if="reading" class="companion-empty">正在加载章节内容…</p>
+      <AnnotatedSnapshot
+        v-else
+        ref="snapshotRef"
+        :title="page.title"
+        :page="page"
+        :pages="pages"
+        :html="html"
+        :notes="notes"
+        :active-note-id="activeNoteId"
+        :follow-link="followLink"
+        @annotate="emit('annotate', $event)"
+        @open-note="emit('open-note', $event)"
+        @toc-change="emit('toc-change', $event)"
+        @variant-change="emit('variant-change', $event)"
+      />
+      <p v-if="!reading && !html" class="companion-empty">尚未加载本页快照，可以点击顶部「编辑章节」开始撰写。</p>
+
+      <div class="article-end">
+        <a v-if="page.originalUrl" :href="page.originalUrl" target="_blank" rel="noopener">
+          阅读原文 <AppIcon name="external" :size="13" />
+        </a>
+        <span v-else class="edition">本地自建章节</span>
+        <button type="button" class="btn-primary btn-sm" @click="emit('mark-done')">
+          <AppIcon name="check" :size="14" />
+          <span>{{ progress >= 100 ? '已完成学习' : '标记为已学习' }}</span>
+        </button>
+      </div>
+
+      <nav v-if="neighbors.prev || neighbors.next" class="chapter-pager" aria-label="章节切换">
+        <button
+          v-if="neighbors.prev"
+          type="button"
+          class="pager-card prev"
+          @click="emit('select-page', neighbors.prev)"
+        >
+          <span class="pager-dir"><AppIcon name="chevron-left" :size="14" /> 上一章</span>
+          <span class="pager-title">{{ neighbors.prev.title }}</span>
+        </button>
+        <div v-else />
+        <button
+          v-if="neighbors.next"
+          type="button"
+          class="pager-card next"
+          @click="emit('select-page', neighbors.next)"
+        >
+          <span class="pager-dir">下一章 <AppIcon name="chevron-right" :size="14" /></span>
+          <span class="pager-title">{{ neighbors.next.title }}</span>
+        </button>
+      </nav>
+    </article>
+
+    <article v-else-if="!loading && source?.homepage && (livePage || liveLoading)" class="reader">
+      <div class="live-preview-banner">
+        <div class="live-preview-info">
+          <span class="live-preview-badge">在线实时阅读</span>
+          <span class="live-preview-hint">
+            {{ importing ? '正在保存本地副本' : '导入后支持离线阅读、编辑章节与写便利贴' }}
+          </span>
+        </div>
+        <div class="manage-actions" style="gap: 6px; flex-wrap: nowrap">
+          <button v-if="!importing" type="button" class="btn-primary btn-sm" @click="emit('start-import')">
+            <AppIcon name="download" :size="13" />
+            <span>{{ retryableTask ? '重新导入' : '导入到本地' }}</span>
+          </button>
+          <a
+            :href="previewUrl"
+            target="_blank"
+            rel="noopener"
+            class="btn btn-sm"
+            style="text-decoration: none"
+          >
+            <span>原网页</span>
+            <AppIcon name="external" :size="12" />
+          </a>
+        </div>
+      </div>
+
+      <p v-if="liveLoading" class="companion-empty">正在实时拉取在线页面内容…</p>
+      <template v-else-if="livePage">
+        <h1>{{ livePage.title }}</h1>
+        <AnnotatedSnapshot
+          ref="snapshotRef"
+          :title="livePage.title"
+          :page="null"
+          :pages="[]"
+          :html="livePage.html"
+          :notes="[]"
+          :follow-link="followLiveLink"
+          @toc-change="emit('toc-change', $event)"
+        />
+      </template>
+    </article>
+
+    <div v-else-if="!loading" class="empty-stage">
+      <AppIcon name="book-open" :size="36" />
+      <template v-if="importing">
+        <h2>{{ activeTask?.status === 'waiting_login' ? '请在导入浏览器中完成验证' : '正在导入「' + source?.name + '」' }}</h2>
+        <p>已导入的章节会自动出现在左侧目录中。</p>
+      </template>
+      <template v-else-if="source?.homepage">
+        <h2>{{ liveError ? '在线实时预览受限' : '尚未导入在线内容' }}</h2>
+        <p>
+          {{ liveError || `「${source.name}」已配置在线地址，点击下方按钮一键抓取到本地离线阅读，或直接在浏览器打开原文。` }}
+        </p>
+        <div class="manage-actions" style="justify-content: center; margin-top: 4px">
+          <button type="button" class="btn-primary" @click="emit('start-import')">
+            <AppIcon name="download" :size="15" />
+            <span>{{ retryableTask ? '重新导入' : '开始在线导入' }}</span>
+          </button>
+          <a :href="previewUrl" target="_blank" rel="noopener" class="btn" style="text-decoration: none">
+            <span>浏览器打开原文</span>
+            <AppIcon name="external" :size="14" />
+          </a>
+          <button type="button" class="btn-ghost" @click="retryPreview">重试预览</button>
+        </div>
+      </template>
+      <template v-else>
+        <h2>开始你的学习与写作</h2>
+        <p>从左侧章节目录选择一篇文章阅读，或者直接新建自己的第一个章节。</p>
+        <button type="button" class="btn-primary" @click="emit('new-chapter')">
+          <AppIcon name="plus" :size="15" />
+          <span>新增章节</span>
+        </button>
+      </template>
+    </div>
+  </div>
+</template>

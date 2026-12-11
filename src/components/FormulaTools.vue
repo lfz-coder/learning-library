@@ -1,0 +1,189 @@
+<script setup lang="ts">
+import {computed,nextTick,ref} from 'vue'
+import {formulaPreview} from '../lib/math'
+import {formulaAt} from '../lib/formulaSelection'
+import type {LatexSnippet} from '../lib/editorCompletions'
+import SmartTextarea from './SmartTextarea.vue'
+import CommandDictionaryModal from './CommandDictionaryModal.vue'
+import AppSelect from './AppSelect.vue'
+
+const displayOptions = [
+  { value: false, label: '行内' },
+  { value: true, label: '独立成行' },
+]
+const shortcutOptions = [
+  { value: 'Ctrl+M', label: 'Ctrl+M' },
+  { value: 'Alt+M', label: 'Alt+M' },
+  { value: '关闭', label: '关闭' },
+]
+
+const props=defineProps<{htmlSource?:boolean}>()
+const wrapper=ref<HTMLElement>()
+const field=ref<InstanceType<typeof SmartTextarea>>()
+const dict=ref<InstanceType<typeof CommandDictionaryModal>>()
+const open=ref(false), tex=ref(''), display=ref(false)
+const preference='learning-library:formula-shortcut'
+const shortcut=ref(localStorage.getItem(preference) ?? 'Ctrl+M')
+const templates:Record<string,string>={
+  分数:'\\frac{a}{b}', 根号:'\\sqrt{x}', 求和:'\\sum_{i=1}^{n} x_i',
+  矩阵:'\\begin{bmatrix}a & b \\\\ c & d\\end{bmatrix}',
+}
+const replacing=ref(false)
+let range:Range|undefined
+let start=0,end=0
+function target(){return wrapper.value?.querySelector<HTMLElement>('.formula-target textarea,.formula-target [contenteditable="true"]')}
+const preview=computed(()=>{
+  try{return {html:formulaPreview(tex.value,display.value),error:''}}
+  catch(e){return {html:'',error:e instanceof Error ? e.message.replace('KaTeX parse error: ','') : '公式语法错误'}}
+})
+function begin(){
+  const el=target()
+  if(!el) return
+  range=undefined
+  replacing.value=false
+  tex.value=''
+  if(el instanceof HTMLTextAreaElement){
+    start=el.selectionStart
+    end=el.selectionEnd
+    const match=formulaAt(el.value,start,end)
+    if(match){
+      start=match.start
+      end=match.end
+      tex.value=match.tex
+      display.value=match.display
+      replacing.value=true
+    }else{
+      tex.value=el.value.slice(start,end)
+    }
+    if(props.htmlSource) tex.value=tex.value.replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&')
+  }else{
+    const selection=window.getSelection()
+    if(selection?.rangeCount && el.contains(selection.getRangeAt(0).commonAncestorContainer)){
+      range=selection.getRangeAt(0).cloneRange()
+      const node=range.commonAncestorContainer
+      const parent=node instanceof Element ? node : node.parentElement
+      const atom=parent?.closest<HTMLElement>('.math, .katex-display') ?? parent?.closest<HTMLElement>('.katex')
+      if(atom && el.contains(atom)){
+        const raw=(atom.querySelector('annotation[encoding="application/x-tex"]')?.textContent ?? atom.textContent ?? '').trim()
+        const match=formulaAt(raw,0,raw.length)
+        tex.value=atom.dataset.tex ?? match?.tex ?? raw
+        display.value=atom.matches('.display,.katex-display') || !!match?.display
+        range.selectNode(atom)
+        replacing.value=true
+      }else{
+        const cmLine=parent?.closest<HTMLElement>('.cm-line')
+        if(cmLine && el.contains(cmLine)){
+          const lineText=cmLine.textContent ?? ''
+          const beforeRange=document.createRange()
+          beforeRange.selectNodeContents(cmLine)
+          beforeRange.setEnd(range.startContainer,range.startOffset)
+          const startOff=beforeRange.toString().length
+          const endOff=startOff+range.toString().length
+          const match=formulaAt(lineText,startOff,endOff)
+          if(match){
+            const walker=document.createTreeWalker(cmLine,NodeFilter.SHOW_TEXT)
+            let acc=0, sNode:Node|null=null, sPos=0, eNode:Node|null=null, ePos=0
+            let t=walker.nextNode()
+            while(t){
+              const len=(t.textContent ?? '').length
+              if(!sNode && acc+len>=match.start){ sNode=t; sPos=match.start-acc }
+              if(!eNode && acc+len>=match.end){ eNode=t; ePos=match.end-acc; break }
+              acc+=len
+              t=walker.nextNode()
+            }
+            if(sNode && eNode){
+              range.setStart(sNode,sPos)
+              range.setEnd(eNode,ePos)
+              tex.value=match.tex
+              display.value=match.display
+              replacing.value=true
+            }
+          }else{
+            tex.value=range.toString()
+          }
+        }else{
+          const match=node instanceof Text && formulaAt(node.data,range.startOffset,range.endOffset)
+          if(match){
+            range.setStart(node,match.start)
+            range.setEnd(node,match.end)
+            tex.value=match.tex
+            display.value=match.display
+            replacing.value=true
+          }else{
+            tex.value=range.toString()
+          }
+        }
+      }
+    }
+  }
+  open.value=true
+  void nextTick(()=>field.value?.focus())
+}
+function insert(){
+  const el=target()
+  if(!el || !tex.value.trim() || preview.value.error) return
+  const value=display.value?'\\['+tex.value+'\\]':'\\('+tex.value+'\\)'
+  if(el instanceof HTMLTextAreaElement){
+    const escaped=props.htmlSource ? value.replaceAll('&','&amp;').replaceAll('<','&lt;') : value
+    el.setRangeText(escaped,start,end,'end')
+    el.dispatchEvent(new Event('input',{bubbles:true}))
+    el.focus()
+  }else{
+    el.focus()
+    if(!range){range=document.createRange();range.selectNodeContents(el);range.collapse(false)}
+    const sel=window.getSelection()
+    sel?.removeAllRanges()
+    sel?.addRange(range)
+    document.execCommand('insertText',false,value)
+  }
+  open.value=false
+}
+function keys(e:KeyboardEvent){
+  if(open.value || e.isComposing || e.repeat || e.shiftKey || e.metaKey || e.code!=='KeyM') return
+  if((shortcut.value==='Ctrl+M' && e.ctrlKey && !e.altKey) || (shortcut.value==='Alt+M' && e.altKey && !e.ctrlKey)){
+    e.preventDefault();begin()
+  }
+}
+function localStorageSet(){localStorage.setItem(preference,shortcut.value)}
+function refreshShortcut(){shortcut.value=localStorage.getItem(preference)??'Ctrl+M'}
+function cancel(){open.value=false;target()?.focus()}
+function pickFromDict(snippet:LatexSnippet){tex.value=snippet.insert;void nextTick(()=>field.value?.focus())}
+</script>
+<template><div class="formula-tools" ref="wrapper" @focusin="refreshShortcut" @keydown="keys">
+  <div class="formula-target"><slot/></div>
+  <button type="button" class="formula-trigger" @mousedown.prevent @click="begin" :aria-expanded="open">
+    <span aria-hidden="true">ƒ</span> 插入公式 <kbd v-if="shortcut!=='关闭'">{{shortcut}}</kbd>
+  </button>
+  <div v-if="open" class="formula-panel" @keydown.esc.stop.prevent="cancel" @keydown.ctrl.enter.stop.prevent="insert">
+    <div class="formula-options">
+      <div class="formula-option-item" title="公式显示方式">
+        <AppSelect v-model="display" aria-label="公式样式" size="sm" :options="displayOptions" />
+      </div>
+      <div class="formula-option-item" title="打开公式面板快捷键">
+        <AppSelect v-model="shortcut" aria-label="快捷键" size="sm" :options="shortcutOptions" @change="localStorageSet" />
+      </div>
+      <button type="button" class="btn-ghost btn-sm formula-dict-btn" @click="dict?.open()">命令字典</button>
+    </div>
+    <div class="formula-presets" role="group" aria-label="常用公式模板">
+      <button v-for="(value, name) in templates" :key="name" type="button" class="formula-preset-btn" @click="tex = value; field?.focus()">
+        {{ name }}
+      </button>
+    </div>
+    <label class="formula-field">
+      <span class="formula-field-head">
+        <span>LaTeX 公式</span>
+        <span class="formula-field-hint">Ctrl+Enter 插入</span>
+      </span>
+      <SmartTextarea ref="field" v-model="tex" always-math rows="2" placeholder="\frac{a}{b}（输入 \ 或中文如「分数」自动补全）" />
+    </label>
+    <p v-if="preview.error" role="alert">{{ preview.error }}</p>
+    <div v-else-if="preview.html" class="formula-preview" aria-label="公式预览" v-html="preview.html" />
+    <div class="formula-footer">
+      <button type="button" class="btn-ghost btn-sm" @click="cancel">关闭公式面板</button>
+      <button type="button" class="btn-primary btn-sm" :disabled="!tex.trim() || !!preview.error" @click="insert">
+        {{ replacing ? '替换公式' : '插入到光标处' }}
+      </button>
+    </div>
+  </div>
+  <CommandDictionaryModal ref="dict" @insert="pickFromDict"/>
+</div></template>

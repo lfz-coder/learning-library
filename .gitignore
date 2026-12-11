@@ -1,0 +1,12 @@
+node_modules/
+dist/
+test-results/
+playwright-report/
+graphify-out/
+public/content/
+server/data/
+.tools/
+__pycache__/
+*.py[cod]
+.DS_Store
+*.log

@@ -1,0 +1,549 @@
+"""Export individual chapters (.md) and full sources (.zip / combined .md) with notes and local assets."""
+from __future__ import annotations
+
+import io
+import posixpath
+import re
+import time
+import zipfile
+from pathlib import Path
+from typing import Callable
+from urllib.parse import unquote
+
+from bs4 import BeautifulSoup, NavigableString, Tag
+
+from .chapters import Chapters
+from .task_store import TaskStore
+
+MEDIA_ROOT = Path(__file__).resolve().parent.parent / "data" / "media"
+
+
+def sanitize_filename(name: str, fallback: str = "untitled") -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "-", (name or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .-_")
+    return (cleaned[:80] or fallback)
+
+
+def _extract_tex(tag: Tag) -> str | None:
+    data_tex = tag.get("data-tex")
+    if isinstance(data_tex, str) and data_tex.strip():
+        return data_tex.strip()
+    ann = tag.find("annotation")
+    if ann and ann.get_text(strip=True):
+        return ann.get_text(strip=True)
+    return None
+
+
+def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None = None) -> str:
+    if not raw_html or not raw_html.strip():
+        return ""
+    soup = BeautifulSoup(raw_html, "html.parser")
+    top_tags = [c for c in soup.contents if isinstance(c, Tag)]
+    if len(top_tags) == 1:
+        first = top_tags[0]
+        classes = set(first.get("class") or [])
+        if "personal-markdown" in classes and first.has_attr("data-markdown"):
+            md = first.get("data-markdown")
+            if isinstance(md, str):
+                return md.strip()
+        if "personal-text" in classes:
+            return first.get_text().strip()
+
+    def rewrite_url(url: str) -> str:
+        url = (url or "").strip()
+        if not url or not asset_rewriter:
+            return url
+        return asset_rewriter(url)
+
+    def inline_children(parent: Tag) -> str:
+        return "".join(render_inline(child) for child in parent.contents)
+
+    def render_inline(node) -> str:
+        if isinstance(node, NavigableString):
+            return re.sub(r"\s+", " ", str(node))
+        if not isinstance(node, Tag):
+            return ""
+        tag = node.name.lower()
+        classes = set(node.get("class") or [])
+        if tag in ("script", "style"):
+            if tag == "script" and "math/tex" in str(node.get("type", "")):
+                tex = node.get_text().strip()
+                if "display" in str(node.get("type", "")):
+                    return f"\n\n$$\n{tex}\n$$\n\n"
+                return f"${tex}$"
+            return ""
+        if tag == "button" and "code-copy-button" in classes:
+            return ""
+        if "katex-display" in classes or ("math" in classes and "display" in classes):
+            tex = _extract_tex(node) or node.get_text().strip()
+            tex = re.sub(r"^(?:\$\$|\\\[)|(?:\$\$|\\\])$", "", tex).strip()
+            return f"\n\n$$\n{tex}\n$$\n\n" if tex else ""
+        if "katex" in classes or "math" in classes or tag == "math":
+            tex = _extract_tex(node) or node.get_text().strip()
+            if not tex:
+                return ""
+            if re.match(r"^(\$\$|\\\[|\\\(|[$])", tex):
+                return tex
+            return f"${tex}$"
+        if tag == "br":
+            return "\n"
+        if tag == "code":
+            text = node.get_text()
+            return f"`` {text} ``" if "`" in text else f"`{text}`"
+        if tag in ("strong", "b"):
+            inner = inline_children(node).strip()
+            return f"**{inner}**" if inner else ""
+        if tag in ("em", "i"):
+            inner = inline_children(node).strip()
+            return f"*{inner}*" if inner else ""
+        if tag in ("del", "s"):
+            inner = inline_children(node).strip()
+            return f"~~{inner}~~" if inner else ""
+        if tag == "a":
+            href = (node.get("href") or "").strip()
+            text = inline_children(node).strip() or href
+            return f"[{text}]({href})" if href else text
+        if tag == "img":
+            src = rewrite_url(str(node.get("src") or ""))
+            alt = str(node.get("alt") or "").strip()
+            return f"![{alt}]({src})" if src else ""
+        return inline_children(node)
+
+    def render_list(list_el: Tag, ordered: bool, indent: int = 0) -> str:
+        lines: list[str] = []
+        idx = 1
+        pad = "  " * indent
+        for child in list_el.find_all("li", recursive=False):
+            marker = f"{idx}. " if ordered else "- "
+            if ordered:
+                idx += 1
+            nested: list[str] = []
+            parts: list[str] = []
+            for n in child.contents:
+                if isinstance(n, Tag) and n.name.lower() in ("ul", "ol"):
+                    nested.append(render_list(n, n.name.lower() == "ol", indent + 1))
+                elif isinstance(n, Tag) and n.name.lower() == "p":
+                    txt = inline_children(n).strip()
+                    if txt:
+                        parts.append(txt)
+                else:
+                    parts.append(render_inline(n))
+            line = re.sub(r"[ \t]+", " ", "".join(parts)).strip()
+            lines.append(f"{pad}{marker}{line}")
+            for sub in nested:
+                if sub:
+                    lines.append(sub)
+        return "\n".join(lines)
+
+    def render_table(table: Tag) -> str:
+        rows = []
+        for tr in table.find_all("tr"):
+            cells = [
+                re.sub(r"\s+", " ", inline_children(cell).strip()).replace("|", "\\|")
+                for cell in tr.find_all(["th", "td"], recursive=False)
+            ]
+            if cells:
+                rows.append(cells)
+        if not rows:
+            return ""
+        cols = max(len(r) for r in rows)
+        pad_row = lambda r: "| " + " | ".join(r[i] if i < len(r) else "" for i in range(cols)) + " |"
+        head = pad_row(rows[0])
+        sep = "| " + " | ".join("---" for _ in range(cols)) + " |"
+        body = [pad_row(r) for r in rows[1:]]
+        return "\n".join([head, sep, *body])
+
+    def render_block(node) -> str:
+        if isinstance(node, NavigableString):
+            return str(node).strip()
+        if not isinstance(node, Tag):
+            return ""
+        tag = node.name.lower()
+        classes = set(node.get("class") or [])
+        if tag in ("script", "style", "nav"):
+            return ""
+        if tag == "button" and "code-copy-button" in classes:
+            return ""
+        if "katex-display" in classes or ("math" in classes and "display" in classes):
+            tex = _extract_tex(node) or node.get_text().strip()
+            tex = re.sub(r"^(?:\$\$|\\\[)|(?:\$\$|\\\])$", "", tex).strip()
+            return f"$$\n{tex}\n$$" if tex else ""
+        if re.fullmatch(r"h[1-6]", tag):
+            level = min(4, max(1, int(tag[1])))
+            text = inline_children(node).strip()
+            return f"{'#' * level} {text}" if text else ""
+        if tag == "hr":
+            return "---"
+        if tag == "pre" or "code-copy-outer-scaffold" in classes:
+            pre = node if tag == "pre" else node.find("pre")
+            if not pre:
+                return ""
+            code_el = pre.find("code")
+            ignored = {
+                "sourcecode", "code-with-copy", "hljs", "numbersource",
+                "cell-code", "highlight", "codehilite", "code-copy-outer-scaffold",
+            }
+            lang = ""
+            for el in (code_el, pre, node):
+                if not el:
+                    continue
+                dl = str(el.get("data-lang") or "").strip()
+                if dl:
+                    lang = dl.lower()
+                    break
+                cls_list = el.get("class") or []
+                for cls in cls_list:
+                    m = re.match(r"^(?:language|lang)-([a-z0-9_+-]+)$", cls, re.I)
+                    if m:
+                        lang = m.group(1).lower()
+                        break
+                if lang:
+                    break
+                for cls in cls_list:
+                    low = cls.lower()
+                    if low not in ignored and re.fullmatch(r"[a-z][a-z0-9_+-]{0,15}", low):
+                        lang = low
+                        break
+                if lang:
+                    break
+            text = (code_el.get_text() if code_el else pre.get_text()).rstrip("\n")
+            return f"```{lang}\n{text}\n```"
+        if tag == "blockquote":
+            inner = render_blocks(node)
+            if not inner:
+                return ""
+            return "\n".join(f"> {line}" if line.strip() else ">" for line in inner.splitlines())
+        if tag == "ul":
+            return render_list(node, False)
+        if tag == "ol":
+            return render_list(node, True)
+        if tag == "table":
+            return render_table(node)
+        if tag == "figure":
+            parts = []
+            for img in node.find_all("img"):
+                md_img = render_inline(img)
+                if md_img:
+                    parts.append(md_img)
+            cap = node.find("figcaption")
+            if cap:
+                cap_txt = inline_children(cap).strip()
+                if cap_txt:
+                    parts.append(f"*{cap_txt}*")
+            return "\n\n".join(parts)
+        if tag == "p":
+            return inline_children(node).strip()
+        if tag in ("div", "section", "article", "main", "header", "footer", "aside"):
+            return render_blocks(node)
+        return inline_children(node).strip()
+
+    inline_tags = {"a", "span", "strong", "b", "em", "i", "code", "del", "s", "img", "br", "sub", "sup", "math"}
+
+    def render_blocks(container: Tag) -> str:
+        blocks: list[str] = []
+        inline_buf: list[str] = []
+
+        def flush_inline():
+            joined = "".join(inline_buf).strip()
+            if joined:
+                blocks.append(joined)
+            inline_buf.clear()
+
+        for child in container.contents:
+            is_inline = isinstance(child, NavigableString) or (
+                isinstance(child, Tag)
+                and child.name.lower() in inline_tags
+                and "katex-display" not in (child.get("class") or [])
+                and not ({"math", "display"} <= set(child.get("class") or []))
+            )
+            if is_inline:
+                inline_buf.append(render_inline(child))
+            else:
+                flush_inline()
+                b = render_block(child)
+                if b and b.strip():
+                    blocks.append(b.strip())
+        flush_inline()
+        return "\n\n".join(blocks)
+
+    out = render_blocks(soup)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+def _load_page_html(store: TaskStore, chapters: Chapters, source_id: str, page: dict) -> str:
+    with store.db() as conn:
+        row = conn.execute(
+            "SELECT body FROM chapter_edits WHERE source_id=? AND id=?", (source_id, page["id"])
+        ).fetchone()
+        if row and row["body"] is not None:
+            return row["body"]
+    local_path = page.get("localPath")
+    folder = page.get("snapshotFolder") or source_id
+    if local_path:
+        path = chapters.root / folder / local_path
+        if path.is_file():
+            return path.read_text(encoding="utf-8", errors="replace")
+    return ""
+
+
+def _format_notes_section(state: dict, sticky_notes: list[dict]) -> str:
+    sections: list[str] = []
+    page_note = (state.get("note") or "").strip()
+    if page_note:
+        sections.append(f"## 我的学习笔记\n\n{page_note}")
+    if sticky_notes:
+        items = []
+        for idx, n in enumerate(sticky_notes, 1):
+            quote = (n.get("quote") or "").strip().replace("\n", "\n> ")
+            content = (n.get("content") or "").strip()
+            block = f"### 便利贴 {idx}\n\n"
+            if quote:
+                block += f"> {quote}\n\n"
+            block += content
+            items.append(block.strip())
+        sections.append("## 原文便利贴\n\n" + "\n\n".join(items))
+    return "\n\n---\n\n" + "\n\n".join(sections) if sections else ""
+
+
+def _build_frontmatter(title: str, source_name: str, progress: int = 0) -> str:
+    safe_title = title.replace('"', '\\"')
+    safe_source = source_name.replace('"', '\\"')
+    exported = time.strftime("%Y-%m-%d %H:%M:%S")
+    lines = [
+        "---",
+        f'title: "{safe_title}"',
+        f'source: "{safe_source}"',
+        f'exported_at: "{exported}"',
+    ]
+    if progress:
+        lines.append(f"progress: {progress}%")
+    lines.append("---")
+    return "\n".join(lines)
+
+
+def export_chapter_markdown(store: TaskStore, chapters: Chapters, source_id: str, page_id: str) -> tuple[str, str]:
+    source = store.get_source(source_id)
+    if not source:
+        raise KeyError("资料源不存在")
+    listing = chapters.list(source_id)["pages"]
+    page = next((p for p in listing if p["id"] == page_id), None)
+    if not page:
+        raise KeyError("章节不存在")
+
+    raw_html = _load_page_html(store, chapters, source_id, page)
+    body_md = html_to_markdown(raw_html)
+    state = (chapters.reading_state(source_id, page_id) or {}).get("state") or {}
+    sticky_notes = store.list_notes(source_id, page_id)
+
+    title = page.get("title") or "未命名章节"
+    frontmatter = _build_frontmatter(title, source.get("name") or source_id, int(state.get("progress") or 0))
+    heading = "" if re.match(r"^#\s+", body_md) else f"# {title}\n\n"
+    notes_md = _format_notes_section(state, sticky_notes)
+    full_md = f"{frontmatter}\n\n{heading}{body_md}{notes_md}\n"
+    filename = f"{sanitize_filename(title, 'chapter')}.md"
+    return filename, full_md
+
+
+def _order_tree(pages: list[dict]) -> list[tuple[dict, int, list[dict]]]:
+    by_parent: dict[str | None, list[dict]] = {}
+    valid_ids = {p["id"] for p in pages}
+    for p in pages:
+        pid = p.get("parentId") if p.get("parentId") in valid_ids else None
+        by_parent.setdefault(pid, []).append(p)
+    for group in by_parent.values():
+        group.sort(key=lambda item: (float(item.get("order", 0)), item["id"]))
+
+    ordered: list[tuple[dict, int, list[dict]]] = []
+    visited: set[str] = set()
+
+    def walk(parent_id: str | None, depth: int):
+        for p in by_parent.get(parent_id, []):
+            if p["id"] in visited:
+                continue
+            visited.add(p["id"])
+            children = by_parent.get(p["id"], [])
+            ordered.append((p, depth, children))
+            walk(p["id"], depth + 1)
+
+    walk(None, 0)
+    for p in pages:
+        if p["id"] not in visited:
+            ordered.append((p, 0, []))
+    return ordered
+
+
+def export_source_markdown(store: TaskStore, chapters: Chapters, source_id: str) -> tuple[str, str]:
+    source = store.get_source(source_id)
+    if not source:
+        raise KeyError("资料源不存在")
+    source_name = source.get("name") or source_id
+    pages = chapters.list(source_id)["pages"]
+    ordered = _order_tree(pages)
+
+    toc_lines = []
+    chapter_blocks = []
+    for idx, (page, depth, _children) in enumerate(ordered, 1):
+        title = page.get("title") or f"章节 {idx}"
+        toc_lines.append(f"{'  ' * depth}- {title}")
+        raw_html = _load_page_html(store, chapters, source_id, page)
+        body_md = html_to_markdown(raw_html)
+        state = (chapters.reading_state(source_id, page["id"]) or {}).get("state") or {}
+        sticky_notes = store.list_notes(source_id, page["id"])
+        notes_md = _format_notes_section(state, sticky_notes)
+        h_level = "#" * min(4, depth + 2)
+        chapter_blocks.append(f"{h_level} {title}\n\n{body_md}{notes_md}")
+
+    frontmatter = _build_frontmatter(source_name, source_name)
+    desc = (source.get("description") or "").strip()
+    intro = f"# {source_name}\n\n" + (f"{desc}\n\n" if desc else "")
+    toc = "## 目录\n\n" + "\n".join(toc_lines) + "\n\n---\n\n" if toc_lines else ""
+    full_md = frontmatter + "\n\n" + intro + toc + "\n\n---\n\n".join(chapter_blocks) + "\n"
+    filename = f"{sanitize_filename(source_name, source_id)}.md"
+    return filename, full_md
+
+
+def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> tuple[str, bytes]:
+    source = store.get_source(source_id)
+    if not source:
+        raise KeyError("资料源不存在")
+    source_name = source.get("name") or source_id
+    pages = chapters.list(source_id)["pages"]
+    valid_ids = {p["id"] for p in pages}
+
+    by_parent: dict[str | None, list[dict]] = {}
+    for p in pages:
+        pid = p.get("parentId") if p.get("parentId") in valid_ids else None
+        by_parent.setdefault(pid, []).append(p)
+    for group in by_parent.values():
+        group.sort(key=lambda item: (float(item.get("order", 0)), item["id"]))
+
+    # Map each page to a clean, deterministic relative path inside the ZIP
+    page_paths: dict[str, str] = {}
+    ordered_entries: list[tuple[dict, int, str]] = []
+    visited: set[str] = set()
+
+    def assign_paths(parent_id: str | None, dir_prefix: str, depth: int):
+        siblings = by_parent.get(parent_id, [])
+        width = max(2, len(str(len(siblings))))
+        used_names: set[str] = set()
+        for idx, p in enumerate(siblings, 1):
+            if p["id"] in visited:
+                continue
+            visited.add(p["id"])
+            base = f"{idx:0{width}d}-{sanitize_filename(p.get('title') or p['id'], f'ch-{idx}')}"
+            candidate = base
+            suffix = 2
+            while candidate.lower() in used_names:
+                candidate = f"{base}-{suffix}"
+                suffix += 1
+            used_names.add(candidate.lower())
+
+            children = [c for c in by_parent.get(p["id"], []) if c["id"] not in visited]
+            if children:
+                folder_rel = posixpath.join(dir_prefix, candidate) if dir_prefix else candidate
+                md_rel = posixpath.join(folder_rel, "README.md")
+                page_paths[p["id"]] = md_rel
+                ordered_entries.append((p, depth, md_rel))
+                assign_paths(p["id"], folder_rel, depth + 1)
+            else:
+                md_rel = posixpath.join(dir_prefix, f"{candidate}.md") if dir_prefix else f"{candidate}.md"
+                page_paths[p["id"]] = md_rel
+                ordered_entries.append((p, depth, md_rel))
+
+    assign_paths(None, "", 0)
+
+    # Track bundled local assets so each file is written once into assets/
+    bundled_assets: dict[Path, str] = {}
+    asset_name_counts: dict[str, int] = {}
+
+    def resolve_local_asset(url: str, page: dict) -> Path | None:
+        clean = unquote(url.split("?", 1)[0].split("#", 1)[0])
+        if clean.startswith("/content/"):
+            rel = clean.removeprefix("/content/").lstrip("/")
+            cand = (chapters.root / rel).resolve()
+            if cand.is_file() and str(cand).startswith(str(chapters.root.resolve())):
+                return cand
+        if clean.startswith("/media/"):
+            rel = clean.removeprefix("/media/").lstrip("/")
+            cand = (MEDIA_ROOT / rel).resolve()
+            if cand.is_file() and str(cand).startswith(str(MEDIA_ROOT.resolve())):
+                return cand
+        if not re.match(r"^(?:https?:|data:|mailto:|#)", clean):
+            folder = page.get("snapshotFolder") or source_id
+            local_path = page.get("localPath") or ""
+            base_dir = (chapters.root / folder / local_path).parent if local_path else (chapters.root / folder)
+            cand = (base_dir / clean).resolve()
+            if cand.is_file() and str(cand).startswith(str(chapters.root.resolve())):
+                return cand
+        return None
+
+    def register_asset(src_path: Path) -> str:
+        if src_path in bundled_assets:
+            return bundled_assets[src_path]
+        stem = sanitize_filename(src_path.stem, "asset")
+        ext = src_path.suffix.lower() or ".bin"
+        key = f"{stem}{ext}".lower()
+        count = asset_name_counts.get(key, 0)
+        asset_name_counts[key] = count + 1
+        final_name = f"{stem}{ext}" if count == 0 else f"{stem}-{count + 1}{ext}"
+        zip_path = f"assets/{final_name}"
+        bundled_assets[src_path] = zip_path
+        return zip_path
+
+    buf = io.BytesIO()
+    notes_digest: list[str] = []
+    toc_lines: list[str] = []
+
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for page, depth, md_rel in ordered_entries:
+            title = page.get("title") or "未命名章节"
+            toc_lines.append(f"{'  ' * depth}- [{title}]({md_rel})")
+            rel_dir = posixpath.dirname(md_rel)
+
+            def make_rewriter(p=page, cur_dir=rel_dir):
+                def _rewrite(url: str) -> str:
+                    asset_file = resolve_local_asset(url, p)
+                    if not asset_file:
+                        return url
+                    asset_zip_path = register_asset(asset_file)
+                    return posixpath.relpath(asset_zip_path, cur_dir or ".")
+
+                return _rewrite
+
+            raw_html = _load_page_html(store, chapters, source_id, page)
+            body_md = html_to_markdown(raw_html, asset_rewriter=make_rewriter())
+            state = (chapters.reading_state(source_id, page["id"]) or {}).get("state") or {}
+            sticky_notes = store.list_notes(source_id, page["id"])
+            notes_md = _format_notes_section(state, sticky_notes)
+
+            if (state.get("note") or "").strip() or sticky_notes:
+                notes_digest.append(f"## [{title}]({md_rel})\n{notes_md.removeprefix(chr(10) + chr(10) + '---')}")
+
+            frontmatter = _build_frontmatter(title, source_name, int(state.get("progress") or 0))
+            heading = "" if re.match(r"^#\s+", body_md) else f"# {title}\n\n"
+            content = f"{frontmatter}\n\n{heading}{body_md}{notes_md}\n"
+            zf.writestr(md_rel, content.encode("utf-8"))
+
+        for src_path, zip_path in bundled_assets.items():
+            zf.write(src_path, arcname=zip_path)
+
+        exported_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        desc = (source.get("description") or "").strip()
+        readme_parts = [
+            f"# {source_name}",
+            desc if desc else "",
+            f"> 导出时间：{exported_at} · 共 {len(ordered_entries)} 篇章节 · 兼容 Obsidian / Typora / VS Code / GitHub",
+            "## 目录\n\n" + ("\n".join(toc_lines) if toc_lines else "_暂无章节_"),
+        ]
+        if notes_digest:
+            readme_parts.append("📝 全部个人学习笔记与便利贴汇总见 [NOTES.md](NOTES.md)")
+        zf.writestr("README.md", ("\n\n".join(p for p in readme_parts if p) + "\n").encode("utf-8"))
+
+        if notes_digest:
+            zf.writestr(
+                "NOTES.md",
+                (f"# {source_name} — 学习笔记与便利贴汇总\n\n" + "\n\n---\n\n".join(notes_digest) + "\n").encode("utf-8"),
+            )
+
+    filename = f"{sanitize_filename(source_name, source_id)}.zip"
+    return filename, buf.getvalue()

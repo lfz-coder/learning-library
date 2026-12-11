@@ -1,0 +1,293 @@
+"""A persistent Chromium context with a synchronous, cancellable import interface."""
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Callable
+
+from .browser_page import BrowserPage
+from .import_control import BrowserSessionError, cancellable
+from .page_content import PageAccessError, PageResponseError, validate_resource
+
+try:
+    from playwright.async_api import Error as PlaywrightError, async_playwright
+    from playwright.sync_api import sync_playwright
+except ImportError:  # Direct HTTP imports can run independently.
+    sync_playwright = async_playwright = None
+    PlaywrightError = Exception
+
+
+class BrowserSession:
+    LOGIN_TIMEOUT = 300
+    DISK_CACHE_BYTES = 64 * 1024 * 1024
+    _profiles: dict[Path, BrowserSession] = {}
+    _profile_lock = threading.Lock()
+    _dependency_lock = threading.Lock()
+    _executable: Path | None = None
+    _channel: str | None = None
+
+    @staticmethod
+    def _find_system_chrome() -> Path | None:
+        override = os.getenv("LEARNING_LIBRARY_BROWSER_CHANNEL", "").strip().lower()
+        if override == "chromium":
+            return None
+        candidates: list[Path] = []
+        if sys.platform == "darwin":
+            candidates.extend([
+                Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            ])
+        elif sys.platform.startswith("linux"):
+            for name in ("google-chrome", "google-chrome-stable"):
+                found = shutil.which(name)
+                if found:
+                    candidates.append(Path(found))
+        elif sys.platform == "win32":
+            for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+                base = os.getenv(env_key)
+                if base:
+                    candidates.append(Path(base) / "Google/Chrome/Application/chrome.exe")
+        for path in candidates:
+            if path.is_file() and os.access(path, os.X_OK):
+                return path
+        return None
+
+    def __init__(self, profile: str, timeout: int, cancel_event, on_status: Callable[[str, str], None],
+                 headless: bool | None = None, *, proxy: str = "", interactive: bool = True,
+                 confirm_event=None, skip_event=None):
+        self.profile = Path(profile).expanduser().resolve()
+        self.timeout = timeout
+        self.cancel_event = cancel_event
+        self.confirm_event = confirm_event
+        self.skip_event = skip_event
+        self.on_status = on_status
+        self.headless = not interactive if headless is None else headless
+        self.proxy = proxy
+        self.interactive = interactive
+        self._loop = None
+        self._playwright = None
+        self._context = None
+        self._reader: BrowserPage | None = None
+        self._cache = None
+        self._owns_profile = False
+
+    @classmethod
+    def dependency_error(cls) -> str | None:
+        if sync_playwright is None or async_playwright is None:
+            return "浏览器导入需要 Playwright，请运行 python3 -m pip install -r server/requirements.txt"
+        try:
+            with cls._dependency_lock:
+                chrome = cls._find_system_chrome()
+                if chrome is not None:
+                    cls._executable = chrome
+                    cls._channel = "chrome"
+                    return None
+                if cls._executable is None or not cls._executable.is_file():
+                    with sync_playwright() as playwright:
+                        cls._executable = Path(playwright.chromium.executable_path)
+                        cls._channel = None
+                if not cls._executable.is_file() or not os.access(cls._executable, os.X_OK):
+                    return "浏览器导入需要安装 Google Chrome 或运行 python3 -m playwright install chromium"
+        except Exception as exc:
+            return f"浏览器运行环境不可用：{exc}"
+        return None
+
+    def _check_cancelled(self):
+        if self.cancel_event.is_set():
+            raise BrowserSessionError("导入已取消")
+
+    def _acquire_profile(self):
+        deadline = time.monotonic() + self.timeout
+        while True:
+            self._check_cancelled()
+            with self._profile_lock:
+                owner = self._profiles.get(self.profile)
+                if owner is None:
+                    self._profiles[self.profile] = self
+                    self._owns_profile = True
+                    return
+                if self.interactive and not owner.interactive:
+                    owner.cancel_event.set()
+                wait_for_release = self.interactive or (not owner.interactive and owner.cancel_event.is_set())
+            if not wait_for_release or time.monotonic() >= deadline:
+                raise BrowserSessionError("该浏览器会话正在使用中，请等待当前预览或导入结束")
+            self.cancel_event.wait(0.1)
+
+    async def _start(self):
+        self._playwright = await async_playwright().start()
+        # Chromium's size hint is not a hard limit. Keep its duplicate HTTP cache
+        # out of persistent profiles while preserving cookies and site storage.
+        self._cache = TemporaryDirectory(prefix="learning-http-", ignore_cleanup_errors=True)
+        channel = self._channel or ("chromium" if self.headless else None)
+        self._context = await self._playwright.chromium.launch_persistent_context(
+            str(self.profile), headless=self.headless, viewport={"width": 1440, "height": 960},
+            channel=channel,
+            proxy={"server": self.proxy} if self.proxy else None, accept_downloads=False,
+            args=[f"--disk-cache-dir={self._cache.name}", f"--disk-cache-size={self.DISK_CACHE_BYTES}"],
+            timeout=max(self.timeout, 15) * 1000,
+        )
+        page = self._context.pages[0] if self._context.pages else await self._context.new_page()
+        page.set_default_timeout(self.timeout * 1000)
+        self._reader = BrowserPage(page)
+
+    def _ensure_started(self):
+        self._check_cancelled()
+        if self._reader:
+            if self._reader.page.is_closed():
+                raise BrowserSessionError("导入浏览器已关闭，请重试导入")
+            return
+        dependency_error = self.dependency_error()
+        if dependency_error:
+            raise BrowserSessionError(dependency_error)
+        self._acquire_profile()
+        try:
+            self.profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._loop = asyncio.new_event_loop()
+            self._loop.run_until_complete(cancellable(self._start(), self._check_cancelled))
+        except Exception as exc:
+            self.close()
+            self._check_cancelled()
+            detail = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            raise BrowserSessionError(f"无法启动导入浏览器，请检查会话目录是否被占用。{detail}") from exc
+
+    def _run(self, operation, url):
+        try:
+            return self._loop.run_until_complete(cancellable(operation, self._check_cancelled))
+        except PlaywrightError as exc:
+            self._check_cancelled()
+            if self._reader.page.is_closed():
+                raise BrowserSessionError("导入浏览器已关闭，请重试导入") from exc
+            raise PageAccessError(f"浏览器请求失败 {url}：{exc}") from exc
+
+    def fetch_html(self, url: str, *, selector: str | None = None, catalog: bool = False,
+                   article_only: bool = False, background_hosts: frozenset[str] = frozenset()) -> bytes:
+        self._ensure_started()
+        operation = self._reader.read(url, selector=selector, catalog=catalog, article_only=article_only,
+                                      timeout=self.timeout, background_hosts=background_hosts,
+                                      login_timeout=self.LOGIN_TIMEOUT, interactive=self.interactive,
+                                      on_status=self.on_status, confirm_event=self.confirm_event,
+                                      skip_event=self.skip_event)
+        return self._run(operation, url)
+
+    @property
+    def page_url(self) -> str:
+        return (self._reader.captured_url or self._reader.page.url) if self._reader else ""
+
+    @staticmethod
+    async def _image_body(request):
+        response = await request.response()
+        if response and response.ok and response.headers.get("content-type", "").startswith("image/"):
+            return await response.body() or None
+
+    async def _image(self, request):
+        try:
+            return await asyncio.wait_for(self._image_body(request), self.timeout)
+        except (PlaywrightError, asyncio.TimeoutError):
+            # Chromium may evict the response before extraction. Fall back to the context client.
+            return None
+
+    def loaded_image(self, url: str) -> bytes | None:
+        request = self._reader.network.images.pop(url, None) if self._reader else None
+        if request:
+            return self._run(self._image(request), url)
+        return None
+
+    async def _resource(self, url):
+        response = await self._context.request.get(url, timeout=self.timeout * 1000,
+                                                    headers={"Referer": self.page_url.split("#")[0]})
+        try:
+            if not response.ok:
+                raise PageResponseError(response.status, url)
+            return validate_resource(await response.body(), response.headers.get("content-type", ""), url)
+        finally:
+            await response.dispose()
+
+    def fetch_resource(self, url: str) -> bytes:
+        self._ensure_started()
+        return self._run(self._resource(url), url)
+
+    async def _read_resource(self, url: str):
+        request = self._reader.network.images.pop(url, None)
+        if request:
+            data = await self._image(request)
+            if data:
+                return data
+        try:
+            return await self._resource(url)
+        except PlaywrightError as exc:
+            if self._reader.page.is_closed():
+                raise BrowserSessionError("导入浏览器已关闭，请重试导入") from exc
+            raise PageAccessError(f"浏览器请求失败 {url}：{exc}") from exc
+
+    async def _resources(self, urls, width):
+        """Refill each free slot without waiting for the slowest image in a batch."""
+        pending = {}
+        remaining = iter(urls)
+        try:
+            while True:
+                while len(pending) < width:
+                    url = next(remaining, None)
+                    if url is None:
+                        break
+                    pending[asyncio.create_task(self._read_resource(url))] = url
+                if not pending:
+                    return
+                done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    url = pending.pop(task)
+                    try:
+                        result = task.result()
+                    except PageAccessError as exc:
+                        result = exc
+                    yield url, result
+        finally:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def iter_resources(self, urls: list[str], width: int):
+        self._ensure_started()
+        stream = self._resources(urls, width)
+        try:
+            while True:
+                try:
+                    item = self._run(anext(stream), self.page_url)
+                except StopAsyncIteration:
+                    return
+                yield item
+        finally:
+            self._loop.run_until_complete(stream.aclose())
+
+    async def _stop(self):
+        try:
+            if self._context is not None:
+                await asyncio.wait_for(self._context.close(), timeout=5)
+        except (PlaywrightError, asyncio.TimeoutError):
+            # Closing the last window manually may have already closed the context.
+            pass
+        finally:
+            if self._playwright is not None:
+                await self._playwright.stop()
+
+    def close(self) -> None:
+        try:
+            if self._loop is not None:
+                try:
+                    self._loop.run_until_complete(self._stop())
+                finally:
+                    self._loop.close()
+        finally:
+            self._reader = self._context = self._playwright = self._loop = None
+            if self._owns_profile:
+                with self._profile_lock:
+                    del self._profiles[self.profile]
+                    self._owns_profile = False
+            if self._cache:
+                self._cache.cleanup()
+                self._cache = None

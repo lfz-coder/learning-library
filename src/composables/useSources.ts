@@ -1,0 +1,135 @@
+import { computed, ref, shallowRef, watch } from 'vue'
+import {api} from '../lib/request'
+import type { ImportTask, SourceConfig, SourceInput } from '../types/library'
+import { createSource, loadRemoteSources, loadSources, loadTasks, archiveSource, restoreSource, loadSourceTrash, saveSources, saveTasks, syncSource } from '../lib/sourceStorage'
+import { cancelImport, confirmImportLogin, listImports, retryImport, skipImportPage, startImport } from '../lib/importApi'
+import { activeImports } from '../lib/importStatus'
+
+export function useSources() {
+  const sources = ref(loadSources())
+  const trash = ref<SourceConfig[]>([])
+  let sourceRevision = 0
+  // Progress updates replace snapshots. Large task histories need no deep proxies.
+  const tasks = shallowRef(loadTasks())
+  const error = ref('')
+  const savedId = localStorage.getItem('learning-library:active-source')
+  const activeId = ref(sources.value.find(s=>s.id===savedId)?.id ?? sources.value[0]?.id ?? '')
+  watch(activeId, id => {
+    error.value = ''
+    if (id) localStorage.setItem('learning-library:active-source', id)
+  })
+  const activeSource = computed(() => sources.value.find(source => source.id === activeId.value))
+  const submittingIds = ref(new Set<string>())
+  const activeTasks = computed(() => activeImports(tasks.value))
+  const currentTask = computed(() => activeTasks.value.get(activeId.value) ??
+    tasks.value.find(task => task.sourceId === activeId.value))
+  const hasRunningImport = computed(() => submittingIds.value.size > 0 || activeTasks.value.size > 0)
+  function isBusy(sourceId: string) {
+    return submittingIds.value.has(sourceId) || activeTasks.value.has(sourceId)
+  }
+  const busy = computed(() => (activeId.value ? isBusy(activeId.value) : false))
+  let revision = 0
+  let taskEtag: string | undefined
+
+  function commit(next: ImportTask[], etag?: string) {
+    revision++
+    taskEtag = etag
+    tasks.value = next
+    saveTasks(next)
+    const completed = new Set(next.filter(task => task.status === 'succeeded').map(task => task.sourceId))
+    if (sources.value.some(source => !source.imported && completed.has(source.id))) {
+      sources.value = sources.value.map(source => completed.has(source.id) ? { ...source, imported: true } : source)
+      saveSources(sources.value)
+    }
+  }
+  function upsert(task: ImportTask) {
+    const previous = tasks.value.find(item => item.id === task.id)
+    if (previous?.updatedAt && task.updatedAt && previous.updatedAt > task.updatedAt) return
+    commit([task, ...tasks.value.filter(item => item.id !== task.id)])
+  }
+  async function refreshTasks() {
+    const initial = revision
+    const result = await listImports(taskEtag)
+    if (!result || initial !== revision) return
+    const remote = result.tasks
+    if (!Array.isArray(remote)) {
+      const changed = new Set([...remote.removed, ...remote.updated.map(task => task.id)])
+      commit([...remote.updated, ...tasks.value.filter(task => !changed.has(task.id))], result.etag)
+      return
+    }
+    if (remote.length === tasks.value.length && remote.every((task, i) => {
+      const previous = tasks.value[i]
+      return task.id === previous.id && task.updatedAt === previous.updatedAt &&
+        task.status === previous.status && task.progress === previous.progress &&
+        task.message === previous.message && task.error === previous.error
+    })) {
+      taskEtag = result.etag
+      return
+    }
+    commit(remote, result.etag)
+  }
+  async function refreshSources() {
+    const revision = ++sourceRevision
+    const [remote, removed] = await Promise.all([loadRemoteSources(), loadSourceTrash()])
+    if (revision !== sourceRevision) return
+    sources.value = remote
+    trash.value = removed
+    if (!remote.some(item => item.id === activeId.value)) {
+      const remembered = localStorage.getItem('learning-library:active-source')
+      activeId.value = remote.find(item => item.id === remembered)?.id ?? remote[0]?.id ?? ''
+    }
+    saveSources(remote)
+  }
+  async function perform(action: () => Promise<void>) {
+    error.value = ''
+    try { await action() }
+    catch (cause) { error.value = cause instanceof Error ? cause.message : '无法连接本地服务' }
+  }
+  async function saveSource(input: SourceInput, existing?: SourceConfig) {
+    const source = existing ? {...existing,...input} : createSource(input)
+    const saved = await syncSource(source,!!existing)
+    sourceRevision++
+    const current = sources.value.find(item => item.id === saved.id)
+    sources.value = [...sources.value.filter(s => s.id !== saved.id), { ...saved, imported: current?.imported ?? saved.imported }]
+    saveSources(sources.value)
+    activeId.value = saved.id
+  }
+  function remove(id:string) {
+    return perform(async () => {await archiveSource(id); await refreshSources()})
+  }
+  function restore(id:string) {
+    return perform(async () => {await restoreSource(id); await refreshSources(); activeId.value=id})
+  }
+  function removeTask(id:string) {
+    return perform(async () => {
+      await api('/api/import/'+encodeURIComponent(id)+'/history','DELETE')
+      commit(tasks.value.filter(task=>task.id!==id))
+    })
+  }
+  async function submit(id: string, action: () => Promise<ImportTask>) {
+    if (isBusy(id)) return
+    submittingIds.value.add(id)
+    try { await perform(async () => upsert(await action())) }
+    finally { submittingIds.value.delete(id) }
+  }
+  function runImport(targetSourceId?: string) {
+    const source = sources.value.find(s => s.id === (targetSourceId ?? activeId.value))
+    if (source) return submit(source.id, () => startImport(source))
+  }
+  function cancel(targetSourceId?: string) {
+    const id = targetSourceId ?? activeId.value
+    const task = activeTasks.value.get(id)
+    if (task && task.status !== 'cancelling') return perform(async () => upsert(await cancelImport(task.id)))
+  }
+  function retry(id: string) {
+    const task = tasks.value.find(item => item.id === id)
+    if (task) return submit(task.sourceId, () => retryImport(id))
+  }
+  function confirmLogin(taskId: string) {
+    return perform(async () => upsert(await confirmImportLogin(taskId)))
+  }
+  function skipPage(taskId: string) {
+    return perform(async () => upsert(await skipImportPage(taskId)))
+  }
+  return {sources, tasks, currentTask, activeId, activeSource, busy, isBusy, hasRunningImport, error, trash, saveSource, remove, restore, removeTask, runImport, cancel, retry, confirmLogin, skipPage, refreshTasks, refreshSources}
+}

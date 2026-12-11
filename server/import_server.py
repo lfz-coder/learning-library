@@ -1,0 +1,359 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import mimetypes
+import os
+import select
+import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote, unquote, parse_qsl
+
+from .chapters import ChapterConflict, Chapters
+from .exporter import export_chapter_markdown, export_source_markdown, export_source_zip
+from .management import manage
+from .live_preview import live_preview
+from .import_control import BrowserSessionError
+from .import_queue import ImportConflict, ImportQueue
+from .models import SourceConfig
+from .task_store import NoteConflict, TaskStore, utc_now
+
+ROOT = Path(os.environ.get("LEARNING_CONTENT_DIR", Path(__file__).resolve().parents[1] / "public" / "content"))
+DATA = Path(os.environ.get("LEARNING_DATA_DIR", Path(__file__).resolve().parent / "data"))
+STORE = TaskStore(DATA / "tasks.sqlite")
+CHAPTERS = Chapters(STORE, ROOT)
+IMPORT_WORKERS = max(1, min(8, int(os.getenv("IMPORT_WORKERS", "2"))))
+IMPORTS = ImportQueue(STORE, ROOT, workers=IMPORT_WORKERS, manual_login=True)
+METRICS = {"requests": 0}
+
+
+class _PreviewCancellation(threading.Event):
+    """Propagate a reader's aborted GET to both network clients without another thread."""
+
+    def __init__(self, connection: socket.socket):
+        super().__init__()
+        self.connection = connection
+
+    def is_set(self) -> bool:
+        if super().is_set():
+            return True
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            if not readable or self.connection.recv(1, socket.MSG_PEEK):
+                return False
+        except (OSError, ValueError):
+            pass
+        self.set()
+        return True
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send_attachment(self, filename: str, content_type: str, data: bytes) -> None:
+        ascii_fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\;' else "_" for ch in filename) or "export"
+        encoded = quote(filename, safe="")
+        self.send_response(200)
+        self.send_header("content-type", content_type)
+        self.send_header("content-disposition", f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_json(self, status: int, payload: object, *, etag: str | None = None) -> None:
+        if status == 204:
+            self.send_response(204)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json; charset=utf-8")
+        if etag:
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "private, no-store")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self) -> dict:
+        try:
+            length = int(self.headers.get("content-length", "0"))
+            data = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError("请求体必须是 JSON 对象")
+            return data
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("请求体必须是有效 JSON") from exc
+
+    def handle_import(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if path != "/api/import" and not path.startswith("/api/import/"):
+            return False
+        parts = [unquote(part) for part in path.strip("/").split("/")[2:]]
+        try:
+            if method == "GET" and not parts:
+                etag, payload = IMPORTS.snapshot(
+                    self.headers.get("If-None-Match"), delta=self.headers.get("X-Import-Delta") == "1",
+                )
+                if payload is None:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.end_headers()
+                else:
+                    self.send_json(200, payload, etag=etag)
+            elif method == "GET" and len(parts) == 1:
+                self.send_json(200, IMPORTS.get(parts[0]))
+            elif method == "POST" and not parts:
+                data = self.read_json()
+                source = SourceConfig.from_dict(data["source"])
+                self.send_json(202, IMPORTS.start(source, data.get("taskId")))
+            elif method == "DELETE" and len(parts) == 1:
+                self.send_json(202, IMPORTS.cancel(parts[0]))
+            elif method == "DELETE" and len(parts) == 2 and parts[1] == "history":
+                self.send_json(200, IMPORTS.delete(parts[0]))
+            elif method == "PUT" and len(parts) == 2 and parts[1] == "retry":
+                self.send_json(202, IMPORTS.retry(parts[0]))
+            elif method == "POST" and len(parts) == 2 and parts[1] == "confirm-login":
+                self.send_json(202, IMPORTS.confirm_login(parts[0]))
+            elif method == "POST" and len(parts) == 2 and parts[1] == "skip-page":
+                self.send_json(202, IMPORTS.skip_page(parts[0]))
+            else:
+                self.send_json(404, {"error": "Not found"})
+        except (KeyError, TypeError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+        except LookupError as exc:
+            self.send_json(404, {"error": str(exc)})
+        except ImportConflict as exc:
+            self.send_json(409, {"error": str(exc)})
+        except BrowserSessionError as exc:
+            self.send_json(503, {"error": str(exc)})
+        return True
+
+    def do_POST(self) -> None:
+        if self.handle_import("POST"):
+            return
+        if manage(self, "POST", STORE, CHAPTERS, IMPORTS):
+            return
+        try:
+            data = self.read_json()
+            if self.path == "/api/backup/restore":
+                if not isinstance(data, dict) or not any(
+                    k in data for k in ("sources", "archivedSources", "chapterEdits", "readingStates", "notes")
+                ):
+                    return self.send_json(400, {"error": "备份文件格式无效"})
+                counts = {"sources": 0, "chapters": 0, "states": 0, "notes": 0}
+                now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                with STORE.lock, STORE.db() as conn:
+                    for archived_flag, key in ((0, "sources"), (1, "archivedSources")):
+                        for src in data.get(key) or []:
+                            if not isinstance(src, dict) or not src.get("id") or not src.get("name"):
+                                continue
+                            clean = {k: v for k, v in src.items() if k != "imported"}
+                            conn.execute(
+                                """INSERT INTO sources(id,payload,created_at,updated_at,archived) VALUES(?,?,?,?,?)
+                                   ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,archived=excluded.archived""",
+                                (clean["id"], json.dumps(clean, ensure_ascii=False), clean.get("createdAt") or now, clean.get("updatedAt") or now, archived_flag),
+                            )
+                            counts["sources"] += 1
+                    for ch in data.get("chapterEdits") or []:
+                        if not isinstance(ch, dict) or not ch.get("source_id") or not ch.get("id"):
+                            continue
+                        conn.execute(
+                            """INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,revision,sort_order)
+                               VALUES(?,?,?,?,?,?,?,?)
+                               ON CONFLICT(source_id,id) DO UPDATE SET
+                                 title=excluded.title,parent_id=excluded.parent_id,body=excluded.body,
+                                 deleted=excluded.deleted,revision=MAX(chapter_edits.revision,excluded.revision),
+                                 sort_order=COALESCE(excluded.sort_order,chapter_edits.sort_order)""",
+                            (
+                                ch["source_id"], ch["id"], ch.get("title") or "未命名章节", ch.get("parent_id"),
+                                ch.get("body"), int(bool(ch.get("deleted", 0))), int(ch.get("revision") or 1), ch.get("sort_order"),
+                            ),
+                        )
+                        counts["chapters"] += 1
+                    for st in data.get("readingStates") or []:
+                        if not isinstance(st, dict) or not st.get("source_id") or not st.get("page_id"):
+                            continue
+                        conn.execute(
+                            """INSERT INTO reading_states(source_id,page_id,note,progress) VALUES(?,?,?,?)
+                               ON CONFLICT(source_id,page_id) DO UPDATE SET note=excluded.note,progress=excluded.progress""",
+                            (st["source_id"], st["page_id"], st.get("note") or "", int(st.get("progress") or 0)),
+                        )
+                        counts["states"] += 1
+                    for note in data.get("notes") or []:
+                        if not isinstance(note, dict) or not note.get("id") or not note.get("source_id") or not note.get("page_id"):
+                            continue
+                        anchor = note.get("anchor")
+                        if isinstance(anchor, dict):
+                            anchor = json.dumps(anchor, ensure_ascii=False, sort_keys=True)
+                        conn.execute(
+                            """INSERT OR REPLACE INTO notes(id,source_id,page_id,page_title,quote,content,anchor,created_at,updated_at)
+                               VALUES(?,?,?,?,?,?,?,?,?)""",
+                            (
+                                note["id"], note["source_id"], note["page_id"], note.get("page_title") or "",
+                                note.get("quote") or "", note.get("content") or "", anchor,
+                                note.get("created_at") or now, note.get("updated_at") or now,
+                            ),
+                        )
+                        counts["notes"] += 1
+                return self.send_json(200, {"restored": counts})
+            if self.path == "/api/media":
+                raw = data["data"]
+                header, encoded = raw.split(",", 1) if raw.startswith("data:") else ("", raw)
+                content_type = data.get("contentType") or header[5:].split(";", 1)[0] or "application/octet-stream"
+                binary = base64.b64decode(encoded)
+                checksum = hashlib.sha256(binary).hexdigest()
+                media_id = f"media-{checksum[:20]}"
+                ext = mimetypes.guess_extension(content_type) or ".bin"
+                relative = f"_media/{media_id}{ext}"
+                target = ROOT / "_media" / f"{media_id}{ext}"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not target.exists():
+                    target.write_bytes(binary)
+                STORE.save_media({"id": media_id, "filename": data.get("filename", media_id + ext), "content_type": content_type, "local_path": relative, "size": len(binary), "checksum": checksum, "created_at": utc_now()})
+                self.send_json(201, {"id": media_id, "url": f"/content/_media/{media_id}{ext}", "contentType": content_type})
+                return
+            if self.path == "/api/notes":
+                note = data["note"]
+                with IMPORTS.lock:
+                    CHAPTERS.require_visible(note["source_id"],note["page_id"])
+                    saved = STORE.save_note(note)
+                self.send_json(201, saved)
+                return
+            self.send_json(404, {"error": "Not found"})
+        except (ChapterConflict, NoteConflict) as exc:
+            self.send_json(409, {"error":str(exc)})
+        except (KeyError, TypeError, ValueError, base64.binascii.Error) as exc:
+            self.send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            self.send_json(500, {"error": str(exc)})
+
+    def serve_preview(self, source_id: str, query: str) -> None:
+        event = _PreviewCancellation(self.connection)
+        try:
+            with IMPORTS.preview(source_id, event):
+                raw = STORE.get_source(source_id)
+                if not raw or STORE.is_archived(source_id):
+                    raise LookupError("资料源不存在")
+                source = SourceConfig.from_dict(raw)
+                if not source.homepage:
+                    raise ValueError("该资料源未配置在线地址")
+                target = (dict(parse_qsl(query)).get("url") or source.homepage).strip()
+                response = 200, live_preview(source, target, DATA, event)
+        except ImportConflict as exc:
+            response = 409, {"error": str(exc)}
+        except LookupError as exc:
+            response = 404, {"error": str(exc)}
+        except (ValueError, TypeError) as exc:
+            response = 400, {"error": str(exc)}
+        except Exception as exc:
+            response = 502, {"error": f"在线预览失败，{exc}"}
+        try:
+            self.send_json(*response)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The reader navigated away before the preview completed.
+
+    def do_GET(self) -> None:
+        METRICS["requests"] += 1
+        if self.handle_import("GET"):
+            return
+        path_only, _, query = self.path.partition("?")
+        if path_only.startswith("/api/sources/") and path_only.endswith("/live-preview"):
+            parts = [unquote(p) for p in path_only.strip("/").split("/")]
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "live-preview":
+                return self.serve_preview(parts[2], query)
+        if path_only.startswith("/api/sources/") and path_only.endswith("/export"):
+            parts = [unquote(p) for p in path_only.strip("/").split("/")]
+            params = dict(parse_qsl(query))
+            fmt = (params.get("format") or "zip").lower()
+            try:
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "export":
+                    source_id = parts[2]
+                    if fmt == "md":
+                        filename, md_text = export_source_markdown(STORE, CHAPTERS, source_id)
+                        return self.send_attachment(filename, "text/markdown; charset=utf-8", md_text.encode("utf-8"))
+                    filename, zip_bytes = export_source_zip(STORE, CHAPTERS, source_id)
+                    return self.send_attachment(filename, "application/zip", zip_bytes)
+                if len(parts) == 6 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "chapters" and parts[5] == "export":
+                    source_id, page_id = parts[2], parts[4]
+                    filename, md_text = export_chapter_markdown(STORE, CHAPTERS, source_id, page_id)
+                    return self.send_attachment(filename, "text/markdown; charset=utf-8", md_text.encode("utf-8"))
+            except KeyError as exc:
+                return self.send_json(404, {"error": str(exc.args[0] if exc.args else exc)})
+            except Exception as exc:
+                return self.send_json(500, {"error": f"导出失败：{exc}"})
+        if manage(self, "GET", STORE, CHAPTERS, IMPORTS):
+            return
+        if self.path == "/api/metrics":
+            payload = {**METRICS, **STORE.content_counts(), "workers": IMPORT_WORKERS, **IMPORTS.metrics()}
+            self.send_json(200, payload)
+            return
+        if self.path.startswith("/api/diagnostics"):
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            params = dict(parse_qsl(query))
+            self.send_json(200, STORE.list_diagnostics(params.get("taskId")))
+            return
+        if self.path.startswith("/api/pages/") and self.path.endswith("/versions"):
+            parts = self.path.split("/")
+            source_id, page_id = unquote(parts[3]), unquote(parts[4])
+            self.send_json(200, STORE.list_versions(source_id, page_id))
+            return
+        if self.path == "/api/sources":
+            def has_local_copy(source_id: str) -> bool:
+                if (CHAPTERS.root / source_id / "manifest.json").is_file():
+                    return True
+                return source_id == "d2l-zh" and (CHAPTERS.root / "d2l" / "manifest.json").is_file()
+            self.send_json(200, [{**s, "imported": has_local_copy(s["id"])} for s in STORE.list_sources()])
+            return
+        if self.path == "/api/backup":
+            with STORE.db() as conn:
+                payload = {
+                    "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "sources": STORE.list_sources(archived=False),
+                    "archivedSources": STORE.list_sources(archived=True),
+                    "chapterEdits": [dict(r) for r in conn.execute("SELECT * FROM chapter_edits").fetchall()],
+                    "readingStates": [dict(r) for r in conn.execute("SELECT * FROM reading_states").fetchall()],
+                    "notes": [dict(r) for r in conn.execute("SELECT * FROM notes").fetchall()],
+                }
+            self.send_json(200, payload)
+            return
+        if self.path.startswith("/api/notes"):
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            params = dict(parse_qsl(query))
+            source_id, page_id = params.get("sourceId"), params.get("pageId")
+            if source_id and page_id:
+                self.send_json(200, STORE.list_notes(source_id, page_id))
+                return
+        self.send_json(404, {"error": "Not found"})
+
+    def do_DELETE(self) -> None:
+        if self.handle_import("DELETE"):
+            return
+        if manage(self, "DELETE", STORE, CHAPTERS, IMPORTS):
+            return
+        if self.path.startswith("/api/notes/"):
+            STORE.delete_note(unquote(self.path.removeprefix("/api/notes/")))
+            self.send_json(204, {})
+            return
+        self.send_json(404, {"error": "Not found"})
+
+    def do_PUT(self) -> None:
+        if self.handle_import("PUT"):
+            return
+        if manage(self, "PUT", STORE, CHAPTERS, IMPORTS):
+            return
+        self.send_json(404, {"error": "Not found"})
+
+    def log_message(self, *_args) -> None:
+        return
+
+
+if __name__ == "__main__":
+    http = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("LEARNING_PORT", "8787"))), Handler)
+    IMPORTS.recover()
+    IMPORTS.start_workers()
+    print(f"Listening on http://127.0.0.1:{http.server_port}", flush=True)
+    http.serve_forever()

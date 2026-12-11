@@ -1,0 +1,241 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import type { CodeFontMode, FontFamilyMode, LineHeightMode, ThemeMode } from '../composables/useTheme'
+import AppIcon from './AppIcon.vue'
+import AppSelect from './AppSelect.vue'
+
+const theme = defineModel<ThemeMode>('theme', { required: true })
+const size = defineModel<string>('size', { required: true })
+const measure = defineModel<string>('measure', { required: true })
+const fontFamily = defineModel<FontFamilyMode>('fontFamily', { required: true })
+const codeFont = defineModel<CodeFontMode>('codeFont', { required: true })
+const lineHeight = defineModel<LineHeightMode>('lineHeight', { required: true })
+const codeWrap = defineModel<boolean>('codeWrap', { required: true })
+const focusMode = defineModel<boolean>('focusMode', { required: true })
+
+const emit = defineEmits<{ reset: [] }>()
+
+const open = ref(false)
+const root = ref<HTMLElement>()
+
+interface ThemeOption {
+  value: ThemeMode
+  label: string
+  tagline: string
+  bg: string
+  ink: string
+  accent: string
+  border: string
+  isDark?: boolean
+}
+
+const themes: ThemeOption[] = [
+  { value: 'light', label: '浅色', tagline: '纯净素白', bg: '#ffffff', ink: '#1f2924', accent: '#2a6049', border: '#dde2de' },
+  { value: 'paper', label: '护眼', tagline: '宣纸米白', bg: '#faf8f3', ink: '#24302a', accent: '#2f5d46', border: '#dfd9cc' },
+  { value: 'sage', label: '青瓷', tagline: '竹影淡绿', bg: '#eef4ee', ink: '#1e3028', accent: '#235c46', border: '#cddccf' },
+  { value: 'sepia', label: '羊皮', tagline: '复古书页', bg: '#f4ead8', ink: '#3b2c1e', accent: '#8a4b2a', border: '#dfcfb4' },
+  { value: 'dark', label: '深色', tagline: '墨林深绿', bg: '#161b18', ink: '#e2e7e2', accent: '#6eb792', border: '#2d3a33', isDark: true },
+  { value: 'midnight', label: '午夜', tagline: '深海靛蓝', bg: '#121822', ink: '#dce5f2', accent: '#7aa7f7', border: '#273449', isDark: true },
+]
+
+const FONT_STACKS: Record<FontFamilyMode, string> = {
+  serif: '"Lora", "Songti SC", "Source Han Serif SC", "Noto Serif SC", Georgia, serif',
+  sans: '"Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif',
+  wenkai: '"LXGW WenKai Lite", "Kaiti SC", "STKaiti", KaiTi, serif',
+  fangsong: '"STFangsong", "FangSong", "Lora", Georgia, serif',
+}
+
+const CODE_FONT_STACKS: Record<CodeFontMode, string> = {
+  jetbrains: '"JetBrains Mono", ui-monospace, Menlo, monospace',
+  fira: '"Fira Code", ui-monospace, Menlo, monospace',
+  system: 'ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
+}
+
+const fontOptions: Array<{ value: FontFamilyMode; label: string; description: string; previewFont: string }> = [
+  { value: 'serif', label: '衬线书卷', description: 'Lora + 宋体', previewFont: FONT_STACKS.serif },
+  { value: 'sans', label: '现代无衬线', description: 'Inter + 苹方', previewFont: FONT_STACKS.sans },
+  { value: 'wenkai', label: '霞鹜文楷', description: 'LXGW WenKai 开源楷书', previewFont: FONT_STACKS.wenkai },
+  { value: 'fangsong', label: '仿宋清雅', description: '传统典籍书风', previewFont: FONT_STACKS.fangsong },
+]
+
+const codeFontOptions: Array<{ value: CodeFontMode; label: string; description: string; previewFont: string }> = [
+  { value: 'jetbrains', label: 'JetBrains Mono', description: '高辨识度开源代码字体', previewFont: CODE_FONT_STACKS.jetbrains },
+  { value: 'fira', label: 'Fira Code', description: '清晰等宽编程连字风格', previewFont: CODE_FONT_STACKS.fira },
+  { value: 'system', label: '系统等宽', description: 'macOS / 系统原生等宽', previewFont: CODE_FONT_STACKS.system },
+]
+
+const leadingOptions: Array<{ value: LineHeightMode; label: string }> = [
+  { value: 'compact', label: '紧凑' },
+  { value: 'normal', label: '舒适' },
+  { value: 'relaxed', label: '宽松' },
+]
+
+const currentTheme = computed(() => themes.find(t => t.value === theme.value) ?? themes[1])
+const sizeOptions = ['小', '标准', '大'].map(s => ({ value: s, label: s }))
+const measureOptions = ['紧凑', '标准', '宽'].map(m => ({ value: m, label: m }))
+
+function onOutside(event: MouseEvent) {
+  if (open.value && root.value && !root.value.contains(event.target as Node)) open.value = false
+}
+onMounted(() => document.addEventListener('pointerdown', onOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
+</script>
+<template>
+  <div ref="root" class="reading-settings">
+    <button
+      type="button"
+      class="top-btn"
+      :class="{ active: open }"
+      aria-label="阅读设置"
+      :aria-expanded="open"
+      @click="open = !open"
+    >
+      <AppIcon :name="currentTheme.isDark ? 'moon' : 'sun'" :size="15" />
+      <span class="top-btn-label">阅读设置</span>
+    </button>
+
+    <div v-if="open" class="settings-panel" role="dialog" aria-label="阅读外观设置" @keydown.esc.stop="open = false">
+      <div class="settings-head">
+        <span class="settings-title">阅读外观</span>
+        <span class="settings-badge">{{ currentTheme.label }} · {{ currentTheme.tagline }}</span>
+      </div>
+
+      <div class="settings-group">
+        <span class="settings-label">阅读主题</span>
+        <div class="theme-grid" role="group" aria-label="阅读主题">
+          <button
+            v-for="t in themes"
+            :key="t.value"
+            type="button"
+            class="theme-card"
+            :class="{ active: theme === t.value }"
+            :aria-label="t.label"
+            :aria-pressed="theme === t.value"
+            :title="`${t.label} · ${t.tagline}`"
+            @click="theme = t.value"
+          >
+            <span
+              class="theme-swatch"
+              :style="{ background: t.bg, color: t.ink, borderColor: t.border }"
+              aria-hidden="true"
+            >
+              <span class="theme-swatch-aa">Aa</span>
+              <span class="theme-swatch-dot" :style="{ background: t.accent }" />
+            </span>
+            <span class="theme-card-name">{{ t.label }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-divider" aria-hidden="true" />
+
+      <div class="settings-controls">
+        <label class="settings-row">
+          <span class="settings-label">正文字体</span>
+          <AppSelect v-model="fontFamily" aria-label="正文字体" size="sm" :options="fontOptions">
+            <template #preview="{ hovered, selected }">
+              <div class="font-compare-card">
+                <div class="font-compare-block current">
+                  <div class="font-compare-head">
+                    <span class="font-compare-tag">当前字体</span>
+                    <span class="font-compare-name">{{ selected?.label }}</span>
+                  </div>
+                  <div class="font-compare-sample" :style="{ fontFamily: selected?.previewFont }">
+                    <p class="font-compare-title">深度学习 · Deep Learning</p>
+                    <p class="font-compare-text">梯度沿损失曲面最速下降，每一步推导都清晰易读。</p>
+                  </div>
+                </div>
+                <div class="font-compare-sep">
+                  <span>{{ hovered.value === selected?.value ? '与当前一致' : '悬停对比' }}</span>
+                </div>
+                <div class="font-compare-block preview" :class="{ same: hovered.value === selected?.value }">
+                  <div class="font-compare-head">
+                    <span class="font-compare-tag accent">预览效果</span>
+                    <span class="font-compare-name">{{ hovered.label }}</span>
+                  </div>
+                  <div class="font-compare-sample" :style="{ fontFamily: hovered.previewFont }">
+                    <p class="font-compare-title">深度学习 · Deep Learning</p>
+                    <p class="font-compare-text">梯度沿损失曲面最速下降，每一步推导都清晰易读。</p>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </AppSelect>
+        </label>
+        <label class="settings-row">
+          <span class="settings-label">代码字体</span>
+          <AppSelect v-model="codeFont" aria-label="代码字体" size="sm" :options="codeFontOptions">
+            <template #preview="{ hovered, selected }">
+              <div class="font-compare-card">
+                <div class="font-compare-block current">
+                  <div class="font-compare-head">
+                    <span class="font-compare-tag">当前代码</span>
+                    <span class="font-compare-name">{{ selected?.label }}</span>
+                  </div>
+                  <pre class="font-compare-code" :style="{ fontFamily: selected?.previewFont }">def step(lr=0.01):
+    # 0/O 1/l/I != >= ->
+    return w - lr * grad</pre>
+                </div>
+                <div class="font-compare-sep">
+                  <span>{{ hovered.value === selected?.value ? '与当前一致' : '悬停对比' }}</span>
+                </div>
+                <div class="font-compare-block preview" :class="{ same: hovered.value === selected?.value }">
+                  <div class="font-compare-head">
+                    <span class="font-compare-tag accent">预览效果</span>
+                    <span class="font-compare-name">{{ hovered.label }}</span>
+                  </div>
+                  <pre class="font-compare-code" :style="{ fontFamily: hovered.previewFont }">def step(lr=0.01):
+    # 0/O 1/l/I != >= ->
+    return w - lr * grad</pre>
+                </div>
+              </div>
+            </template>
+          </AppSelect>
+        </label>
+        <div class="settings-row">
+          <span class="settings-label">行距松紧</span>
+          <div class="segmented settings-leading-seg" role="group" aria-label="行距松紧">
+            <button
+              v-for="opt in leadingOptions"
+              :key="opt.value"
+              type="button"
+              :class="{ active: lineHeight === opt.value }"
+              :aria-pressed="lineHeight === opt.value"
+              @click="lineHeight = opt.value"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+        <label class="settings-row">
+          <span class="settings-label">正文字号</span>
+          <AppSelect v-model="size" aria-label="正文字号" size="sm" :options="sizeOptions" />
+        </label>
+        <label class="settings-row">
+          <span class="settings-label">正文宽度</span>
+          <AppSelect v-model="measure" aria-label="正文宽度" size="sm" :options="measureOptions" />
+        </label>
+      </div>
+
+      <div class="settings-divider" aria-hidden="true" />
+
+      <div class="settings-switches">
+        <label class="settings-switch-row">
+          <span class="settings-label">长代码自动换行</span>
+          <input v-model="codeWrap" type="checkbox" class="settings-switch" role="switch" aria-label="长代码自动换行" />
+        </label>
+        <label class="settings-switch-row">
+          <span class="settings-label">专注阅读模式</span>
+          <input v-model="focusMode" type="checkbox" class="settings-switch" role="switch" aria-label="专注阅读模式" />
+        </label>
+      </div>
+
+      <div class="settings-foot">
+        <button type="button" class="btn-ghost btn-sm" @click="emit('reset')">
+          <AppIcon name="rotate-ccw" :size="12" />
+          <span>恢复默认设置</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</template>

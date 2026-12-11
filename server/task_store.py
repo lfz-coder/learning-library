@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from .content_schema import initialize_content_tables
+from .models import ImportProgress, SourceConfig
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class NoteConflict(Exception):
+    pass
+
+
+class TaskStore:
+    """SQLite repository for sources, tasks, imported pages/assets and notes."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.RLock()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.db() as conn:
+            conn.executescript(
+                """
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, payload TEXT NOT NULL, source_id TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, filename TEXT NOT NULL, content_type TEXT NOT NULL, local_path TEXT NOT NULL, size INTEGER NOT NULL, checksum TEXT NOT NULL, created_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, page_id TEXT NOT NULL, page_title TEXT NOT NULL, quote TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS idx_notes_page ON notes(source_id, page_id);
+                CREATE TABLE IF NOT EXISTS diagnostics (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, level TEXT NOT NULL, code TEXT NOT NULL, message TEXT NOT NULL, context TEXT, created_at TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS idx_diagnostics_task ON diagnostics(task_id, created_at);
+                """
+            )
+            if "archived" not in {r[1] for r in conn.execute("PRAGMA table_info(sources)")}:
+                conn.execute("ALTER TABLE sources ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            conn.execute("""CREATE TABLE IF NOT EXISTS chapter_edits(
+                source_id TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,parent_id TEXT,body TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source_id,id))""")
+            default = SourceConfig("d2l-zh", "动手学深度学习", "https://zh.d2l.ai/",
+                                   description="李沐等人的开源深度学习教材，保留官方章节结构。", kind="book")
+            now = utc_now()
+            conn.execute("INSERT OR IGNORE INTO sources(id,payload,created_at,updated_at) VALUES(?,?,?,?)",
+                         (default.id,json.dumps(default.as_dict(), ensure_ascii=False),now,now))
+            if "revision" not in {r[1] for r in conn.execute("PRAGMA table_info(chapter_edits)")}:
+                conn.execute("ALTER TABLE chapter_edits ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+            if "sort_order" not in {r[1] for r in conn.execute("PRAGMA table_info(chapter_edits)")}:
+                conn.execute("ALTER TABLE chapter_edits ADD COLUMN sort_order REAL")
+            conn.execute("""CREATE TABLE IF NOT EXISTS reading_states(
+                source_id TEXT NOT NULL,page_id TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',
+                progress INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source_id,page_id))""")
+            note_columns = {row[1] for row in conn.execute("PRAGMA table_info(notes)")}
+            if "anchor" not in note_columns:
+                conn.execute("ALTER TABLE notes ADD COLUMN anchor TEXT")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_note_selection ON notes(source_id,page_id,anchor) WHERE anchor IS NOT NULL")
+            initialize_content_tables(conn)
+            conn.execute("UPDATE media SET local_path = '_media/' || substr(local_path, 7) WHERE local_path LIKE 'media/%'")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(import_tasks)")}
+            for name, sql in {
+                "source_id": "ALTER TABLE import_tasks ADD COLUMN source_id TEXT NOT NULL DEFAULT ''",
+                "status": "ALTER TABLE import_tasks ADD COLUMN status TEXT NOT NULL DEFAULT 'queued'",
+                "created_at": "ALTER TABLE import_tasks ADD COLUMN created_at TEXT NOT NULL DEFAULT ''",
+                "updated_at": "ALTER TABLE import_tasks ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+            }.items():
+                if name not in columns:
+                    conn.execute(sql)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_import_tasks_status ON import_tasks(status)")
+
+    @contextmanager
+    def db(self) -> Iterator[sqlite3.Connection]:
+        # SQLite's transaction context alone leaves the file open until GC.
+        with closing(sqlite3.connect(self.path, timeout=30)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def save_source(self, source: SourceConfig) -> None:
+        now = utc_now()
+        with self.lock, self.db() as conn:
+            conn.execute("INSERT INTO sources(id,payload,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at", (source.id, json.dumps(source.as_dict(), ensure_ascii=False), now, now))
+
+    def list_sources(self, archived=False) -> list[dict[str, Any]]:
+        with self.db() as conn:
+            rows = conn.execute("SELECT payload FROM sources WHERE archived=? ORDER BY created_at", (int(archived),)).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def get_source(self, source_id: str) -> dict[str, Any] | None:
+        with self.db() as conn:
+            row = conn.execute("SELECT payload FROM sources WHERE id=?", (source_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def set_archived(self, source_id: str, archived: bool) -> None:
+        with self.lock, self.db() as conn:
+            result = conn.execute("UPDATE sources SET archived=?,updated_at=? WHERE id=? AND archived<>?",
+                                  (int(archived), utc_now(), source_id, int(archived)))
+            if not result.rowcount:
+                raise LookupError("资料源不存在或状态已改变")
+
+    def is_archived(self, source_id):
+        with self.db() as conn:
+            row = conn.execute("SELECT archived FROM sources WHERE id=?", (source_id,)).fetchone()
+            return bool(row and row[0])
+
+    def delete_history(self, task_id):
+        with self.lock, self.db() as conn:
+            conn.execute("DELETE FROM diagnostics WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM import_tasks WHERE id=?", (task_id,))
+
+    def save(self, task: ImportProgress) -> None:
+        now = utc_now()
+        task.updated_at = now
+        task.created_at = task.created_at or now
+        payload = json.dumps(task.as_dict(), ensure_ascii=False)
+        with self.lock, self.db() as conn:
+            conn.execute("INSERT INTO import_tasks(id,payload,source_id,status,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,source_id=excluded.source_id,status=excluded.status,updated_at=excluded.updated_at", (task.task_id, payload, task.source_id, task.status, task.created_at, now))
+
+    @staticmethod
+    def _task(payload: str) -> ImportProgress:
+        data = json.loads(payload)
+        data["task_id"] = data.pop("id", data.get("task_id", ""))
+        data["source_id"] = data.pop("sourceId", data.get("source_id", ""))
+        data["started_at"] = data.pop("startedAt", data.get("started_at"))
+        data["finished_at"] = data.pop("finishedAt", data.get("finished_at"))
+        data["created_at"] = data.pop("createdAt", data.get("created_at"))
+        data["updated_at"] = data.pop("updatedAt", data.get("updated_at"))
+        return ImportProgress(**{key: value for key, value in data.items() if key in ImportProgress.__dataclass_fields__})
+
+    def get(self, task_id: str) -> ImportProgress | None:
+        with self.db() as conn:
+            row = conn.execute("SELECT payload FROM import_tasks WHERE id=?", (task_id,)).fetchone()
+        return self._task(row[0]) if row else None
+
+    def recover(self) -> list[ImportProgress]:
+        with self.db() as conn:
+            rows = conn.execute("SELECT payload FROM import_tasks ORDER BY updated_at DESC").fetchall()
+        return [self._task(row[0]) for row in rows]
+
+    def save_page(self, task_id: str, source_id: str, page: dict[str, Any], status: str = "succeeded",
+                  error: str | None = None, version_path: str | None = None, *, snapshot_version: int = 0,
+                  asset_refs: list[str] | None = None) -> None:
+        refs = json.dumps(asset_refs, ensure_ascii=False) if asset_refs is not None else None
+        with self.lock, self.db() as conn:
+            old = conn.execute("SELECT version, checksum FROM imported_pages WHERE source_id=? AND id=?", (source_id, page["id"])).fetchone()
+            version = int(old[0]) if old else 0
+            if old and old[1] != page.get("checksum"):
+                version += 1
+            elif not old:
+                version = 1
+            conn.execute(
+                """INSERT INTO imported_pages(id,task_id,source_id,parent_id,title,slug,page_type,original_url,
+                       local_path,checksum,status,error,version,updated_at,snapshot_version,catalog_order,asset_refs)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,id) DO UPDATE SET
+                       task_id=excluded.task_id,page_type=excluded.page_type,parent_id=excluded.parent_id,
+                       title=excluded.title,slug=excluded.slug,original_url=excluded.original_url,
+                       local_path=excluded.local_path,checksum=excluded.checksum,status=excluded.status,
+                       error=excluded.error,version=excluded.version,updated_at=excluded.updated_at,
+                       snapshot_version=excluded.snapshot_version,catalog_order=excluded.catalog_order,
+                       asset_refs=excluded.asset_refs""",
+                (page["id"], task_id, source_id, page.get("parent_id"), page.get("title", ""), page.get("slug", ""),
+                 page.get("page_type", "article"), page["original_url"], page["local_path"], page.get("checksum"),
+                 status, error, version, utc_now(), snapshot_version, page.get("order"), refs),
+            )
+            if status == "succeeded" and page.get("checksum"):
+                conn.execute("INSERT OR IGNORE INTO page_versions(id,page_id,source_id,version,checksum,local_path,captured_at,change_type) VALUES(?,?,?,?,?,?,?,?)", (f"{page['id']}:{version}", page["id"], source_id, version, page["checksum"], version_path or page["local_path"], utc_now(), "created" if version == 1 else "updated"))
+
+    def list_versions(self, source_id: str, page_id: str) -> list[dict[str, Any]]:
+        with self.db() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM page_versions WHERE source_id=? AND page_id=? ORDER BY version DESC", (source_id, page_id)).fetchall()]
+
+    def add_diagnostic(self, task_id: str | None, level: str, code: str, message: str, context: dict[str, Any] | None = None) -> None:
+        with self.lock, self.db() as conn:
+            conn.execute("INSERT INTO diagnostics(task_id,level,code,message,context,created_at) VALUES(?,?,?,?,?,?)", (task_id, level, code, message, json.dumps(context or {}, ensure_ascii=False), utc_now()))
+
+    def content_counts(self) -> dict[str, int]:
+        with self.db() as conn:
+            row = conn.execute("""SELECT
+                (SELECT count(*) FROM imported_pages WHERE status='succeeded') AS pages,
+                (SELECT count(*) FROM imported_assets) AS assets,
+                (SELECT count(*) FROM diagnostics WHERE level='error') AS errors""").fetchone()
+            return dict(row)
+
+    def list_diagnostics(self, task_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        with self.db() as conn:
+            query = "SELECT * FROM diagnostics WHERE task_id=? ORDER BY id DESC LIMIT ?" if task_id else "SELECT * FROM diagnostics ORDER BY id DESC LIMIT ?"
+            rows = conn.execute(query, (task_id, limit) if task_id else (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def completed_record(self, task_id: str, page_id: str) -> dict[str, Any] | None:
+        with self.db() as conn:
+            row = conn.execute(
+                "SELECT id, source_id, parent_id, title, slug, page_type, original_url, local_path, checksum "
+                "FROM imported_pages WHERE id=? AND task_id=? AND status='succeeded'", (page_id, task_id)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def completed_pages(self, task_id: str, source_id: str, *, snapshot_version: int | None = None) -> dict[str, dict[str, Any]]:
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT id, source_id, parent_id, title, slug, page_type, original_url, local_path, checksum, "
+                "catalog_order AS [order], asset_refs "
+                "FROM imported_pages WHERE source_id=? AND task_id=? AND status='succeeded' "
+                "AND (? IS NULL OR snapshot_version=?)",
+                (source_id, task_id, snapshot_version, snapshot_version),
+            )
+            result = {}
+            for row in rows:
+                page = dict(row)
+                try:
+                    refs = json.loads(page["asset_refs"]) if page["asset_refs"] else None
+                except ValueError:
+                    refs = None
+                page["asset_refs"] = refs if isinstance(refs, list) and all(isinstance(x, str) for x in refs) else None
+                result[page["id"]] = page
+            return result
+
+    def page_completed(self, task_id: str, page_id: str) -> bool:
+        with self.db() as conn:
+            row = conn.execute("SELECT status FROM imported_pages WHERE id=? AND task_id=?", (page_id, task_id)).fetchone()
+        return bool(row and row[0] == "succeeded")
+
+    def source_page_completed(self, source_id: str, page_id: str) -> bool:
+        with self.db() as conn:
+            row = conn.execute("SELECT status FROM imported_pages WHERE id=? AND source_id=?", (page_id, source_id)).fetchone()
+        return bool(row and row[0] == "succeeded")
+
+    def asset_index(self, source_id: str) -> dict[str, sqlite3.Row]:
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT local_path, original_url, size, checksum FROM imported_assets WHERE source_id=?",
+                (source_id,),
+            )
+            return {row["local_path"]: row for row in rows}
+
+    def save_asset(self, task_id: str, source_id: str, asset: dict[str, Any]) -> None:
+        self.save_assets(task_id, source_id, [asset])
+
+    def save_assets(self, task_id: str, source_id: str, assets: list[dict[str, Any]]) -> None:
+        if not assets:
+            return
+        now = utc_now()
+        with self.lock, self.db() as conn:
+            conn.executemany(
+                """INSERT INTO imported_assets(id,task_id,source_id,original_url,local_path,content_type,size,checksum,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,id) DO UPDATE SET
+                   task_id=excluded.task_id,local_path=excluded.local_path,content_type=excluded.content_type,
+                   size=excluded.size,checksum=excluded.checksum,updated_at=excluded.updated_at""",
+                ((asset["id"], task_id, source_id, asset["original_url"], asset["local_path"],
+                  asset.get("content_type"), asset["size"], asset["checksum"], now) for asset in assets),
+            )
+
+    def save_media(self, media: dict[str, Any]) -> None:
+        with self.lock, self.db() as conn:
+            conn.execute("INSERT OR REPLACE INTO media(id,filename,content_type,local_path,size,checksum,created_at) VALUES(?,?,?,?,?,?,?)", tuple(media[key] for key in ("id", "filename", "content_type", "local_path", "size", "checksum", "created_at")))
+
+    def list_notes(self, source_id: str, page_id: str) -> list[dict[str, Any]]:
+        with self.db() as conn:
+            rows = conn.execute("SELECT * FROM notes WHERE source_id=? AND page_id=? ORDER BY updated_at DESC", (source_id, page_id))
+            return [{**dict(row), "anchor": json.loads(row["anchor"]) if row["anchor"] else None} for row in rows]
+
+    def save_note(self, note: dict[str, Any]) -> dict[str, Any]:
+        anchor = note.get("anchor")
+        encoded = None
+        if anchor is not None:
+            if not isinstance(anchor, dict):
+                raise ValueError("选区格式无效")
+            exact, start = anchor.get("exact"), anchor.get("start")
+            if (not isinstance(exact, str) or not exact or type(start) is not int or start < 0
+                    or not all(isinstance(anchor.get(k), str) for k in ("prefix", "suffix"))):
+                raise ValueError("选区位置无效")
+            encoded = json.dumps({k: anchor[k] for k in ("start", "exact", "prefix", "suffix")}, ensure_ascii=False)
+        with self.lock, self.db() as conn:
+            saved = conn.execute("SELECT source_id,page_id,updated_at FROM notes WHERE id=?", (note["id"],)).fetchone()
+            if saved and (saved["source_id"],saved["page_id"]) != (note["source_id"],note["page_id"]):
+                raise NoteConflict("该笔记属于其他章节")
+            expected = note.get("previousUpdate")
+            if expected is not None and (not saved or saved["updated_at"] != expected):
+                raise NoteConflict("便利贴已在其他窗口更新或删除，请复制草稿并刷新。")
+            if encoded:
+                existing = conn.execute("SELECT id,created_at FROM notes WHERE source_id=? AND page_id=? AND anchor=?",
+                                        (note["source_id"], note["page_id"], encoded)).fetchone()
+                if existing:
+                    note = {**note, "id": existing["id"], "created_at": existing["created_at"]}
+            fields = ("id", "source_id", "page_id", "page_title", "quote", "content", "created_at", "updated_at")
+            conn.execute("""INSERT INTO notes(id,source_id,page_id,page_title,quote,content,created_at,updated_at,anchor)
+                         VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET quote=excluded.quote,
+                         content=excluded.content, updated_at=excluded.updated_at, anchor=COALESCE(excluded.anchor,notes.anchor)""",
+                         (*[note[k] for k in fields], encoded))
+        return note
+
+    def delete_note(self, note_id: str) -> None:
+        with self.lock, self.db() as conn:
+            conn.execute("DELETE FROM notes WHERE id=?", (note_id,))

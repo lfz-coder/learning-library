@@ -1,0 +1,173 @@
+import { test, expect } from '@playwright/test'
+
+test('formula palette inserts at the caret, markdown preserves LaTeX underscores, and theme/size preferences persist', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  await page.getByLabel('章节标题').fill('公式草稿')
+  const body = page.getByLabel('章节正文', { exact: true })
+  await body.click()
+  await page.keyboard.type('## 小节\n左边右边 $x_i + y_j$ 与 $\\sigma/\\sqrt{n}$')
+  // Move caret between 左边 and 右边 (34 chars from end)
+  for (let i = 0; i < 34; i++) await page.keyboard.press('ArrowLeft')
+  await body.press('Control+m')
+
+  const panel = page.locator('.formula-panel')
+  await panel.getByLabel('LaTeX 公式').fill('\\frac{')
+  await expect(panel.getByRole('button', { name: '插入到光标处' })).toBeDisabled()
+  await panel.getByRole('button', { name: '分数', exact: true }).click()
+  await expect(panel.locator('.formula-preview .katex')).toBeVisible()
+  await panel.getByRole('combobox', { name: '公式样式' }).click()
+  await page.getByRole('option', { name: '独立成行', exact: true }).click()
+  await panel.getByRole('combobox', { name: '快捷键' }).click()
+  await page.getByRole('option', { name: 'Alt+M', exact: true }).click()
+  await panel.getByRole('button', { name: '插入到光标处' }).click()
+  await expect(body).toContainText('左边\\[\\frac{a}{b}\\]右边')
+
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowLeft')
+  await body.press('Alt+m')
+  await expect(panel.getByLabel('LaTeX 公式')).toHaveValue('\\frac{a}{b}')
+  await panel.getByLabel('LaTeX 公式').fill('\\frac{1}{2}')
+  await panel.getByRole('button', { name: '替换公式' }).click()
+  await expect(body).toContainText('左边\\[\\frac{1}{2}\\]右边')
+
+  await page.getByRole('button', { name: '保存章节' }).click()
+  await expect(page.locator('.snapshot .katex-display')).toBeVisible()
+  // Underscores inside inline LaTeX ($x_i + y_j$) must not be turned into <em> tags
+  await expect(page.locator('.snapshot em')).toHaveCount(0)
+  await expect(page.locator('.snapshot h2')).toHaveText('小节')
+  // KaTeX radical SVG (\sqrt{n}) must preserve its inherited height instead of collapsing to 0
+  const sqrtSvgBox = await page.locator('.snapshot .katex .sqrt svg').first().boundingBox()
+  expect(sqrtSvgBox?.height ?? 0).toBeGreaterThan(8)
+
+  await page.reload()
+  await page.getByRole('button', { name: '公式草稿', exact: true }).click()
+  await expect(page.locator('.snapshot .katex-display')).toBeVisible()
+
+  await page.getByRole('tab', { name: '笔记' }).click()
+  const note = page.getByPlaceholder('记录自己的理解、疑问和行动')
+  await note.fill('我的笔记')
+  await note.press('Alt+m')
+  await panel.getByRole('button', { name: '根号', exact: true }).click()
+  await panel.getByRole('button', { name: '插入到光标处' }).click()
+  await expect(page.locator('.companion-rail .note-content .katex')).toBeVisible()
+
+  // Theme & Font size persistence
+  await page.getByRole('button', { name: '阅读设置' }).click()
+  await page.getByRole('button', { name: '深色', exact: true }).click()
+  await page.getByRole('combobox', { name: '正文字号' }).click()
+  await page.getByRole('option', { name: '大', exact: true }).click()
+  await page.reload()
+  await expect(page.locator('.reading-app')).toHaveAttribute('data-theme', 'dark')
+  await expect(page.locator('.reading-app')).toHaveAttribute('data-size', '大')
+
+  await page.locator('.tree-row').filter({ hasText: '公式草稿' }).hover()
+  await page.getByRole('button', { name: '删除「公式草稿」' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '移入回收站' }).click()
+  await expect(page.locator('.tree-title')).toHaveCount(2)
+})
+
+test('rich chapter editor inserts LaTeX and preserves surrounding document markup', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '下一节', exact: true }).click()
+  await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+  const field = page.getByRole('textbox', { name: '章节正文', exact: true })
+  await field.focus()
+  await field.press('End')
+  await field.press('Control+m')
+  const panel = page.locator('.formula-panel')
+  await panel.getByRole('button', { name: '求和', exact: true }).click()
+  await panel.getByRole('button', { name: '插入到光标处' }).click()
+  await page.getByRole('button', { name: '保存章节', exact: true }).click()
+  await expect(page.locator('.snapshot h2')).toContainText('目标正文')
+  await expect(page.locator('.snapshot .katex')).toBeVisible()
+})
+
+test('an imported formula can be replaced and the HTML source editor round-trips comparison signs', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+  const field = page.getByRole('textbox', { name: '章节正文', exact: true })
+  await field.focus()
+  await field.locator('.math').evaluate(atom => {
+    const r = document.createRange()
+    r.setStart(atom.firstChild!, 3)
+    r.collapse(true)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(r)
+  })
+  await field.press('Control+m')
+  const panel = page.locator('.formula-panel')
+  await expect(panel.getByLabel('LaTeX 公式')).toHaveValue('x^2')
+  await panel.getByLabel('LaTeX 公式').fill('x^3')
+  await panel.getByRole('button', { name: '替换公式' }).click()
+  await page.getByLabel('编辑 HTML 源码').check()
+  const html = page.getByLabel('章节正文（HTML）')
+  await html.focus()
+  await html.evaluate((el: HTMLTextAreaElement) => {
+    const i = el.value.indexOf('x^3') + 1
+    el.setSelectionRange(i, i)
+  })
+  await html.press('Control+m')
+  await panel.getByLabel('LaTeX 公式').fill('x < y')
+  await panel.getByRole('button', { name: '替换公式' }).click()
+  await expect(html).toHaveValue(/x &lt; y/)
+  await page.getByRole('button', { name: '保存章节' }).click()
+  await expect(page.locator('#mixed annotation')).toHaveText('x < y')
+  await expect(page.locator('#mixed img')).toBeVisible()
+})
+
+test('smart editor auto-pairs $, upgrades $$, completes \\LaTeX with live preview, and supports /slash commands', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  const body = page.getByLabel('章节正文', { exact: true })
+  await body.click()
+
+  // 1. Slash command `/` + ArrowDown -> selects /h3 ("### ") in CodeMirror 6 autocomplete
+  const cmPopup = page.locator('.cm-tooltip-autocomplete')
+  await page.keyboard.type('/')
+  await expect(cmPopup).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(body).toContainText('### ')
+  await page.keyboard.type('自动补全\n')
+
+  // 2. Typing `$` auto-pairs `$$` with caret in the middle, then `\fr` opens LaTeX autocomplete
+  await page.keyboard.type('$')
+  await expect(body).toContainText('$$')
+  await page.keyboard.type('\\fr')
+  await expect(cmPopup).toBeVisible()
+  await expect(cmPopup).toContainText('\\frac')
+  await page.keyboard.press('Enter')
+  await expect(body).toContainText('$\\frac{}{}$')
+
+  // 3. Typing inside \frac{}{} shows live KaTeX preview pill
+  await page.keyboard.type('1')
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.type('2')
+  await expect(page.getByLabel('实时公式预览').locator('.katex')).toBeVisible()
+
+  // 4. Typing `$$` on a new line upgrades to display math block + Chinese keyword matching
+  await page.keyboard.press('End')
+  await page.keyboard.type('\n$$')
+  await page.keyboard.type('梯度')
+  await expect(cmPopup).toBeVisible()
+  await expect(cmPopup).toContainText('\\nabla')
+  await page.keyboard.press('Enter')
+  await expect(body).toContainText('\\nabla ')
+
+  // 5. Open Command Dictionary, add custom command \ce, and insert it into CodeMirror
+  await page.getByRole('button', { name: '命令字典' }).first().click()
+  const dict = page.getByRole('dialog', { name: '公式与命令字典' })
+  await expect(dict).toBeVisible()
+  await dict.getByRole('button', { name: '添加自定义命令' }).click()
+  await dict.getByPlaceholder('\\ce').fill('\\ce')
+  await dict.getByPlaceholder('例如：交叉熵损失').fill('交叉熵损失')
+  await dict.getByPlaceholder('-\\sum_i y_i \\log \\hat{y}_i').fill('-\\sum_i y_i \\log \\hat{y}_i')
+  await dict.getByRole('button', { name: '保存到字典' }).click()
+  await dict.locator('.dict-card').filter({ hasText: '交叉熵损失' }).click()
+  await expect(dict).not.toBeVisible()
+  await expect(body).toContainText('-\\sum_i y_i \\log \\hat{y}_i')
+})
