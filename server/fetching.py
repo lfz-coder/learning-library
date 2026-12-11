@@ -13,7 +13,10 @@ from .browser_session import BrowserSession
 from .direct_session import DirectRequestError, DirectSession
 from .import_control import BrowserSessionError, ImportInterrupted
 from .models import SourceConfig
-from .page_content import AccessDeniedError, EmptyContentError, PageAccessError, PageDocument, PageResponseError
+from .page_content import (
+    AccessDeniedError, EmptyContentError, PageAccessError, PageDocument, PageResponseError, requires_browser,
+)
+from .stealth_session import StealthSession
 
 
 def browser_profile(source: SourceConfig, data_dir: Path) -> Path:
@@ -48,7 +51,7 @@ class PageFetcher:
     def __init__(self, source: SourceConfig, data_dir: Path, cancel_event: threading.Event,
                  on_status: Callable[[str, str], None], *, preview=False, on_retry=None, on_fallback=None,
                  resume_browser=False, confirm_event: threading.Event | None = None,
-                 skip_event: threading.Event | None = None):
+                 skip_event: threading.Event | None = None, on_stealth=None):
         self.source = source
         self.data_dir = data_dir
         self.cancel_event = cancel_event
@@ -61,6 +64,8 @@ class PageFetcher:
         self._start_in_browser = source.starts_in_browser(resume_browser=resume_browser)
         self._switching = threading.Event()
         self.direct = DirectSession(source, self._check_direct)
+        self.on_stealth = on_stealth
+        self.stealth = StealthSession(source.timeout, source.proxy) if StealthSession.enabled() else None
         self.browser = None
         self._rate_lock = threading.Lock()
         self._last_request = 0.0
@@ -202,6 +207,29 @@ class PageFetcher:
             self.on_retry(url, attempt + 1, exc)
         return None
 
+    def _stealth_request(self, url: str, reason: PageAccessError) -> PageDocument | None:
+        """Try Scrapling once before bothering the user with an interactive browser."""
+        stealth = self.stealth
+        if stealth is None or stealth.broken or isinstance(reason, (EmptyContentError, AccessDeniedError)):
+            return None
+        self.check_cancelled()
+        try:
+            status, document = stealth.fetch(url)
+        except ImportInterrupted:
+            raise
+        except Exception as exc:
+            # Missing browser binaries or a crashed driver: stop trying this run.
+            stealth.broken = True
+            if self.on_stealth:
+                self.on_stealth(url, f"隐身抓取不可用，已回退到浏览器会话：{exc}")
+            return None
+        self.check_cancelled()
+        if status >= 400 or requires_browser(document):
+            return None  # still a login/verification wall: the interactive browser takes over
+        if self.on_stealth:
+            self.on_stealth(url, "已通过隐身抓取绕过防护，无需手动登录")
+        return document
+
     def _backoff(self, attempt: int):
         self._wait(0.3 * attempt)
 
@@ -215,7 +243,12 @@ class PageFetcher:
                         raise RuntimeError(f"robots.txt 禁止抓取 {url}")
                 self._throttle()
                 if not self.browser:
-                    document = self.direct.request(url, html=html)
+                    try:
+                        document = self.direct.request(url, html=html)
+                    except PageAccessError as exc:
+                        document = self._stealth_request(url, exc) if html else None
+                        if document is None:
+                            raise
                     self.check_cancelled()
                     return document
                 if html:

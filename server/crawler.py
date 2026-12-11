@@ -28,6 +28,7 @@ class Crawler:
         self.on_progress = on_progress
         self.fetcher = PageFetcher(source, store.path.parent, cancel_event, self._set_status,
                                    on_retry=self._retry, on_fallback=self._fallback,
+                                   on_stealth=self._stealth,
                                    resume_browser=progress.resume_browser,
                                    confirm_event=confirm_event, skip_event=skip_event)
 
@@ -37,6 +38,9 @@ class Crawler:
     def _retry(self, url: str, attempt: int, exc: Exception):
         self.store.add_diagnostic(self.progress.task_id, "warning", "fetch_retry", str(exc),
                                   {"url": url, "attempt": attempt})
+
+    def _stealth(self, url: str, message: str):
+        self.store.add_diagnostic(self.progress.task_id, "info", "stealth_fetch", message, {"url": url})
 
     def _fallback(self, exc: PageAccessError):
         self.store.add_diagnostic(self.progress.task_id, "info", "browser_fallback", str(exc))

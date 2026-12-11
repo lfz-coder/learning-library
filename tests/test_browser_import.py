@@ -1,3 +1,5 @@
+import os as _os
+_os.environ.setdefault("LEARNING_LIBRARY_STEALTH", "off")
 import tempfile
 import threading
 import time

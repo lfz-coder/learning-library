@@ -15,7 +15,6 @@
 
 DOCX 与 HWPX 会丢标题层级和列表，PDF、EPUB 与 Markdown 保留结构；读不到的图片会被丢弃并记 `file_asset_missing` 诊断。
 
-
 ## 浏览器会话
 
 安装依赖后运行服务。浏览器模式需要图形桌面。
@@ -30,6 +29,19 @@ python3 -m server.import_server
 
 默认会话按资料源存放在 `LEARNING_DATA_DIR/browser-profiles/<source-id>`，本地默认根目录为 `server/data`。同一个会话目录同时由一个导入或预览使用。遇到登录或验证码时，在「开始在线导入」弹出的 Chromium 窗口完成验证。任务会自动继续，后续可复用这个窗口保存的登录状态。需要全文权限的文章会等到正文可读再保存。
 
-阅读页和任务列表都能查看登录提示或取消任务。每页登录等待上限为 5 分钟，验证后的页面刷新也计入这个时限。超时后点击「继续导入」，服务会重新检查目录，校验并复用同一任务已保存的章节和资源。
+阅读页和任务列表都能查看登录提示或取消任务。登录期间不会自动刷新页面：在弹出的 Chrome 里完成登录后，点击「我已登录，继续导入」；没有权限的文章可点「跳过此篇，继续后续」。每页登录等待上限为 5 分钟，超时后点击「继续导入」，服务会重新检查目录，校验并复用同一任务已保存的章节和资源。
+
+## 抓取层级与可选的隐身抓取（Scrapling）
+
+自动模式的回退顺序：直接 HTTP（有 `curl_cffi` 时模拟 Chrome 的 TLS 指纹）→ 隐身抓取（可选，Scrapling）→ 交互式浏览器（优先使用本机 Google Chrome，没有则用 Playwright Chromium）。
+
+隐身抓取用于自动通过 Cloudflare 等无需登录的验证，通过后无需弹出窗口。它不能代替登录：仍然是登录页或 HTTP 错误时，会交给交互式浏览器处理。默认不安装，安装后自动启用：
+
+```sh
+python3 -m pip install -r server/requirements-stealth.txt
+scrapling install
+```
+
+设置 `LEARNING_LIBRARY_STEALTH=off` 可强制关闭。浏览器文件缺失等环境问题会在本次导入内停用隐身抓取并回退到交互式浏览器，诊断记录里有 `stealth_fetch` 条目。
 
 运行 `npm run check:browser` 可离线检查导入服务依赖、Chromium 启动和正文读取。运行 `npm test` 验证后端，缺少 Chromium 时会跳过依赖它的用例。`npm run test:browser` 会先运行浏览器自检，再构建前端并验证阅读及资料管理界面。

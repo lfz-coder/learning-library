@@ -1,0 +1,4 @@
+# Optional: stronger anti-bot fallback (Cloudflare etc.) via Scrapling.
+# After installing, run once:  scrapling install
+-r requirements.txt
+scrapling[fetchers]>=0.3
