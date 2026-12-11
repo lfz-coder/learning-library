@@ -69,7 +69,10 @@ class AccessWait:
             else:
                 prompt = "请在导入浏览器中完成登录或验证。"
         if self.confirm_event is not None:
-            self.on_status("waiting_login", prompt)
+            # Manual confirmation never auto-continues, but the deadline still applies.
+            seconds = max(1, round(self.remaining()))
+            duration = f"{-(-seconds // 60)} 分钟" if seconds >= 60 else f"{seconds} 秒"
+            self.on_status("waiting_login", prompt + f"最多等待 {duration}，超时后请重试。")
             return
         remaining = max(1, round(self.remaining()))
         duration = f"{remaining // 60} 分钟" if remaining % 60 == 0 else f"{remaining} 秒"

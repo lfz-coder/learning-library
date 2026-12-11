@@ -174,7 +174,7 @@ test('an open reader tracks a recovered import until it completes', async ({ pag
   )
   await page.goto('/')
   await page.getByRole('button', { name: '资料管理' }).click()
-  await expect(page.getByRole('button', { name: '取消导入' })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '资料管理' }).getByRole('button', { name: '取消导入' })).toBeVisible()
   await page.getByRole('button', { name: '返回阅读' }).click()
   await page.getByRole('button', { name: '下一节', exact: true }).click()
   complete = true
