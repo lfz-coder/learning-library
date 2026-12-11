@@ -11,6 +11,7 @@ defineProps<{
   leftOpen: boolean
   rightOpen: boolean
   hasRunningImport: boolean
+  convertEnabled?: boolean
 }>()
 
 const theme = defineModel<ThemeMode>('theme', { required: true })
@@ -29,6 +30,7 @@ const emit = defineEmits<{
   'export-chapter': []
   'cancel-edit': []
   'open-manager': []
+  'open-convert': []
   'reset-appearance': []
 }>()
 </script>
@@ -103,6 +105,18 @@ const emit = defineEmits<{
         v-model:focus-mode="focusMode"
         @reset="emit('reset-appearance')"
       />
+
+      <button
+        v-if="convertEnabled"
+        type="button"
+        class="top-btn"
+        aria-label="转换与导出"
+        title="转换为 PDF / DOCX / EPUB / HWPX 等格式（⌘⇧E）"
+        @click="emit('open-convert')"
+      >
+        <AppIcon name="convert" :size="15" />
+        <span class="top-btn-label">转换</span>
+      </button>
 
       <button
         type="button"

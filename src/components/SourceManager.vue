@@ -5,6 +5,7 @@ import AppIcon from './AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './AppActionMenu.vue'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
+import { acceptFromSources } from '../lib/convertFormats'
 import { downloadExport, exportSourceUrl } from '../lib/exportDownload'
 import { activeImports, canRetryImport, latestImports, statusLabels } from '../lib/importStatus'
 import type { ImportTask, SourceConfig, SourceInput } from '../types/library'
@@ -15,10 +16,17 @@ const props = defineProps<{
   activeId: string
   isBusy: (sourceId: string) => boolean
   saveSource: (input: SourceInput, source?: SourceConfig) => Promise<void>
+  /** Source extensions accepted by the converter; empty hides the upload entry. */
+  convertSources?: string[]
+  uploadFiles?: (files: File[], target: 'html' | 'md') => Promise<ImportTask[]>
 }>()
 
 const { showToast } = useToast()
 const exportingKey = ref('')
+const uploadInput = ref<HTMLInputElement>()
+const uploading = ref(false)
+const uploadAccept = computed(() => acceptFromSources(props.convertSources ?? []))
+const canUpload = computed(() => !!props.uploadFiles && (props.convertSources?.length ?? 0) > 0)
 
 async function exportSource(source: SourceConfig, format: 'zip' | 'md') {
   const key = `${source.id}:${format}`
@@ -79,7 +87,24 @@ const emit = defineEmits<{
   retry: [taskId: string]
   cancel: [sourceId: string]
   restored: []
+  uploaded: [sourceId: string]
 }>()
+
+async function onUploadPicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  if (!files.length || !props.uploadFiles) return
+  uploading.value = true
+  try {
+    const created = await props.uploadFiles(files, 'html')
+    if (created[0]?.sourceId) emit('uploaded', created[0].sourceId)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '上传文件失败', 'error')
+  } finally {
+    uploading.value = false
+  }
+}
 
 const { confirm } = useConfirm()
 const form = ref<{ mode: 'new' | 'edit' | 'clone'; source?: SourceConfig } | null>(null)
@@ -130,6 +155,7 @@ const kindLabels: Record<SourceConfig['kind'], string> = {
   book: '书籍',
   course: '课程',
   website: '网站',
+  file: '文件',
 }
 
 const matches = computed(() =>
@@ -198,6 +224,14 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       icon: 'rotate-ccw',
       onSelect: () => emit('import', s.id),
     })
+  } else if (s.kind === 'file' && canUpload.value && !props.isBusy(s.id)) {
+    items.push({
+      id: 'reupload',
+      label: '重新上传文件',
+      description: '上传新文件并生成新的资料源',
+      icon: 'upload',
+      onSelect: () => uploadInput.value?.click(),
+    })
   }
   items.push({
     id: 'delete',
@@ -225,6 +259,26 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
         />
       </div>
       <div class="manage-actions">
+        <button
+          v-if="canUpload"
+          type="button"
+          class="btn-ghost"
+          :disabled="uploading"
+          title="上传 DOCX / PDF / EPUB / HWPX / Markdown / HTML 文件，生成可阅读的资料源"
+          @click="uploadInput?.click()"
+        >
+          <AppIcon name="upload" :size="14" />
+          <span>{{ uploading ? '上传中…' : '上传文件' }}</span>
+        </button>
+        <input
+          v-if="canUpload"
+          ref="uploadInput"
+          type="file"
+          multiple
+          :accept="uploadAccept"
+          style="display: none"
+          @change="onUploadPicked"
+        />
         <button type="button" class="btn-ghost" title="导出全部笔记、便利贴和自建章节到本地 JSON 文件" @click="downloadBackup">
           <AppIcon name="download" :size="14" />
           <span>备份全部笔记</span>

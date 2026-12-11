@@ -1,0 +1,112 @@
+import type { ImportTask } from '../types/library'
+import { downloadExport } from './exportDownload'
+import type { ConvertCapabilities, ConvertFormatInfo } from './convertFormats'
+
+export type ConvertJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+
+export interface ConvertJobResult {
+  filename: string
+  size: number
+  contentType: string
+  downloadUrl: string
+}
+
+export interface ConvertJob {
+  id: string
+  kind: 'files' | 'export'
+  status: ConvertJobStatus
+  progress: number
+  message?: string
+  error?: string
+  target?: string
+  count?: number
+  result?: ConvertJobResult
+}
+
+export interface ExportConvertInput {
+  sourceId: string
+  pageId: string | null
+  format: string
+}
+
+const UPLOAD_TIMEOUT = 120_000
+const POLL_TIMEOUT = 10_000
+
+async function readJson<T>(response: Response, fallback: string): Promise<T> {
+  const result = await response.json().catch(() => null)
+  if (!response.ok || result === null) {
+    throw new Error(result?.error || `${fallback}（HTTP ${response.status}）`)
+  }
+  return result as T
+}
+
+/** Capabilities payload, or the per-extension payload when `ext` is given. */
+export function fetchFormats(): Promise<ConvertCapabilities>
+export function fetchFormats(ext: string): Promise<ConvertFormatInfo>
+export async function fetchFormats(ext?: string): Promise<ConvertCapabilities | ConvertFormatInfo> {
+  const query = ext ? '?ext=' + encodeURIComponent(ext) : ''
+  const response = await fetch('/api/convert/formats' + query, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(POLL_TIMEOUT),
+  })
+  return readJson<ConvertCapabilities | ConvertFormatInfo>(response, '读取转换能力失败')
+}
+
+/** Same base64 precedent as `noteStorage.uploadMedia`; large bodies skip `api()`. */
+export function fileToDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function postJson<T>(url: string, body: unknown, fallback: string): Promise<T> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT),
+  })
+  return readJson<T>(response, fallback)
+}
+
+/** One request per file; the returned task is the normal import task shape. */
+export async function uploadForIngest(file: File, target: 'html' | 'md'): Promise<ImportTask> {
+  const data = await fileToDataUrl(file)
+  return postJson<ImportTask>(
+    '/api/import/file',
+    { name: file.name, filename: file.name, data, target },
+    '上传文件失败',
+  )
+}
+
+export async function startFileConvert(files: File[], target: string): Promise<ConvertJob> {
+  const payload = await Promise.all(
+    files.map(async file => ({ filename: file.name, data: await fileToDataUrl(file) })),
+  )
+  return postJson<ConvertJob>('/api/convert/file', { target, files: payload }, '提交转换失败')
+}
+
+export async function getConvertJob(id: string, signal = AbortSignal.timeout(POLL_TIMEOUT)): Promise<ConvertJob> {
+  const response = await fetch('/api/convert/' + encodeURIComponent(id), { cache: 'no-store', signal })
+  return readJson<ConvertJob>(response, '读取转换进度失败')
+}
+
+export const convertDownloadUrl = (id: string) => '/api/convert/' + encodeURIComponent(id) + '/download'
+
+export function downloadConvertJob(id: string, fallbackFilename: string): Promise<string> {
+  return downloadExport(convertDownloadUrl(id), fallbackFilename)
+}
+
+export async function cancelConvertJob(id: string): Promise<void> {
+  await fetch('/api/convert/' + encodeURIComponent(id), {
+    method: 'DELETE',
+    signal: AbortSignal.timeout(POLL_TIMEOUT),
+  }).catch(() => undefined)
+}
+
+export function startExportConvert(input: ExportConvertInput): Promise<ConvertJob> {
+  return postJson<ConvertJob>('/api/export/convert', input, '提交导出失败')
+}

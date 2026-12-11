@@ -1,4 +1,4 @@
-export type SourceKind = 'book' | 'course' | 'website';
+export type SourceKind = 'book' | 'course' | 'website' | 'file';
 export type PageType = 'group' | 'article';
 export interface Source { readonly id:string; readonly name:string; readonly homepage:string; readonly description:string; readonly kind:SourceKind }
 export interface SourceConfig extends Source { readonly crawlPattern:string; readonly enabled:boolean; readonly imported?:boolean; readonly createdAt:string; readonly updatedAt:string; readonly adapter?:string; readonly pageConcurrency?:number; readonly rateLimit?:number; readonly proxy?:string; readonly timeout?:number; readonly retries?:number; readonly importMode?:'auto'|'direct'|'browser'; readonly browserProfile?:string }

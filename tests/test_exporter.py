@@ -6,7 +6,8 @@ import zipfile
 from pathlib import Path
 
 from server.chapters import Chapters
-from server.exporter import export_chapter_markdown, export_source_markdown, export_source_zip
+from server.exporter import (export_chapter_markdown, export_source_markdown, export_source_zip,
+                              resolve_local_asset)
 from server.models import SourceConfig
 from server.task_store import TaskStore
 
@@ -95,6 +96,28 @@ class ExporterTests(unittest.TestCase):
         self.assertIn("## 目录", md)
         self.assertIn("第一章 导论", md)
         self.assertIn("1.1 梯度下降", md)
+
+    def test_markdown_chapter_images_are_bundled_and_relinked(self) -> None:
+        body = ('<div class="personal-markdown" data-markdown="# 第一章 导论&#10;&#10;'
+                '![损失曲线](/content/ml-book/assets/curve.png)">'
+                '<h1>第一章 导论</h1><p><img src="/content/ml-book/assets/curve.png" alt="损失曲线"></p></div>')
+        with self.store.lock, self.store.db() as conn:
+            conn.execute(
+                "INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,revision,sort_order)"
+                " VALUES(?,?,?,?,?,0,1,NULL)",
+                ("ml-book", "ch1", "第一章 导论", None, body),
+            )
+        _, raw_zip = export_source_zip(self.store, self.chapters, "ml-book")
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+            self.assertIn("assets/curve.png", zf.namelist())
+            ch1_md = zf.read("01-第一章 导论/README.md").decode("utf-8")
+        self.assertIn("![损失曲线](../assets/curve.png)", ch1_md)
+
+    def test_source_relative_asset_urls_still_resolve(self) -> None:
+        page = {"localPath": "pages/ch1.html", "snapshotFolder": "ml-book"}
+        self.assertIsNotNone(resolve_local_asset(self.chapters, "ml-book", page, "assets/curve.png"))
+        self.assertIsNotNone(resolve_local_asset(self.chapters, "ml-book", page, "../assets/curve.png"))
+        self.assertIsNone(resolve_local_asset(self.chapters, "ml-book", page, "assets/missing.png"))
 
 
 if __name__ == "__main__":

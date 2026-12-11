@@ -34,6 +34,25 @@ def _extract_tex(tag: Tag) -> str | None:
     return None
 
 
+_MD_IMAGE = re.compile(r"(?P<prefix>!\[[^\]]*\]\(\s*)(?P<dest><[^>]*>|[^\s)]+)"
+                       r"(?P<suffix>(?:\s+\"[^\"]*\")?\s*\))")
+_MD_HTML_SRC = re.compile(r"(?P<prefix><img[^>]*?\ssrc\s*=\s*[\"'])(?P<dest>[^\"']+)(?P<suffix>[\"'])")
+
+
+def _rewrite_markdown_assets(markdown: str, asset_rewriter: Callable[[str], str] | None) -> str:
+    """A Markdown chapter keeps its own image URLs, so they need the same staging pass."""
+    if not asset_rewriter:
+        return markdown
+
+    def swap(match: re.Match[str]) -> str:
+        dest = match.group("dest")
+        wrapped = dest.startswith("<") and dest.endswith(">")
+        localized = asset_rewriter(dest[1:-1] if wrapped else dest)
+        return f'{match.group("prefix")}{f"<{localized}>" if wrapped else localized}{match.group("suffix")}'
+
+    return _MD_HTML_SRC.sub(swap, _MD_IMAGE.sub(swap, markdown))
+
+
 def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None = None) -> str:
     if not raw_html or not raw_html.strip():
         return ""
@@ -45,7 +64,7 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
         if "personal-markdown" in classes and first.has_attr("data-markdown"):
             md = first.get("data-markdown")
             if isinstance(md, str):
-                return md.strip()
+                return _rewrite_markdown_assets(md.strip(), asset_rewriter)
         if "personal-text" in classes:
             return first.get_text().strip()
 
@@ -344,6 +363,46 @@ def export_chapter_markdown(store: TaskStore, chapters: Chapters, source_id: str
     return filename, full_md
 
 
+def resolve_local_asset(chapters: Chapters, source_id: str, page: dict, url: str) -> Path | None:
+    """Map a page-relative or /content/ URL onto a file inside the library."""
+    clean = unquote(url.split("?", 1)[0].split("#", 1)[0])
+    if clean.startswith("/content/"):
+        rel = clean.removeprefix("/content/").lstrip("/")
+        cand = (chapters.root / rel).resolve()
+        if cand.is_file() and str(cand).startswith(str(chapters.root.resolve())):
+            return cand
+    if clean.startswith("/media/"):
+        rel = clean.removeprefix("/media/").lstrip("/")
+        cand = (MEDIA_ROOT / rel).resolve()
+        if cand.is_file() and str(cand).startswith(str(MEDIA_ROOT.resolve())):
+            return cand
+    if not re.match(r"^(?:https?:|data:|mailto:|#)", clean):
+        folder = page.get("snapshotFolder") or source_id
+        local_path = page.get("localPath") or ""
+        base_dir = (chapters.root / folder / local_path).parent if local_path else (chapters.root / folder)
+        # Older uploads wrote ``assets/…`` without the page-relative ``../``.
+        for base in (base_dir, chapters.root / folder):
+            cand = (base / clean).resolve()
+            if cand.is_file() and str(cand).startswith(str(chapters.root.resolve())):
+                return cand
+    return None
+
+
+def register_asset(src_path: Path, bundled: dict[Path, str], counts: dict[str, int]) -> str:
+    """Give one local file a stable ``assets/<name>`` slot, deduplicating repeats."""
+    if src_path in bundled:
+        return bundled[src_path]
+    stem = sanitize_filename(src_path.stem, "asset")
+    ext = src_path.suffix.lower() or ".bin"
+    key = f"{stem}{ext}".lower()
+    count = counts.get(key, 0)
+    counts[key] = count + 1
+    final_name = f"{stem}{ext}" if count == 0 else f"{stem}-{count + 1}{ext}"
+    zip_path = f"assets/{final_name}"
+    bundled[src_path] = zip_path
+    return zip_path
+
+
 def _order_tree(pages: list[dict]) -> list[tuple[dict, int, list[dict]]]:
     by_parent: dict[str | None, list[dict]] = {}
     valid_ids = {p["id"] for p in pages}
@@ -456,40 +515,6 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
     bundled_assets: dict[Path, str] = {}
     asset_name_counts: dict[str, int] = {}
 
-    def resolve_local_asset(url: str, page: dict) -> Path | None:
-        clean = unquote(url.split("?", 1)[0].split("#", 1)[0])
-        if clean.startswith("/content/"):
-            rel = clean.removeprefix("/content/").lstrip("/")
-            cand = (chapters.root / rel).resolve()
-            if cand.is_file() and str(cand).startswith(str(chapters.root.resolve())):
-                return cand
-        if clean.startswith("/media/"):
-            rel = clean.removeprefix("/media/").lstrip("/")
-            cand = (MEDIA_ROOT / rel).resolve()
-            if cand.is_file() and str(cand).startswith(str(MEDIA_ROOT.resolve())):
-                return cand
-        if not re.match(r"^(?:https?:|data:|mailto:|#)", clean):
-            folder = page.get("snapshotFolder") or source_id
-            local_path = page.get("localPath") or ""
-            base_dir = (chapters.root / folder / local_path).parent if local_path else (chapters.root / folder)
-            cand = (base_dir / clean).resolve()
-            if cand.is_file() and str(cand).startswith(str(chapters.root.resolve())):
-                return cand
-        return None
-
-    def register_asset(src_path: Path) -> str:
-        if src_path in bundled_assets:
-            return bundled_assets[src_path]
-        stem = sanitize_filename(src_path.stem, "asset")
-        ext = src_path.suffix.lower() or ".bin"
-        key = f"{stem}{ext}".lower()
-        count = asset_name_counts.get(key, 0)
-        asset_name_counts[key] = count + 1
-        final_name = f"{stem}{ext}" if count == 0 else f"{stem}-{count + 1}{ext}"
-        zip_path = f"assets/{final_name}"
-        bundled_assets[src_path] = zip_path
-        return zip_path
-
     buf = io.BytesIO()
     notes_digest: list[str] = []
     toc_lines: list[str] = []
@@ -502,10 +527,10 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
 
             def make_rewriter(p=page, cur_dir=rel_dir):
                 def _rewrite(url: str) -> str:
-                    asset_file = resolve_local_asset(url, p)
+                    asset_file = resolve_local_asset(chapters, source_id, p, url)
                     if not asset_file:
                         return url
-                    asset_zip_path = register_asset(asset_file)
+                    asset_zip_path = register_asset(asset_file, bundled_assets, asset_name_counts)
                     return posixpath.relpath(asset_zip_path, cur_dir or ".")
 
                 return _rewrite
@@ -547,3 +572,87 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
 
     filename = f"{sanitize_filename(source_name, source_id)}.zip"
     return filename, buf.getvalue()
+
+
+class _AssetStage:
+    """Collect the local files a materialized Markdown file links to."""
+
+    def __init__(self, chapters: Chapters, source_id: str):
+        self.chapters = chapters
+        self.source_id = source_id
+        self._bundled: dict[Path, str] = {}
+        self._counts: dict[str, int] = {}
+        self.assets: dict[str, bytes] = {}
+
+    def rewriter(self, page: dict) -> Callable[[str], str]:
+        def _rewrite(url: str) -> str:
+            asset_file = resolve_local_asset(self.chapters, self.source_id, page, url)
+            if not asset_file:
+                return url
+            relative = register_asset(asset_file, self._bundled, self._counts)
+            if relative not in self.assets:
+                self.assets[relative] = asset_file.read_bytes()
+            return relative
+
+        return _rewrite
+
+
+def materialize_chapter(store: TaskStore, chapters: Chapters, source_id: str, page_id: str
+                        ) -> tuple[str, str, dict[str, bytes]]:
+    """Stage one chapter as ``<stem>.md`` plus the assets it links to.
+
+    The Markdown is byte-identical to :func:`export_chapter_markdown` except that
+    image links point at the relative paths returned in the asset mapping.
+    """
+    source = store.get_source(source_id)
+    if not source:
+        raise KeyError("资料源不存在")
+    listing = chapters.list(source_id)["pages"]
+    page = next((p for p in listing if p["id"] == page_id), None)
+    if not page:
+        raise KeyError("章节不存在")
+
+    stage = _AssetStage(chapters, source_id)
+    raw_html = _load_page_html(store, chapters, source_id, page)
+    body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
+    state = (chapters.reading_state(source_id, page_id) or {}).get("state") or {}
+    sticky_notes = store.list_notes(source_id, page_id)
+
+    title = page.get("title") or "未命名章节"
+    frontmatter = _build_frontmatter(title, source.get("name") or source_id, int(state.get("progress") or 0))
+    heading = "" if re.match(r"^#\s+", body_md) else f"# {title}\n\n"
+    notes_md = _format_notes_section(state, sticky_notes)
+    full_md = f"{frontmatter}\n\n{heading}{body_md}{notes_md}\n"
+    return sanitize_filename(title, "chapter"), full_md, stage.assets
+
+
+def materialize_source(store: TaskStore, chapters: Chapters, source_id: str
+                       ) -> tuple[str, str, dict[str, bytes]]:
+    """Stage a whole source as one ``<stem>.md`` plus the assets it links to."""
+    source = store.get_source(source_id)
+    if not source:
+        raise KeyError("资料源不存在")
+    source_name = source.get("name") or source_id
+    pages = chapters.list(source_id)["pages"]
+    ordered = _order_tree(pages)
+    stage = _AssetStage(chapters, source_id)
+
+    toc_lines = []
+    chapter_blocks = []
+    for idx, (page, depth, _children) in enumerate(ordered, 1):
+        title = page.get("title") or f"章节 {idx}"
+        toc_lines.append(f"{'  ' * depth}- {title}")
+        raw_html = _load_page_html(store, chapters, source_id, page)
+        body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
+        state = (chapters.reading_state(source_id, page["id"]) or {}).get("state") or {}
+        sticky_notes = store.list_notes(source_id, page["id"])
+        notes_md = _format_notes_section(state, sticky_notes)
+        h_level = "#" * min(4, depth + 2)
+        chapter_blocks.append(f"{h_level} {title}\n\n{body_md}{notes_md}")
+
+    frontmatter = _build_frontmatter(source_name, source_name)
+    desc = (source.get("description") or "").strip()
+    intro = f"# {source_name}\n\n" + (f"{desc}\n\n" if desc else "")
+    toc = "## 目录\n\n" + "\n".join(toc_lines) + "\n\n---\n\n" if toc_lines else ""
+    full_md = frontmatter + "\n\n" + intro + toc + "\n\n---\n\n".join(chapter_blocks) + "\n"
+    return sanitize_filename(source_name, source_id), full_md, stage.assets

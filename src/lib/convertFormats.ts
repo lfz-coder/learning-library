@@ -1,0 +1,154 @@
+/**
+ * Client mirror of the server conversion capabilities.
+ *
+ * The ring geometry is deliberately fixed (7 slices, fixed order) so the menu
+ * never jumps between import and export mode; only the enabled/disabled state
+ * and the mode of a slice change.
+ */
+
+export type ConvertFormatId = 'pdf' | 'docx' | 'epub' | 'hwpx' | 'txt' | 'html' | 'md'
+
+/** Fixed clockwise ring order, starting at 12 o'clock. */
+export const RING_ORDER: readonly ConvertFormatId[] = ['pdf', 'docx', 'epub', 'hwpx', 'txt', 'html', 'md']
+
+export const FORMAT_LABELS: Record<ConvertFormatId, string> = {
+  pdf: 'PDF',
+  docx: 'DOCX',
+  epub: 'EPUB',
+  hwpx: 'HWPX',
+  txt: 'TXT',
+  html: 'HTML',
+  md: 'MD',
+}
+
+/** Targets that create a readable source instead of downloading a file. */
+export const INGEST_TARGETS: readonly ConvertFormatId[] = ['html', 'md']
+
+export function isIngestTarget(id: string): id is 'html' | 'md' {
+  return id === 'html' || id === 'md'
+}
+
+export type ConvertTargetMode = 'ingest' | 'download'
+
+export interface ConvertCapabilities {
+  enabled: boolean
+  sources: string[]
+  ingestTargets: string[]
+  downloadTargets: string[]
+}
+
+export interface ConvertTargetInfo {
+  id: string
+  label: string
+  mode: ConvertTargetMode
+}
+
+export interface ConvertFormatInfo {
+  ext: string
+  format: string
+  name: string
+  enabled: boolean
+  source: 'filee' | 'fallback'
+  targets: ConvertTargetInfo[]
+  engines?: Record<string, unknown>
+}
+
+/** `sync` uses the existing synchronous export routes (Markdown). */
+export type SliceMode = 'ingest' | 'download' | 'sync'
+
+export interface DonutSlice {
+  id: ConvertFormatId
+  label: string
+  index: number
+  enabled: boolean
+  mode: SliceMode
+}
+
+export function emptyCapabilities(): ConvertCapabilities {
+  return { enabled: false, sources: [], ingestTargets: [], downloadTargets: [] }
+}
+
+function defaultMode(id: ConvertFormatId): SliceMode {
+  return isIngestTarget(id) ? 'ingest' : 'download'
+}
+
+function isRingId(id: string): id is ConvertFormatId {
+  return (RING_ORDER as readonly string[]).includes(id)
+}
+
+/**
+ * Build the seven fixed slices for an import (drop) session.
+ * `targets === null` means capabilities are still unknown — every slice stays
+ * enabled and is refined once the real filename extension is known.
+ */
+export function buildImportSlices(targets: ConvertTargetInfo[] | null): DonutSlice[] {
+  const byId = new Map((targets ?? []).map(target => [target.id, target]))
+  return RING_ORDER.map((id, index) => {
+    const target = byId.get(id)
+    return {
+      id,
+      label: FORMAT_LABELS[id],
+      index,
+      enabled: targets === null ? true : !!target,
+      mode: target && isRingId(target.id) ? target.mode : defaultMode(id),
+    }
+  })
+}
+
+/** Build the seven fixed slices for an export session (Markdown stays synchronous). */
+export function buildExportSlices(capabilities: ConvertCapabilities | null): DonutSlice[] {
+  const allowed = capabilities
+    ? new Set([...capabilities.downloadTargets, ...capabilities.ingestTargets])
+    : null
+  return RING_ORDER.map((id, index) => ({
+    id,
+    label: FORMAT_LABELS[id],
+    index,
+    enabled: allowed ? allowed.has(id) : true,
+    mode: id === 'md' ? 'sync' : 'download',
+  }))
+}
+
+/** Intersect several per-extension slice lists (a multi-file drop must satisfy every file). */
+export function intersectSlices(lists: DonutSlice[][]): DonutSlice[] {
+  if (!lists.length) return buildImportSlices(null)
+  return lists[0].map((slice, index) => ({
+    ...slice,
+    enabled: lists.every(list => list[index]?.enabled),
+  }))
+}
+
+/** `dataTransfer.files` is unreadable until drop, so drag uses MIME types only. */
+export const MIME_EXTENSIONS: Readonly<Record<string, string>> = {
+  'application/pdf': 'pdf',
+  'application/msword': 'docx',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/epub+zip': 'epub',
+  'application/hwp+zip': 'hwpx',
+  'application/x-hwpx': 'hwpx',
+  'application/vnd.hancom.hwpx': 'hwpx',
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  'text/x-markdown': 'md',
+  'text/html': 'html',
+  'application/xhtml+xml': 'html',
+}
+
+export function extFromMime(mime: string): string {
+  return MIME_EXTENSIONS[(mime || '').toLowerCase()] ?? ''
+}
+
+export function extFromFilename(filename: string): string {
+  const match = /\.([A-Za-z0-9]+)$/.exec(filename || '')
+  return match ? match[1].toLowerCase() : ''
+}
+
+/** Uppercase display extension used by the centre copy (`1 个 PDF`). */
+export function displayExt(ext: string): string {
+  return ext ? ext.toUpperCase() : ''
+}
+
+/** `accept` attribute for the hidden file input, built from the server source list. */
+export function acceptFromSources(sources: string[]): string {
+  return sources.map(source => '.' + source.replace(/^\./, '')).join(',')
+}

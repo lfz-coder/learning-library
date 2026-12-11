@@ -20,6 +20,7 @@ const kindLabels: Record<SourceConfig['kind'], string> = {
   book: '书籍',
   course: '课程',
   website: '网站',
+  file: '文件',
 }
 
 const active = computed(() => props.sources.find(s => s.id === props.activeId))

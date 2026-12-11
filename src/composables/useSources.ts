@@ -3,6 +3,7 @@ import {api} from '../lib/request'
 import type { ImportTask, SourceConfig, SourceInput } from '../types/library'
 import { createSource, loadRemoteSources, loadSources, loadTasks, archiveSource, restoreSource, loadSourceTrash, saveSources, saveTasks, syncSource } from '../lib/sourceStorage'
 import { cancelImport, confirmImportLogin, listImports, retryImport, skipImportPage, startImport } from '../lib/importApi'
+import { uploadForIngest } from '../lib/convertApi'
 import { activeImports } from '../lib/importStatus'
 
 export function useSources() {
@@ -114,7 +115,24 @@ export function useSources() {
   }
   function runImport(targetSourceId?: string) {
     const source = sources.value.find(s => s.id === (targetSourceId ?? activeId.value))
-    if (source) return submit(source.id, () => startImport(source))
+    // Uploaded file sources can never be re-crawled; they are replaced by uploading again.
+    if (source && source.kind !== 'file') return submit(source.id, () => startImport(source))
+  }
+  /** One `POST /api/import/file` per file; each returned task is upserted immediately. */
+  async function uploadFiles(files: File[], target: 'html' | 'md') {
+    const created: ImportTask[] = []
+    for (let index = 0; index < files.length; index++) {
+      try {
+        const task = await uploadForIngest(files[index], target)
+        upsert(task)
+        created.push(task)
+      } catch (cause) {
+        const error = (cause instanceof Error ? cause : new Error('上传文件失败')) as Error & { failedFiles?: File[] }
+        error.failedFiles = files.slice(index)
+        throw error
+      }
+    }
+    return created
   }
   function cancel(targetSourceId?: string) {
     const id = targetSourceId ?? activeId.value
@@ -131,5 +149,5 @@ export function useSources() {
   function skipPage(taskId: string) {
     return perform(async () => upsert(await skipImportPage(taskId)))
   }
-  return {sources, tasks, currentTask, activeId, activeSource, busy, isBusy, hasRunningImport, error, trash, saveSource, remove, restore, removeTask, runImport, cancel, retry, confirmLogin, skipPage, refreshTasks, refreshSources}
+  return {sources, tasks, currentTask, activeId, activeSource, busy, isBusy, hasRunningImport, error, trash, saveSource, remove, restore, removeTask, runImport, uploadFiles, cancel, retry, confirmLogin, skipPage, refreshTasks, refreshSources}
 }

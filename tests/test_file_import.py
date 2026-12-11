@@ -1,4 +1,4 @@
-"""Filee-backed DOCX import: converter contract, publishing and the HTTP route."""
+"""Filee-backed multi-format import: converter contract, publishing and the HTTP route."""
 import base64
 import hashlib
 import json
@@ -9,46 +9,126 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from server import file_import
-from server.file_import import FileImportService, file_import_enabled
+from server import convert_formats, file_import
+from server.chapters import Chapters
+from server.exporter import html_to_markdown
+from server.file_import import FileImportService
 from server.import_queue import ImportConflict, ImportQueue
 from server.models import ImportProgress
 from server.task_store import TaskStore
 
 
-# A stand-in for the real Filee CLI: it writes the documented output layout and
+# A stand-in for the real Filee CLI: it answers `formats`/`engines`, writes the
+# documented output layout, streams the documented stderr progress events and
 # prints the documented JSON report, so no test depends on the installed binary.
 FAKE_CLI = '''#!__PYTHON__
 import base64
 import json
+import os
+import re
 import sys
 from pathlib import Path
 
 MODE = "__MODE__"
 args = sys.argv[1:]
-if "--json" not in args or "--quiet" not in args or args[args.index("--to") + 1] != "html":
+
+
+def flag(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+log = os.environ.get("FAKE_CLI_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(" ".join(args) + "\\n")
+
+CATALOG = {
+    "docx": ("DOCX", ["docx"], ["pdf", "docx", "epub", "hwpx", "txt", "md", "html", "svg"]),
+    "pdf": ("PDF", ["pdf"], ["pdf", "docx", "epub", "hwpx", "txt", "md", "html"]),
+    "epub": ("EPUB", ["epub"], ["pdf", "docx", "epub", "hwpx", "txt", "md", "html"]),
+    "hwpx": ("HWPX", ["hwpx"], ["pdf", "docx", "epub", "hwpx", "txt", "md", "html"]),
+    "md": ("Markdown", ["md", "markdown"], ["pdf", "docx", "epub", "hwpx", "txt", "html"]),
+    "html": ("HTML", ["html", "htm"], ["pdf", "docx", "epub", "hwpx", "txt", "md"]),
+}
+
+if args[:1] == ["formats"]:
+    if len(args) > 1 and not args[1].startswith("-"):
+        key = args[1]
+        if key not in CATALOG:
+            print(json.dumps({"error": "unknown format", "errorKey": "cli.unknown"}))
+            sys.exit(2)
+        name, extensions, targets = CATALOG[key]
+        print(json.dumps({"id": key, "name": name, "category": "document",
+                          "extensions": extensions, "writable": True, "targets": targets,
+                          "withEngines": ["svg"], "needsEngines": {"svg": ["libreoffice"]}}))
+    else:
+        print(json.dumps({"formats": [
+            {"id": key, "name": value[0], "category": "document", "extensions": value[1],
+             "writable": True} for key, value in CATALOG.items()]}))
+    sys.exit(0)
+
+if args[:1] == ["engines"]:
+    print(json.dumps({"platform": "test", "engines": [
+        {"id": "libreoffice", "status": "notinstalled"},
+        {"id": "pandoc", "status": "notinstalled"}]}))
+    sys.exit(0)
+
+if args[:1] != ["convert"] or "--json" not in args:
     print("unexpected arguments: " + " ".join(args), file=sys.stderr)
     sys.exit(9)
-source = Path(args[args.index("convert") + 1])
-outdir = Path(args[args.index("-o") + 1])
+
+source = Path(args[1])
+target = flag("--to")
+outdir = Path(flag("-o"))
 outdir.mkdir(parents=True, exist_ok=True)
+
+if "--quiet" not in args:
+    for fraction in (0.25, 0.5, 0.75, 1.0):
+        print(json.dumps({"event": "progress", "source": str(source), "fraction": fraction}),
+              file=sys.stderr)
+        sys.stderr.flush()
+
+if MODE == "garbage":
+    print("not json at all")
+    sys.exit(2)
+
+if target == "md":
+    out = outdir / (source.stem + ".md")
+    side = outdir / (source.stem + "_files")
+    side.mkdir(parents=True, exist_ok=True)
+    (side / "img0001.png").write_bytes(b"side-car-png")
+    out.write_text("# 文档标题\\n\\n正文\\n\\n![image](" + source.stem + "_files/img0001.png)\\n",
+                   encoding="utf-8")
+    print(json.dumps({"converted": 1, "failed": 0, "files": [
+        {"source": str(source), "state": "done", "outputs": [str(out)]}]}))
+    sys.exit(0)
+
 out = outdir / (source.stem + ".html")
 png = base64.b64encode(b"fake-png-bytes").decode()
-parts = [
-    "<p><strong>文档标题</strong></p>",
-    "<h1>小节</h1>",
-    "<p>正文</p>",
-    '<img src="data:image/png;base64,' + png + '">',
-]
-if MODE == "resources":
-    (outdir / "figure.png").write_bytes(b"side-car-image")
-    parts.append('<img src="figure.png">')
+if source.suffix.lower() in (".md", ".markdown"):
+    body = source.read_text(encoding="utf-8")
+
+    def to_img(match):
+        return '<img src="file://' + str(source.parent / match.group(1)) + '">'
+
+    parts = [re.sub(r"!\\[[^\\]]*\\]\\(([^)]+)\\)", to_img, body)]
+else:
+    parts = [
+        "<p><strong>文档标题</strong></p>",
+        "<h1>小节</h1>",
+        "<p>正文</p>",
+        '<img src="data:image/png;base64,' + png + '">',
+    ]
+    if MODE == "resources":
+        (outdir / "figure.png").write_bytes(b"side-car-image")
+        parts.append('<img src="figure.png">')
+
 html = (
     "<!DOCTYPE html><html><head><title>t</title><style>body{margin:0}</style></head>"
     "<body>" + "".join(parts) + "<script>alert(1)</script></body></html>"
 )
 if MODE in ("ok", "resources"):
-    out.write_text(html)
+    out.write_text(html, encoding="utf-8")
     print(json.dumps({"converted": 1, "failed": 0, "files": [
         {"source": str(source), "state": "done", "outputs": [str(out)]}]}))
 elif MODE == "failed":
@@ -73,11 +153,15 @@ class FileImportTests(unittest.TestCase):
         self.data = base / "data"
         self.store = TaskStore(self.data / "tasks.sqlite")
         self.queue = ImportQueue(self.store, self.root)
+        self.chapters = Chapters(self.store, self.root)
         self.cli = base / "fake-filee"
+        self.log = base / "cli.log"
         self.write_cli("ok")
-        env = patch.dict(os.environ, {"FILEE_CLI": str(self.cli)})
+        env = patch.dict(os.environ, {"FILEE_CLI": str(self.cli), "FAKE_CLI_LOG": str(self.log)})
         env.start()
         self.addCleanup(env.stop)
+        convert_formats.reset_cache()
+        self.addCleanup(convert_formats.reset_cache)
         self.service = FileImportService(self.store, self.root, self.queue)
 
     def write_cli(self, mode: str) -> None:
@@ -93,6 +177,9 @@ class FileImportTests(unittest.TestCase):
     def finish(self, task: dict) -> dict:
         self.assertTrue(self.service.join(30), "转换没有在超时内结束")
         return self.queue.get(task["id"])
+
+    def cli_calls(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
 
     def test_upload_publishes_page_manifest_asset_and_succeeded_task(self):
         task = self.submit()
@@ -126,7 +213,7 @@ class FileImportTests(unittest.TestCase):
         asset, = (folder / "assets").iterdir()
         self.assertEqual(asset.read_bytes(), b"fake-png-bytes")
         self.assertEqual(asset.suffix, ".png")
-        self.assertIn(f'src="assets/{asset.name}"', body)
+        self.assertIn(f'src="../assets/{asset.name}"', body)
 
         record = self.store.completed_record(task["id"], page["id"])
         self.assertEqual(record["checksum"], hashlib.sha256(body.encode()).hexdigest())
@@ -152,13 +239,31 @@ class FileImportTests(unittest.TestCase):
         self.assertEqual(sorted(archived.values()), [b"fake-png-bytes", b"side-car-image"])
         body = next((folder / "pages").iterdir()).read_text()
         self.assertNotIn('src="figure.png"', body)
-        self.assertEqual(body.count('src="assets/'), 2)
+        self.assertEqual(body.count('src="../assets/'), 2)
         self.assertEqual(self.store.content_counts()["assets"], 2)
 
     def test_unsupported_extension_is_rejected_before_a_source_exists(self):
         with self.assertRaisesRegex(ValueError, r"\.docx"):
-            self.submit(filename="notes.pdf")
+            self.submit(filename="notes.txt")
         self.assertEqual(self.store.list_sources(), [self.store.get_source("d2l-zh")])
+
+    def test_every_supported_extension_is_accepted(self):
+        for extension in ("pdf", "epub", "hwpx", "html", "htm"):
+            with self.subTest(extension=extension):
+                done = self.finish(self.submit(filename=f"sample.{extension}"))
+                self.assertEqual(done["status"], "succeeded")
+                self.assertEqual(done["progress"], 100)
+
+    def test_target_must_be_an_ingest_target_for_the_extension(self):
+        with self.assertRaisesRegex(ValueError, "pdf"):
+            self.submit(target="pdf")
+        self.assertEqual(self.store.list_sources(), [self.store.get_source("d2l-zh")])
+        with self.assertRaisesRegex(ValueError, "应为文本"):
+            self.submit(target=7)
+
+    def test_target_md_is_accepted_for_a_document(self):
+        done = self.finish(self.submit(target="md"))
+        self.assertEqual(done["status"], "succeeded")
 
     def test_upload_above_the_size_limit_is_rejected(self):
         with patch.object(file_import, "MAX_UPLOAD_BYTES", 8), self.assertRaisesRegex(ValueError, "上限"):
@@ -234,12 +339,83 @@ class FileImportTests(unittest.TestCase):
         self.assertEqual(result["message"], "服务重启，请重新上传文件")
         self.assertEqual(restarted.metrics()["queueDepth"], 0)
 
-    def test_switch_is_off_unless_explicitly_enabled(self):
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(file_import_enabled())
-        for value, expected in (("1", True), ("0", False), ("", False), ("true", False)):
-            with patch.dict(os.environ, {"LEARNING_FILE_IMPORT": value}):
-                self.assertEqual(file_import_enabled(), expected)
+    def test_progress_follows_the_converter_and_ends_at_100(self):
+        seen: list[int] = []
+        original = self.queue.track
+
+        def track(task):
+            seen.append(task.progress)
+            return original(task)
+
+        self.queue.track = track
+        done = self.finish(self.submit())
+        self.assertEqual(done["progress"], 100)
+        self.assertEqual(seen[0], 0)
+        self.assertTrue(any(10 < value < 60 for value in seen), seen)
+        self.assertIn(95, seen)
+
+    def test_html_upload_bypasses_the_converter(self):
+        html = "<html><body><h1>标题</h1><p>正文</p></body></html>"
+        done = self.finish(self.submit(filename="page.html",
+                                       data=base64.b64encode(html.encode()).decode()))
+        self.assertEqual(done["status"], "succeeded")
+        self.assertEqual([call for call in self.cli_calls() if " convert " in f" {call} "], [])
+        folder = self.root / done["sourceId"]
+        body = next((folder / "pages").iterdir()).read_text()
+        self.assertIn("<h1>标题</h1>", body)
+
+    def test_markdown_upload_keeps_the_original_markdown_and_a_rendered_snapshot(self):
+        markdown = "# 笔记\n\n正文段落\n\n![curve](assets/curve.png)\n"
+        done = self.finish(self.submit(filename="notes.md", target="md",
+                                       data=base64.b64encode(markdown.encode()).decode()))
+        self.assertEqual(done["status"], "succeeded")
+        source_id = done["sourceId"]
+        folder = self.root / source_id
+        page = json.loads((folder / "manifest.json").read_text())["pages"][0]
+
+        body = self.chapters.body(source_id, page["id"])["body"]
+        self.assertTrue(body.startswith('<div class="personal-markdown" data-markdown="'))
+        self.assertEqual(html_to_markdown(body), markdown.strip())
+        # The snapshot keeps the rendered HTML the reader falls back to.
+        snapshot = (folder / page["local_path"]).read_text()
+        self.assertIn("笔记", snapshot)
+
+    def test_markdown_ingest_localizes_file_url_images_from_the_staging_folder(self):
+        done = self.finish(self.submit(filename="sample.docx", target="md"))
+        self.assertEqual(done["status"], "succeeded")
+        folder = self.root / done["sourceId"]
+        page = json.loads((folder / "manifest.json").read_text())["pages"][0]
+        snapshot = (folder / page["local_path"]).read_text()
+        self.assertNotIn("file://", snapshot)
+        self.assertIn('src="../assets/', snapshot)
+        asset, = (folder / "assets").iterdir()
+        self.assertEqual(asset.read_bytes(), b"side-car-png")
+        self.assertEqual(self.store.content_counts()["assets"], 1)
+        # The editable Markdown has to resolve in the app and in exports too.
+        body = self.chapters.body(done["sourceId"], page["id"])["body"]
+        self.assertIn(f"/content/{done['sourceId']}/assets/{asset.name}", body)
+        self.assertNotIn("_files/img0001.png", body)
+
+    def test_unresolvable_image_reference_records_a_warning_diagnostic(self):
+        markdown = "![missing](assets/nope.png)\n"
+        task = self.submit(filename="notes.md", target="md",
+                           data=base64.b64encode(markdown.encode()).decode())
+        done = self.finish(task)
+        self.assertEqual(done["status"], "succeeded")
+        codes = [row["code"] for row in self.store.list_diagnostics(task["id"])]
+        self.assertIn("file_asset_missing", codes)
+
+    def test_images_without_a_usable_source_are_dropped_with_a_warning(self):
+        html = ('<html><body><p>正文</p><img src="" alt="空">'
+                '<img src="assets/nope.png" alt="缺失"></body></html>')
+        task = self.submit(filename="page.html", data=base64.b64encode(html.encode()).decode())
+        done = self.finish(task)
+        self.assertEqual(done["status"], "succeeded")
+        body = next((self.root / done["sourceId"] / "pages").iterdir()).read_text()
+        self.assertIn("正文", body)
+        self.assertNotIn("src=", body)
+        codes = [row["code"] for row in self.store.list_diagnostics(task["id"])]
+        self.assertEqual(codes.count("file_asset_missing"), 2)
 
 
 class _Handler:
@@ -279,25 +455,21 @@ class FileImportRouteTests(unittest.TestCase):
         self.assertTrue(self.server.Handler.handle_import(handler, "POST"))
         return handler.response
 
-    def test_route_is_hidden_while_the_switch_is_off(self):
-        with patch.dict(os.environ, {"LEARNING_FILE_IMPORT": ""}):
-            status, payload = self.call({"filename": "a.docx", "data": "AA=="})
-        self.assertEqual(status, 404)
-        self.assertIn("未启用", payload["error"])
-
-    def test_enabled_route_returns_202_and_the_task_object(self):
+    def test_route_returns_202_and_the_task_object(self):
         task = {"id": "task-1", "sourceId": "source-1", "status": "queued", "progress": 0}
-        with patch.dict(os.environ, {"LEARNING_FILE_IMPORT": "1"}), \
-                patch.object(self.server, "FILE_IMPORTS") as service:
+        with patch.object(self.server, "FILE_IMPORTS") as service:
             service.submit.return_value = task
             status, payload = self.call({"filename": "a.docx", "data": "AA=="})
         self.assertEqual((status, payload), (202, task))
         service.submit.assert_called_once_with({"filename": "a.docx", "data": "AA=="})
 
     def test_invalid_upload_is_a_client_error(self):
-        with patch.dict(os.environ, {"LEARNING_FILE_IMPORT": "1"}), \
-                patch.object(self.server, "FILE_IMPORTS") as service:
+        with patch.object(self.server, "FILE_IMPORTS") as service:
             service.submit.side_effect = ValueError("目前仅支持导入 .docx 文件")
-            status, payload = self.call({"filename": "a.pdf", "data": "AA=="})
+            status, payload = self.call({"filename": "a.txt", "data": "AA=="})
         self.assertEqual(status, 400)
         self.assertIn(".docx", payload["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

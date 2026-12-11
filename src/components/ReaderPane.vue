@@ -33,6 +33,7 @@ const emit = defineEmits<{
   'mark-done': []
   'new-chapter': []
   'start-import': []
+  'reupload': []
   'retry-import': [taskId: string]
   'cancel-import': []
   'confirm-login': [taskId: string]
@@ -217,6 +218,16 @@ defineExpose({ scrollToNote, scrollToHeading })
             <AppIcon name="external" :size="14" />
           </a>
           <button type="button" class="btn-ghost" @click="retryPreview">重试预览</button>
+        </div>
+      </template>
+      <template v-else-if="source?.kind === 'file'">
+        <h2>此资料源来自上传文件</h2>
+        <p>「{{ source.name }}」由本地文件导入，没有可在线抓取的地址。重新上传文件即可生成新的资料源。</p>
+        <div class="manage-actions" style="justify-content: center; margin-top: 4px">
+          <button type="button" class="btn-primary" @click="emit('reupload')">
+            <AppIcon name="upload" :size="15" />
+            <span>重新上传文件</span>
+          </button>
         </div>
       </template>
       <template v-else>

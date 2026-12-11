@@ -20,6 +20,8 @@ const props = defineProps<{
   isBusy: (sourceId: string) => boolean
   error: string
   saveSource: (input: SourceInput, source?: SourceConfig) => Promise<void>
+  convertSources?: string[]
+  uploadFiles?: (files: File[], target: 'html' | 'md') => Promise<ImportTask[]>
 }>()
 
 const emit = defineEmits<{
@@ -34,6 +36,7 @@ const emit = defineEmits<{
   'skip-page': [taskId: string]
   'remove-task': [taskId: string]
   restored: []
+  uploaded: [sourceId: string]
   'diagnostics-visible': [visible: boolean]
 }>()
 
@@ -157,12 +160,15 @@ defineExpose({ open, close })
           :active-id="activeId"
           :is-busy="isBusy"
           :save-source="saveSource"
+          :convert-sources="convertSources"
+          :upload-files="uploadFiles"
           @select="emit('select', $event)"
           @remove="emit('remove-source', $event)"
           @import="startImportAndTrack($event)"
           @retry="retryAndTrack($event)"
           @cancel="emit('cancel-import', $event)"
           @restored="emit('restored')"
+          @uploaded="emit('uploaded', $event)"
         />
 
         <!-- Tab 2: Import Tasks -->

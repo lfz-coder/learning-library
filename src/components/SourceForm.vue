@@ -1,13 +1,7 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import type { SourceConfig, SourceInput } from '../types/library'
 import AppSelect from './AppSelect.vue'
-
-const kindOptions: Array<{ value: 'book' | 'course' | 'website'; label: string }> = [
-  { value: 'book', label: '书籍' },
-  { value: 'course', label: '课程' },
-  { value: 'website', label: '网站' },
-]
 
 const props = defineProps<{
   source?: SourceConfig
@@ -19,6 +13,16 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 
 const seed = props.source ?? props.cloneFrom
+
+// "file" is never user-selectable; it only appears when editing an uploaded source.
+const kindOptions = computed<Array<{ value: SourceConfig['kind']; label: string }>>(() => {
+  const options: Array<{ value: SourceConfig['kind']; label: string }> = [
+    { value: 'book', label: '书籍' },
+    { value: 'course', label: '课程' },
+    { value: 'website', label: '网站' },
+  ]
+  return seed?.kind === 'file' ? [...options, { value: 'file', label: '文件' }] : options
+})
 const form = reactive({
   name: props.cloneFrom ? `${props.cloneFrom.name}（新副本）` : (seed?.name ?? ''),
   homepage: seed?.homepage ?? '',

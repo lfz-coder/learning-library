@@ -4,6 +4,18 @@
 
 `POST /api/import` 接收资料源配置，输出到 `public/content/<source-id>/manifest.json`、`pages/` 和 `assets/`。通用适配器抓取同域页面，D2L、MkDocs 与 CSDN 专栏和文章有专用适配器。
 
+## 文件导入与格式转换（Filee）
+
+上传文档由外部 Filee CLI 转换（`FILEE_CLI` 可覆盖，默认 `.tools/filee/Filee-2.6.0-osx-arm64/Filee.app/Contents/MacOS/filee-cli`）。找不到 CLI 时能力接口退回静态表，转换请求会返回可读的错误。
+
+- `GET /api/convert/formats` 返回可导入的扩展名、入库目标与下载目标；`?ext=docx` 返回该格式的目标列表（`mode` 为 `ingest` 或 `download`）。
+- `POST /api/import/file` 请求体 `{"name"?, "filename", "data": "<base64 或 data URL>", "target"?: "html"|"md"}`，上限 50MB，支持 `.docx`、`.pdf`、`.epub`、`.hwpx`、`.md`、`.html`。入库会按 `kind=file` 新建资料源并写入同样的 manifest、`pages/` 和 `assets/`；`target: "md"` 还会把原始 Markdown 存成可编辑正文。返回 202 和任务对象，用 `GET /api/import` 或 `GET /api/import/<taskId>` 轮询；服务重启后未完成的上传任务会标记为失败，需要重新上传。
+- `POST /api/convert/file` 请求体 `{"target", "files": [{"filename", "data"}]}` 只转换并下载，不创建资料源；用 `GET /api/convert/<id>` 轮询、`GET /api/convert/<id>/download` 下载、`DELETE /api/convert/<id>` 取消。任务保存在内存里，约 15 分钟后过期。
+- `POST /api/export/convert` 请求体 `{"sourceId", "pageId"|null, "format": "pdf"|"docx"|"epub"|"hwpx"|"txt"|"html"}` 把已有资料源或章节导出成其他格式，任务接口同上。`md` 与 `zip` 仍走 `GET /api/sources/<id>/export` 和章节导出路由。
+
+DOCX 与 HWPX 会丢标题层级和列表，PDF、EPUB 与 Markdown 保留结构；读不到的图片会被丢弃并记 `file_asset_missing` 诊断。
+
+
 ## 浏览器会话
 
 安装依赖后运行服务。浏览器模式需要图形桌面。

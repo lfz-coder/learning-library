@@ -5,7 +5,7 @@ export type IconName =
   | 'chevron-down' | 'chevron-right' | 'chevron-left' | 'close' | 'upload'
   | 'download' | 'refresh' | 'external' | 'list' | 'sticky-note' | 'file-text'
   | 'folder' | 'database' | 'code' | 'bold' | 'italic' | 'quote' | 'heading'
-  | 'rotate-ccw' | 'alert' | 'eye' | 'list-ordered' | 'maximize' | 'minimize' | 'more'
+  | 'rotate-ccw' | 'alert' | 'eye' | 'list-ordered' | 'maximize' | 'minimize' | 'more' | 'convert'
 
 withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
 </script>
@@ -140,6 +140,10 @@ withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
       <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none" />
       <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
       <circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'convert'">
+      <path d="M3 8h13" /><polyline points="13 5 16 8 13 11" />
+      <path d="M21 16H8" /><polyline points="11 13 8 16 11 19" />
     </template>
   </svg>
 </template>

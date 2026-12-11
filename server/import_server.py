@@ -14,8 +14,10 @@ from pathlib import Path
 from urllib.parse import quote, unquote, parse_qsl
 
 from .chapters import ChapterConflict, Chapters
+from .convert_formats import MAX_UPLOAD_BYTES, capabilities, formats_payload
+from .convert_jobs import ConvertJobService
 from .exporter import export_chapter_markdown, export_source_markdown, export_source_zip
-from .file_import import FileImportService, file_import_enabled
+from .file_import import FileImportService
 from .management import manage
 from .live_preview import live_preview
 from .import_control import BrowserSessionError
@@ -30,7 +32,14 @@ CHAPTERS = Chapters(STORE, ROOT)
 IMPORT_WORKERS = max(1, min(8, int(os.getenv("IMPORT_WORKERS", "2"))))
 IMPORTS = ImportQueue(STORE, ROOT, workers=IMPORT_WORKERS, manual_login=True)
 FILE_IMPORTS = FileImportService(STORE, ROOT, IMPORTS)
+CONVERT_JOBS = ConvertJobService()
 METRICS = {"requests": 0}
+# A 50 MB file is ~67 MB of base64, so the JSON envelope gets a little headroom.
+MAX_JSON_BYTES = int(MAX_UPLOAD_BYTES * 4 / 3) + 1024 * 1024
+
+
+class PayloadTooLarge(Exception):
+    """The request body is bigger than the largest upload the server accepts."""
 
 
 class _PreviewCancellation(threading.Event):
@@ -54,15 +63,25 @@ class _PreviewCancellation(threading.Event):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send_attachment(self, filename: str, content_type: str, data: bytes) -> None:
+    def _attachment_headers(self, filename: str, content_type: str, size: int) -> None:
         ascii_fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\;' else "_" for ch in filename) or "export"
         encoded = quote(filename, safe="")
         self.send_response(200)
         self.send_header("content-type", content_type)
         self.send_header("content-disposition", f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}")
-        self.send_header("content-length", str(len(data)))
+        self.send_header("content-length", str(size))
         self.end_headers()
+
+    def send_attachment(self, filename: str, content_type: str, data: bytes) -> None:
+        self._attachment_headers(filename, content_type, len(data))
         self.wfile.write(data)
+
+    def send_file(self, path: Path, content_type: str, filename: str) -> None:
+        """Stream a finished conversion from disk instead of buffering it."""
+        self._attachment_headers(filename, content_type, path.stat().st_size)
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(256 * 1024), b""):
+                self.wfile.write(chunk)
 
     def send_json(self, status: int, payload: object, *, etag: str | None = None) -> None:
         if status == 204:
@@ -80,15 +99,67 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def read_json(self) -> dict:
+    def read_json(self, max_bytes: int | None = None) -> dict:
+        limit = MAX_JSON_BYTES if max_bytes is None else max_bytes
         try:
-            length = int(self.headers.get("content-length", "0"))
+            length = int(self.headers.get("content-length", "0") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("请求体必须是有效 JSON") from exc
+        if length < 0:
+            raise ValueError("请求体必须是有效 JSON")
+        if length > limit:
+            # Reject before reading, so an oversized upload never lands in memory.
+            raise PayloadTooLarge(f"请求体超过 {limit // (1024 * 1024)}MB 上限")
+        try:
             data = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(data, dict):
                 raise ValueError("请求体必须是 JSON 对象")
             return data
         except (ValueError, json.JSONDecodeError) as exc:
             raise ValueError("请求体必须是有效 JSON") from exc
+
+    def handle_convert(self, method: str) -> bool:
+        path, _, query = self.path.partition("?")
+        if not path.startswith("/api/convert") and path != "/api/export/convert":
+            return False
+        parts = [unquote(part) for part in path.strip("/").split("/") if part]
+        try:
+            if method == "GET" and parts == ["api", "convert", "formats"]:
+                ext = dict(parse_qsl(query)).get("ext")
+                self.send_json(200, capabilities(ext) if ext else formats_payload())
+            elif method == "GET" and len(parts) == 4 and parts[:2] == ["api", "convert"] and parts[3] == "download":
+                job_id = parts[2]
+                result = CONVERT_JOBS.get(job_id).get("result") or {}
+                self.send_file(CONVERT_JOBS.path(job_id),
+                               result.get("contentType") or "application/octet-stream",
+                               result.get("filename") or "converted")
+            elif method == "GET" and len(parts) == 3 and parts[:2] == ["api", "convert"]:
+                self.send_json(200, CONVERT_JOBS.get(parts[2]))
+            elif method == "POST" and parts == ["api", "convert", "file"]:
+                self.send_json(202, CONVERT_JOBS.submit_files(self.read_json()))
+            elif method == "POST" and parts == ["api", "export", "convert"]:
+                data = self.read_json()
+                source_id = data.get("sourceId")
+                if not isinstance(source_id, str) or not source_id.strip():
+                    raise ValueError("请提供资料源 ID")
+                page_id = data.get("pageId")
+                if page_id is not None and not isinstance(page_id, str):
+                    raise ValueError("章节 ID 应为文本")
+                self.send_json(202, CONVERT_JOBS.submit_export(STORE, CHAPTERS, source_id,
+                                                               page_id or None, data.get("format")))
+            elif method == "DELETE" and len(parts) == 3 and parts[:2] == ["api", "convert"]:
+                self.send_json(200, CONVERT_JOBS.cancel(parts[2]))
+            else:
+                return False
+        except PayloadTooLarge as exc:
+            self.send_json(413, {"error": str(exc)})
+        except KeyError as exc:
+            self.send_json(404, {"error": str(exc.args[0] if exc.args else exc)})
+        except LookupError as exc:
+            self.send_json(404, {"error": str(exc)})
+        except (TypeError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+        return True
 
     def handle_import(self, method: str) -> bool:
         path = self.path.partition("?")[0]
@@ -109,8 +180,6 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "GET" and len(parts) == 1:
                 self.send_json(200, IMPORTS.get(parts[0]))
             elif method == "POST" and parts == ["file"]:
-                if not file_import_enabled():
-                    raise LookupError("文件导入功能未启用")
                 self.send_json(202, FILE_IMPORTS.submit(self.read_json()))
             elif method == "POST" and not parts:
                 data = self.read_json()
@@ -136,10 +205,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(409, {"error": str(exc)})
         except BrowserSessionError as exc:
             self.send_json(503, {"error": str(exc)})
+        except PayloadTooLarge as exc:
+            self.send_json(413, {"error": str(exc)})
         return True
 
     def do_POST(self) -> None:
         if self.handle_import("POST"):
+            return
+        if self.handle_convert("POST"):
             return
         if manage(self, "POST", STORE, CHAPTERS, IMPORTS):
             return
@@ -266,6 +339,8 @@ class Handler(BaseHTTPRequestHandler):
         METRICS["requests"] += 1
         if self.handle_import("GET"):
             return
+        if self.handle_convert("GET"):
+            return
         path_only, _, query = self.path.partition("?")
         if path_only.startswith("/api/sources/") and path_only.endswith("/live-preview"):
             parts = [unquote(p) for p in path_only.strip("/").split("/")]
@@ -337,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         if self.handle_import("DELETE"):
+            return
+        if self.handle_convert("DELETE"):
             return
         if manage(self, "DELETE", STORE, CHAPTERS, IMPORTS):
             return
