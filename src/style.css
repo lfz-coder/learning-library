@@ -964,6 +964,15 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .link-preview-body.snapshot figure { margin: 0; padding: 0; border: 0; background: transparent; }
 .link-preview-body.snapshot .katex-display { margin: 4px 0; padding: 2px 0; }
 
+.link-preview-card .link-preview-body.snapshot .katex-display > .katex { width: auto; }
+.link-preview-body .katex-display .katex-html.stack-tag { white-space: normal; }
+.link-preview-body .katex-display .katex-html.stack-tag > .katex-tag {
+  position: static;
+  display: block;
+  width: max-content;
+  margin: 0.35em 0 0 auto;
+}
+
 /* Editorial Snapshot Typography */
 .snapshot {
   position: relative;

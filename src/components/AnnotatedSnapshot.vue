@@ -184,7 +184,12 @@ onMounted(() => {
   document.addEventListener('pointerup', onDocumentPointerUp)
 })
 
+let previewObserver: ResizeObserver | undefined
+watch(previewCard, card => {
+  if (!card) previewObserver?.disconnect()
+})
 onBeforeUnmount(() => {
+  previewObserver?.disconnect()
   resize?.disconnect()
   cancelAnimationFrame(frame)
   window.clearTimeout(hideHoverTimer)
@@ -272,6 +277,26 @@ function outermostObject(target: Element): Element | null {
   return atom
 }
 
+// KaTeX centers the bases independently of the absolutely positioned tag.
+function observePreviewEquations(root: HTMLElement) {
+  const observer = new ResizeObserver(update)
+  const equations = Array.from(root.querySelectorAll<HTMLElement>('.katex-display > .katex > .katex-html > .katex-tag'), tag => {
+    const row = tag.parentElement!
+    const bases = Array.from(row.querySelectorAll<HTMLElement>(':scope > .katex-base'))
+    for (const element of [row, tag, ...bases]) observer.observe(element)
+    return { row, bases, tag }
+  })
+  function update() {
+    for (const { row, bases, tag } of equations) {
+      const width = bases.reduce((sum, base) => sum + base.getBoundingClientRect().width, 0)
+      const margin = (row.getBoundingClientRect().width - width) / 2
+      row.classList.toggle('stack-tag', margin < tag.getBoundingClientRect().width + 8)
+    }
+  }
+  update()
+  return observer
+}
+
 function showLinkPreview(anchor: HTMLAnchorElement) {
   window.clearTimeout(linkHideTimer)
   window.clearTimeout(linkShowTimer)
@@ -281,7 +306,7 @@ function showLinkPreview(anchor: HTMLAnchorElement) {
     const data = await resolveLinkPreview(anchor, body.value, props.pages ?? [], props.page ?? null)
     if (seq !== linkSeq || !data) return
     const rect = anchor.getBoundingClientRect()
-    const cardW = data.kind === 'figure' ? 500 : 440
+    const cardW = data.kind === 'figure' ? 500 : data.kind === 'equation' ? 480 : 440
     const left = Math.max(14, Math.min(window.innerWidth - cardW - 14, rect.left))
     const spaceBelow = window.innerHeight - rect.bottom
     const placement = spaceBelow >= 230 || spaceBelow >= rect.top ? 'below' : 'above'
@@ -291,6 +316,8 @@ function showLinkPreview(anchor: HTMLAnchorElement) {
     if (previewBodyEl.value && previewCard.value?.data === data) {
       previewBodyEl.value.innerHTML = data.html
       typesetSnapshot(previewBodyEl.value)
+      previewObserver?.disconnect()
+      previewObserver = observePreviewEquations(previewBodyEl.value)
       highlightCodeBlocks(previewBodyEl.value)
     }
   }, 200)
