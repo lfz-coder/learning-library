@@ -2681,18 +2681,10 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 }
 .annotation-tag-filter { display: flex; flex-wrap: wrap; gap: 5px; }
 .annotation-filter-row { display: flex; align-items: center; }
-.annotation-card-meta {
+.annotation-card-chapter {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: -2px;
-}
-.annotation-meta-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-left: auto;
+  min-width: 0;
 }
 .annotation-chapter-badge {
   font-size: 11px;
@@ -2700,13 +2692,16 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   background: var(--surface);
   padding: 1px 7px;
   border-radius: 6px;
-  max-width: 165px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .annotation-kind-badge {
+  display: inline-flex;
+  align-items: center;
   font-size: 10.5px;
+  line-height: 1.45;
   color: var(--muted);
   background: var(--surface);
   padding: 1px 6px;
@@ -2730,7 +2725,6 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   width: 22px;
   height: 22px;
   padding: 0;
-  margin-left: 2px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -2750,16 +2744,34 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   background: var(--danger-soft);
   color: var(--danger);
 }
-.annotation-card-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.annotation-card-actions {
+.annotation-card-footer {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
   margin-top: 2px;
+}
+.annotation-card-tags {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+}
+.annotation-card-tags > * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.annotation-card-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .annotation-promote-btn {
   display: inline-flex;
@@ -2772,6 +2784,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
   color: var(--accent);
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
 }

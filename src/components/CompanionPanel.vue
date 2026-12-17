@@ -421,14 +421,30 @@ async function clearNote() {
             @keydown.enter.self="emit('select-note', n)"
             @keydown.space.self.prevent="emit('select-note', n)"
           >
-            <div class="annotation-card-meta">
-              <span v-if="annotationScope === 'source' && n.pageTitle" class="annotation-chapter-badge">
-                {{ n.pageTitle }}
-              </span>
-              <span class="annotation-meta-right">
+            <div v-if="annotationScope === 'source' && n.pageTitle" class="annotation-card-chapter">
+              <span class="annotation-chapter-badge">{{ n.pageTitle }}</span>
+            </div>
+            <span class="annotation-quote" :data-color="n.color || 'amber'"><QuoteText :quote="n.quote" :anchor="n.anchor" variant="card" /></span>
+            <div v-if="n.content.trim()" class="annotation-snippet">
+              <NoteBody :content="n.content" compact />
+            </div>
+            <div class="annotation-card-footer">
+              <div class="annotation-card-tags">
                 <span v-if="n.cloze" class="annotation-cloze-badge">挖空</span>
                 <span v-if="!n.content.trim()" class="annotation-kind-badge">{{ noteStyleLabel(n.style) }}</span>
                 <span v-if="annotationScope === 'page' && noteVariants?.[n.id]" class="annotation-variant-badge">{{ noteVariants[n.id] }}</span>
+                <span v-for="t in (n.tags || [])" :key="t" class="tag-pill">#{{ t }}</span>
+              </div>
+              <div class="annotation-card-controls">
+                <button
+                  v-if="!n.content.trim()"
+                  type="button"
+                  class="annotation-promote-btn"
+                  @click.stop="emit('annotate-note', n)"
+                >
+                  <AppIcon name="edit" :size="11" />
+                  <span>补写便利贴</span>
+                </button>
                 <span class="annotation-color-dot" :data-color="n.color || 'amber'" aria-hidden="true" />
                 <button
                   type="button"
@@ -439,24 +455,7 @@ async function clearNote() {
                 >
                   <AppIcon :name="n.content.trim() ? 'trash' : 'eraser'" :size="12" />
                 </button>
-              </span>
-            </div>
-            <span class="annotation-quote" :data-color="n.color || 'amber'"><QuoteText :quote="n.quote" :anchor="n.anchor" variant="card" /></span>
-            <div v-if="n.content.trim()" class="annotation-snippet">
-              <NoteBody :content="n.content" compact />
-            </div>
-            <div v-if="n.tags?.length" class="annotation-card-tags">
-              <span v-for="t in n.tags" :key="t" class="tag-pill">#{{ t }}</span>
-            </div>
-            <div v-if="!n.content.trim()" class="annotation-card-actions">
-              <button
-                type="button"
-                class="annotation-promote-btn"
-                @click.stop="emit('annotate-note', n)"
-              >
-                <AppIcon name="edit" :size="11" />
-                <span>补写便利贴</span>
-              </button>
+              </div>
             </div>
           </div>
         </div>

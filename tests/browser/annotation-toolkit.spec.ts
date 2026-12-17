@@ -574,3 +574,106 @@ test('reading-mode sticky sheet direct tagging/meta persistence and right-panel 
     await page.request.delete(`/api/notes/${encodeURIComponent(n.id)}`)
   }
 })
+
+test('companion annotation card footer keeps tags single-line with fade mask and bottom-right controls', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+  await expect(page.locator('#first')).toBeVisible()
+
+  const toolbar = page.getByRole('toolbar', { name: '选区操作' })
+  const sheet = page.getByRole('region', { name: '原文便利贴' })
+
+  // 1. Create a sticky note with many tags + cloze badge so the tag strip overflows horizontally
+  await selectRange(page, '#first', 0, 4)
+  await toolbar.getByRole('button', { name: '写便利贴' }).click()
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: '颜色：天蓝' }).click()
+  await sheet.getByRole('button', { name: '挖空自测' }).click()
+  await sheet.getByRole('button', { name: '#重点' }).click()
+  await sheet.getByRole('button', { name: '#易错' }).click()
+  await sheet.getByRole('button', { name: '#面试高频' }).click()
+  const customInput = sheet.getByRole('textbox', { name: '自定义标签' })
+  await customInput.fill('反向传播推导')
+  await customInput.press('Enter')
+  await customInput.fill('梯度消失分析')
+  await customInput.press('Enter')
+  await sheet.getByRole('textbox', { name: '便利贴内容' }).fill('多标签单行渐隐与右下角操作区对齐测试')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+
+  // 2. Create a 0-tag sticky note to verify right-aligned controls when tag strip is empty
+  await selectRange(page, '#second', 0, 4)
+  await toolbar.getByRole('button', { name: '写便利贴' }).click()
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('textbox', { name: '便利贴内容' }).fill('无标签卡片对齐测试')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+
+  await page.getByRole('tab', { name: /标注/ }).click()
+  const cards = page.locator('.annotation-card')
+  await expect(cards).toHaveCount(2)
+
+  // Verify multi-tag card layout: quote starts at top, tags stay single-line with mask-image, dot & delete align at bottom-right
+  const multiTagCard = cards.filter({ hasText: '多标签单行渐隐' })
+  await expect(multiTagCard.locator('.annotation-card-meta')).toHaveCount(0)
+  const layout = await multiTagCard.evaluate(card => {
+    const cardRect = card.getBoundingClientRect()
+    const quoteRect = card.querySelector('.annotation-quote')!.getBoundingClientRect()
+    const footer = card.querySelector('.annotation-card-footer')!
+    const footerRect = footer.getBoundingClientRect()
+    const tags = card.querySelector('.annotation-card-tags') as HTMLElement
+    const tagsRect = tags.getBoundingClientRect()
+    const tagsStyle = getComputedStyle(tags)
+    const pills = Array.from(tags.children).map(el => el.getBoundingClientRect())
+    const dotRect = card.querySelector('.annotation-color-dot')!.getBoundingClientRect()
+    const delRect = card.querySelector('.annotation-card-delete')!.getBoundingClientRect()
+    return {
+      quoteNearTop: quoteRect.top - cardRect.top,
+      footerBelowQuote: footerRect.top >= quoteRect.bottom,
+      tagsWrap: tagsStyle.flexWrap,
+      tagsOverflowX: tags.scrollWidth > tags.clientWidth,
+      tagsMask: tagsStyle.maskImage || tagsStyle.webkitMaskImage,
+      tagsHeight: tagsRect.height,
+      pillTopSpread: Math.max(...pills.map(p => p.top)) - Math.min(...pills.map(p => p.top)),
+      dotCenterY: dotRect.top + dotRect.height / 2,
+      delCenterY: delRect.top + delRect.height / 2,
+      dotLeftOfDel: dotRect.right <= delRect.left,
+      delNearRightEdge: cardRect.right - delRect.right,
+      controlsRightOfTags: dotRect.left >= tagsRect.right,
+    }
+  })
+  expect(layout.quoteNearTop).toBeLessThan(16)
+  expect(layout.footerBelowQuote).toBe(true)
+  expect(layout.tagsWrap).toBe('nowrap')
+  expect(layout.tagsOverflowX).toBe(true)
+  expect(layout.tagsMask).toContain('linear-gradient')
+  expect(layout.tagsHeight).toBeLessThan(30)
+  expect(layout.pillTopSpread).toBeLessThan(4)
+  expect(Math.abs(layout.dotCenterY - layout.delCenterY)).toBeLessThan(2)
+  expect(layout.dotLeftOfDel).toBe(true)
+  expect(layout.controlsRightOfTags).toBe(true)
+  expect(layout.delNearRightEdge).toBeLessThan(20)
+
+  // Verify 0-tag card still keeps color dot & delete button firmly at bottom-right
+  const zeroTagCard = cards.filter({ hasText: '无标签卡片对齐测试' })
+  const zeroLayout = await zeroTagCard.evaluate(card => {
+    const cardRect = card.getBoundingClientRect()
+    const dotRect = card.querySelector('.annotation-color-dot')!.getBoundingClientRect()
+    const delRect = card.querySelector('.annotation-card-delete')!.getBoundingClientRect()
+    return {
+      dotCenterY: dotRect.top + dotRect.height / 2,
+      delCenterY: delRect.top + delRect.height / 2,
+      delNearRightEdge: cardRect.right - delRect.right,
+      dotRightHalf: dotRect.left > cardRect.left + cardRect.width / 2,
+    }
+  })
+  expect(Math.abs(zeroLayout.dotCenterY - zeroLayout.delCenterY)).toBeLessThan(2)
+  expect(zeroLayout.delNearRightEdge).toBeLessThan(20)
+  expect(zeroLayout.dotRightHalf).toBe(true)
+
+  // Clean up
+  const leftover = await (await page.request.get('/api/sources/d2l-zh/notes')).json()
+  for (const n of leftover) {
+    await page.request.delete(`/api/notes/${encodeURIComponent(n.id)}`)
+  }
+})
