@@ -91,18 +91,34 @@ class Chapters:
     def reading_state(self, source_id, page_id, changes=None):
         with self.store.lock, self.store.db() as conn:
             if changes is not None:
-                self.require_visible(source_id,page_id)
-                if not changes or changes.keys() - {"note","progress"}:
+                self.require_visible(source_id, page_id)
+                if not changes or changes.keys() - {"note", "progress", "bookmarked", "review_flag"}:
                     raise ValueError("无效的阅读记录")
                 if "note" in changes and not isinstance(changes["note"], str):
                     raise ValueError("笔记应为文本")
                 if "progress" in changes and (type(changes["progress"]) is not int or not 0 <= changes["progress"] <= 100):
                     raise ValueError("进度应介于 0 和 100 之间")
-                conn.execute("INSERT OR IGNORE INTO reading_states(source_id,page_id) VALUES(?,?)",(source_id,page_id))
-                for key,value in changes.items():
-                    conn.execute(f"UPDATE reading_states SET {key}=? WHERE source_id=? AND page_id=?", (value,source_id,page_id))
-            row = conn.execute("SELECT note,progress FROM reading_states WHERE source_id=? AND page_id=?",(source_id,page_id)).fetchone()
-            return {"state":dict(row) if row else None}
+                for flag_key in ("bookmarked", "review_flag"):
+                    if flag_key in changes and not isinstance(changes[flag_key], (bool, int)):
+                        raise ValueError(f"{flag_key} 应为布尔值")
+                conn.execute("INSERT OR IGNORE INTO reading_states(source_id,page_id) VALUES(?,?)", (source_id, page_id))
+                for key, value in changes.items():
+                    db_val = int(bool(value)) if key in ("bookmarked", "review_flag") else value
+                    conn.execute(f"UPDATE reading_states SET {key}=? WHERE source_id=? AND page_id=?", (db_val, source_id, page_id))
+            row = conn.execute(
+                "SELECT note,progress,bookmarked,review_flag FROM reading_states WHERE source_id=? AND page_id=?",
+                (source_id, page_id),
+            ).fetchone()
+            if not row:
+                return {"state": None}
+            return {
+                "state": {
+                    "note": row["note"],
+                    "progress": row["progress"],
+                    "bookmarked": bool(row["bookmarked"]),
+                    "review_flag": bool(row["review_flag"]),
+                }
+            }
 
     def body(self, source_id, page_id):
         with self.store.db() as conn:

@@ -6,6 +6,7 @@ export type IconName =
   | 'download' | 'refresh' | 'external' | 'list' | 'sticky-note' | 'file-text'
   | 'folder' | 'database' | 'code' | 'bold' | 'italic' | 'quote' | 'heading'
   | 'rotate-ccw' | 'alert' | 'eye' | 'list-ordered' | 'maximize' | 'minimize' | 'more' | 'convert' | 'locate'
+  | 'tag' | 'underline' | 'wavy'
 
 withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
 </script>
@@ -152,6 +153,18 @@ withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
       <line x1="12" y1="19" x2="12" y2="22" />
       <line x1="2" y1="12" x2="5" y2="12" />
       <line x1="19" y1="12" x2="22" y2="12" />
+    </template>
+    <template v-else-if="name === 'tag'">
+      <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" />
+      <circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'underline'">
+      <path d="M6 4v6a6 6 0 0 0 12 0V4" />
+      <line x1="4" y1="20" x2="20" y2="20" />
+    </template>
+    <template v-else-if="name === 'wavy'">
+      <path d="M6 4v5a6 6 0 0 0 12 0V4" />
+      <path d="M3 19.5c1.5-1.6 3-1.6 4.5 0s3 1.6 4.5 0 3-1.6 4.5 0 3 1.6 4.5 0" />
     </template>
   </svg>
 </template>

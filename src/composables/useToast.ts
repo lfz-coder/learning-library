@@ -2,10 +2,16 @@ import { ref } from 'vue'
 
 export type ToastTone = 'info' | 'success' | 'error'
 
+export interface ToastAction {
+  label: string
+  onClick: () => void
+}
+
 export interface ToastItem {
   id: number
   message: string
   tone: ToastTone
+  action?: ToastAction
 }
 
 const items = ref<ToastItem[]>([])
@@ -16,10 +22,10 @@ export function useToast() {
     items.value = items.value.filter(t => t.id !== id)
   }
 
-  function showToast(message: string, tone: ToastTone = 'info') {
+  function showToast(message: string, tone: ToastTone = 'info', action?: ToastAction) {
     const id = ++seq
-    items.value = [...items.value.slice(-3), { id, message, tone }]
-    window.setTimeout(() => dismissToast(id), 2800)
+    items.value = [...items.value.slice(-3), { id, message, tone, action }]
+    window.setTimeout(() => dismissToast(id), action ? 4200 : 2800)
   }
 
   return { items, showToast, dismissToast }

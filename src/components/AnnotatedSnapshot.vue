@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import type { ContentPage, SelectionNote } from '../types/library'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import type { ContentPage, NoteColor, NoteStyle, SelectionNote } from '../types/library'
 import { annotatableObjectSelector, PassageIndex, type Passage } from '../lib/selectionAnchor'
+import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
+import { serializeRangeToMarkdown } from '../lib/selectionMarkdown'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
 import { resolveLinkPreview, type LinkPreviewData } from '../lib/linkPreview'
@@ -22,6 +24,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   annotate: [payload: { passage: Passage; existing?: SelectionNote }]
+  'quick-highlight': [payload: { passage: Passage; existing?: SelectionNote; color: NoteColor; style: NoteStyle }]
+  'update-note': [payload: { note: SelectionNote; patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>> }]
+  'delete-note': [note: SelectionNote]
+  'quote-to-note': [markdown: string]
   'open-note': [note: SelectionNote]
   'toc-change': [items: TocItem[]]
   'variant-change': [payload: { active: string; options: string[]; noteVariants: Record<string, string> }]
@@ -31,9 +37,38 @@ const { showToast } = useToast()
 const host = ref<HTMLElement>()
 const body = ref<HTMLElement>()
 
-const markers = ref<Array<{ id: string; left: number; top: number }>>([])
-const highlights = ref<Array<{ key: string; noteId: string; left: number; top: number; width: number; height: number; isObject?: boolean }>>([])
-const selectionBar = shallowRef<{ left: number; top: number; below: boolean; passage: Passage; existing?: SelectionNote } | null>(null)
+const markers = ref<Array<{ id: string; left: number; top: number; color: NoteColor; hasNote: boolean }>>([])
+const highlights = ref<Array<{
+  key: string
+  noteId: string
+  left: number
+  top: number
+  width: number
+  height: number
+  color: NoteColor
+  style: NoteStyle
+  isObject?: boolean
+}>>([])
+const selectionBar = shallowRef<{
+  left: number
+  top: number
+  below: boolean
+  passage: Passage
+  markdown: string
+  existing?: SelectionNote
+} | null>(null)
+const notePopover = shallowRef<{ noteId: string; left: number; top: number; below: boolean } | null>(null)
+const popoverShowTags = ref(false)
+const popoverTagInput = ref('')
+const preferredStyle = ref<NoteStyle>(
+  (() => {
+    const saved = localStorage.getItem('learning-library:highlight-style')
+    return saved === 'underline' || saved === 'wavy' ? saved : 'highlight'
+  })(),
+)
+const activePopoverNote = computed(() =>
+  notePopover.value ? props.notes.find(n => n.id === notePopover.value!.noteId) ?? null : null,
+)
 const hoveredObject = shallowRef<{ left: number; top: number; atom: Element } | null>(null)
 const frameworkOptions = ref<string[]>([])
 const activeFramework = ref('')
@@ -76,6 +111,9 @@ function layout() {
     if (start === null) continue
     const len = (note.anchor?.exact ?? note.quote).length
     const rects = index.rects(start, len)
+    const color = note.color || 'amber'
+    const style = note.style || 'highlight'
+    const hasNote = !!note.content.trim()
     rects.forEach((r, idx) => {
       const box = relativeBox(r)
       const padX = r.isObject ? 3 : 2
@@ -87,6 +125,8 @@ function layout() {
         top: Math.max(0, box.top - padY),
         width: box.width + padX * 2,
         height: box.height + padY * 2,
+        color,
+        style,
         isObject: r.isObject,
       })
     })
@@ -106,7 +146,7 @@ function layout() {
     while (placedMarkers.some(m => Math.abs(m.top - pos.top) < 17 && Math.abs(m.left - pos.left) < 17)) {
       pos.top += 18
     }
-    placedMarkers.push({ id: note.id, ...pos })
+    placedMarkers.push({ id: note.id, color, hasNote, ...pos })
   }
 
   markers.value = placedMarkers
@@ -150,6 +190,8 @@ function prepare() {
   showLocalTabs.value = false
   index = new PassageIndex(body.value)
   selectionBar.value = null
+  notePopover.value = null
+  popoverShowTags.value = false
   hoveredObject.value = null
   previewCard.value = null
   emit('toc-change', extractToc(body.value))
@@ -160,15 +202,21 @@ watch(() => props.html, prepare, { flush: 'post' })
 watch(() => props.notes, schedule, { flush: 'post' })
 
 function onDocumentPointerDown(event: MouseEvent) {
-  if (selectionBar.value && event.target instanceof Element && !event.target.closest('.selection-toolbar')) {
+  if (!(event.target instanceof Element)) return
+  if (selectionBar.value && !event.target.closest('.selection-toolbar')) {
     selectionBar.value = null
+  }
+  if (notePopover.value && !event.target.closest('.annotation-popover, .passage-marker-dot')) {
+    notePopover.value = null
+    popoverShowTags.value = false
+    popoverTagInput.value = ''
   }
 }
 
 function onDocumentPointerUp(event: PointerEvent) {
   if (
     event.target instanceof Element &&
-    event.target.closest('.selection-toolbar, .object-annotate-btn, .companion-rail, .catalog-rail, .app-bar, dialog')
+    event.target.closest('.selection-toolbar, .annotation-popover, .object-annotate-btn, .companion-rail, .catalog-rail, .app-bar, dialog')
   ) {
     return
   }
@@ -242,10 +290,29 @@ function captureSelection(event: PointerEvent | KeyboardEvent) {
   }
   const rect = range.getBoundingClientRect()
   const box = relativeBox(rect)
-  const center = Math.min(Math.max(76, box.left + box.width / 2), Math.max(76, box.hostWidth - 76))
-  const below = box.top < 46
+  const halfBar = Math.min(185, Math.max(96, box.hostWidth / 2 - 8))
+  const center = Math.min(Math.max(halfBar, box.left + box.width / 2), Math.max(halfBar, box.hostWidth - halfBar))
+  const below = box.top < 54
   const top = below ? box.bottom + 8 : box.top - 8
-  selectionBar.value = { left: center, top, below, passage, existing: findExistingNote(passage) }
+  const markdown = serializeRangeToMarkdown(range) || passage.quote
+  notePopover.value = null
+  selectionBar.value = { left: center, top, below, passage, markdown, existing: findExistingNote(passage) }
+}
+
+function setPreferredStyle(style: NoteStyle) {
+  preferredStyle.value = style
+  try {
+    localStorage.setItem('learning-library:highlight-style', style)
+  } catch { /* ignore */ }
+}
+
+function triggerQuickHighlight(color: NoteColor) {
+  const bar = selectionBar.value
+  if (!bar) return
+  const style = preferredStyle.value
+  selectionBar.value = null
+  window.getSelection()?.removeAllRanges()
+  emit('quick-highlight', { passage: bar.passage, existing: bar.existing, color, style })
 }
 
 function triggerTextAnnotate() {
@@ -256,14 +323,75 @@ function triggerTextAnnotate() {
   emit('annotate', { passage: bar.passage, existing: bar.existing })
 }
 
-function copySelectedText() {
+function triggerQuoteToNote() {
   const bar = selectionBar.value
   if (!bar) return
-  void navigator.clipboard.writeText(bar.passage.quote).then(
-    () => showToast('已复制选中文字', 'success'),
+  const md = bar.markdown || bar.passage.quote
+  selectionBar.value = null
+  window.getSelection()?.removeAllRanges()
+  emit('quote-to-note', md)
+}
+
+function copySelectedMarkdown() {
+  const bar = selectionBar.value
+  if (!bar) return
+  const md = bar.markdown || bar.passage.quote
+  void navigator.clipboard.writeText(md).then(
+    () => showToast('已复制为 Markdown / LaTeX', 'success'),
     () => showToast('复制失败', 'error'),
   )
   selectionBar.value = null
+}
+
+function openNotePopover(note: SelectionNote, rawLeft: number, rawTop: number, rawBottom?: number) {
+  if (!host.value) return
+  const hostWidth = host.value.offsetWidth || host.value.getBoundingClientRect().width || 600
+  const halfBar = Math.min(168, Math.max(96, hostWidth / 2 - 8))
+  const left = Math.min(Math.max(halfBar, rawLeft), Math.max(halfBar, hostWidth - halfBar))
+  const below = rawTop < 64
+  const top = below ? (rawBottom ?? rawTop + 20) + 8 : rawTop - 8
+  selectionBar.value = null
+  popoverShowTags.value = false
+  popoverTagInput.value = ''
+  notePopover.value = { noteId: note.id, left, top, below }
+}
+
+function updatePopoverNote(patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>>) {
+  const note = activePopoverNote.value
+  if (!note) return
+  emit('update-note', { note, patch })
+}
+
+function togglePopoverTag(tag: string) {
+  const note = activePopoverNote.value
+  if (!note) return
+  const exists = note.tags.includes(tag)
+  const next = exists ? note.tags.filter(t => t !== tag) : [...note.tags, tag]
+  updatePopoverNote({ tags: next })
+}
+
+function addPopoverCustomTag() {
+  const note = activePopoverNote.value
+  const tag = popoverTagInput.value.trim().slice(0, 40)
+  popoverTagInput.value = ''
+  if (!note || !tag || note.tags.includes(tag)) return
+  updatePopoverNote({ tags: [...note.tags, tag] })
+}
+
+function openNoteFromPopover() {
+  const note = activePopoverNote.value
+  if (!note) return
+  notePopover.value = null
+  popoverShowTags.value = false
+  emit('open-note', note)
+}
+
+function deleteNoteFromPopover() {
+  const note = activePopoverNote.value
+  if (!note) return
+  notePopover.value = null
+  popoverShowTags.value = false
+  emit('delete-note', note)
 }
 
 function outermostObject(target: Element): Element | null {
@@ -456,9 +584,31 @@ function follow(event: MouseEvent) {
     return
   }
   const anchor = event.target.closest('a[href]')
-  if (!(anchor instanceof HTMLAnchorElement)) return
-  previewCard.value = null
-  if (props.followLink(new URL(anchor.href))) event.preventDefault()
+  if (anchor instanceof HTMLAnchorElement) {
+    previewCard.value = null
+    if (props.followLink(new URL(anchor.href))) event.preventDefault()
+    return
+  }
+  const sel = window.getSelection()
+  if (sel && !sel.isCollapsed) return
+  if (host.value && highlights.value.length) {
+    const pos = relativeBox({ left: event.clientX, top: event.clientY, right: event.clientX, bottom: event.clientY, width: 0, height: 0 })
+    const hit = [...highlights.value]
+      .reverse()
+      .find(
+        r =>
+          pos.left >= r.left - 2 &&
+          pos.left <= r.left + r.width + 2 &&
+          pos.top >= r.top - 2 &&
+          pos.top <= r.top + r.height + 2,
+      )
+    if (hit) {
+      const note = props.notes.find(n => n.id === hit.noteId)
+      if (note) {
+        openNotePopover(note, hit.left + hit.width / 2, hit.top, hit.top + hit.height)
+      }
+    }
+  }
 }
 
 function scrollToNote(note: SelectionNote) {
@@ -516,7 +666,9 @@ defineExpose({ scrollToNote, scrollToHeading })
         v-for="r in highlights"
         :key="r.key"
         class="highlight-rect"
-        :class="{ active: activeNoteId === r.noteId, 'is-object': r.isObject }"
+        :data-color="r.color"
+        :data-style="r.style"
+        :class="{ active: activeNoteId === r.noteId || activePopoverNote?.id === r.noteId, 'is-object': r.isObject }"
         :style="{ left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }"
       />
     </div>
@@ -533,20 +685,34 @@ defineExpose({ scrollToNote, scrollToHeading })
       @load.capture="schedule"
     />
 
-    <button
-      v-for="m in markers"
-      :key="m.id"
-      type="button"
-      class="passage-marker"
-      :class="{ active: activeNoteId === m.id }"
-      :style="{ left: m.left + 'px', top: m.top + 'px' }"
-      :aria-pressed="activeNoteId === m.id"
-      aria-label="展开原文便利贴"
-      title="查看便利贴"
-      @click="emit('open-note', notes.find(n => n.id === m.id)!)"
-    >
-      <AppIcon name="sticky-note" :size="11" />
-    </button>
+    <template v-for="m in markers" :key="m.id">
+      <button
+        v-if="m.hasNote"
+        type="button"
+        class="passage-marker"
+        :data-color="m.color"
+        :class="{ active: activeNoteId === m.id }"
+        :style="{ left: m.left + 'px', top: m.top + 'px' }"
+        :aria-pressed="activeNoteId === m.id"
+        aria-label="展开原文便利贴"
+        title="查看便利贴"
+        @click="emit('open-note', notes.find(n => n.id === m.id)!)"
+      >
+        <AppIcon name="sticky-note" :size="11" />
+      </button>
+      <button
+        v-else
+        type="button"
+        class="passage-marker-dot"
+        :data-color="m.color"
+        :class="{ active: activePopoverNote?.id === m.id }"
+        :style="{ left: m.left + 'px', top: m.top + 'px' }"
+        :aria-pressed="activePopoverNote?.id === m.id"
+        aria-label="编辑标注"
+        title="编辑高亮标注"
+        @click.stop="openNotePopover(notes.find(n => n.id === m.id)!, m.left, m.top)"
+      />
+    </template>
 
     <div
       v-if="selectionBar"
@@ -557,14 +723,152 @@ defineExpose({ scrollToNote, scrollToHeading })
       :style="{ left: selectionBar.left + 'px', top: selectionBar.top + 'px' }"
       @mousedown.prevent
     >
-      <button type="button" @click="triggerTextAnnotate">
-        <AppIcon name="highlighter" :size="13" />
+      <div class="toolbar-swatches" role="group" aria-label="高亮颜色">
+        <button
+          v-for="c in NOTE_COLORS"
+          :key="c.id"
+          type="button"
+          class="hl-swatch-btn"
+          :data-color="c.id"
+          :class="{ active: selectionBar.existing?.color === c.id }"
+          :aria-label="`标注${c.label}（${c.hint}）`"
+          :title="`${c.label} · ${c.hint}`"
+          @click="triggerQuickHighlight(c.id)"
+        />
+      </div>
+      <div class="toolbar-styles" role="group" aria-label="标注样式">
+        <button
+          v-for="s in NOTE_STYLES"
+          :key="s.id"
+          type="button"
+          class="toolbar-icon-btn"
+          :class="{ active: preferredStyle === s.id }"
+          :aria-pressed="preferredStyle === s.id"
+          :aria-label="`样式：${s.label}`"
+          :title="s.label"
+          @click="setPreferredStyle(s.id)"
+        >
+          <AppIcon :name="s.id === 'highlight' ? 'highlighter' : s.id === 'underline' ? 'underline' : 'wavy'" :size="13" />
+        </button>
+      </div>
+      <span class="toolbar-divider" aria-hidden="true" />
+      <button type="button" class="toolbar-action-btn" @click="triggerTextAnnotate">
+        <AppIcon name="sticky-note" :size="13" />
         <span>写便利贴</span>
       </button>
-      <button type="button" @click="copySelectedText">
-        <AppIcon name="copy" :size="13" />
-        <span>复制</span>
+      <button type="button" class="toolbar-action-btn" @click="triggerQuoteToNote">
+        <AppIcon name="quote" :size="13" />
+        <span>引用到笔记</span>
       </button>
+      <button
+        type="button"
+        class="toolbar-action-btn"
+        aria-label="复制为 Markdown / LaTeX"
+        title="复制为 Markdown / LaTeX"
+        @click="copySelectedMarkdown"
+      >
+        <AppIcon name="copy" :size="13" />
+        <span>复制 MD</span>
+      </button>
+    </div>
+
+    <div
+      v-if="notePopover && activePopoverNote"
+      class="annotation-popover"
+      :data-below="notePopover.below"
+      role="toolbar"
+      aria-label="标注操作"
+      :style="{ left: notePopover.left + 'px', top: notePopover.top + 'px' }"
+    >
+      <div class="annotation-popover-row">
+        <div class="toolbar-swatches" role="group" aria-label="切换标注颜色">
+          <button
+            v-for="c in NOTE_COLORS"
+            :key="c.id"
+            type="button"
+            class="hl-swatch-btn"
+            :data-color="c.id"
+            :class="{ active: activePopoverNote.color === c.id }"
+            :aria-pressed="activePopoverNote.color === c.id"
+            :aria-label="`改为${c.label}`"
+            :title="`${c.label} · ${c.hint}`"
+            @click="updatePopoverNote({ color: c.id })"
+          />
+        </div>
+        <div class="toolbar-styles" role="group" aria-label="切换标注样式">
+          <button
+            v-for="s in NOTE_STYLES"
+            :key="s.id"
+            type="button"
+            class="toolbar-icon-btn"
+            :class="{ active: activePopoverNote.style === s.id }"
+            :aria-pressed="activePopoverNote.style === s.id"
+            :aria-label="`改为${s.label}`"
+            :title="s.label"
+            @click="updatePopoverNote({ style: s.id })"
+          >
+            <AppIcon :name="s.id === 'highlight' ? 'highlighter' : s.id === 'underline' ? 'underline' : 'wavy'" :size="13" />
+          </button>
+        </div>
+        <span class="toolbar-divider" aria-hidden="true" />
+        <button
+          type="button"
+          class="toolbar-action-btn"
+          :class="{ active: popoverShowTags || activePopoverNote.tags.length > 0 }"
+          :aria-pressed="popoverShowTags"
+          @click="popoverShowTags = !popoverShowTags"
+        >
+          <AppIcon name="tag" :size="13" />
+          <span>{{ activePopoverNote.tags.length ? `标签(${activePopoverNote.tags.length})` : '标签' }}</span>
+        </button>
+        <button type="button" class="toolbar-action-btn" @click="openNoteFromPopover">
+          <AppIcon name="sticky-note" :size="13" />
+          <span>{{ activePopoverNote.content.trim() ? '查看便利贴' : '写便利贴' }}</span>
+        </button>
+        <button
+          type="button"
+          class="toolbar-icon-btn danger"
+          aria-label="删除标注"
+          title="删除标注"
+          @click="deleteNoteFromPopover"
+        >
+          <AppIcon name="trash" :size="13" />
+        </button>
+      </div>
+
+      <div v-if="popoverShowTags" class="annotation-popover-tags">
+        <div class="tag-chip-row">
+          <button
+            v-for="tag in SUGGESTED_TAGS"
+            :key="tag"
+            type="button"
+            class="tag-chip"
+            :class="{ active: activePopoverNote.tags.includes(tag) }"
+            :aria-pressed="activePopoverNote.tags.includes(tag)"
+            @click="togglePopoverTag(tag)"
+          >
+            #{{ tag }}
+          </button>
+          <button
+            v-for="tag in activePopoverNote.tags.filter(t => !SUGGESTED_TAGS.includes(t))"
+            :key="'custom-' + tag"
+            type="button"
+            class="tag-chip active"
+            :aria-label="`移除标签 ${tag}`"
+            @click="togglePopoverTag(tag)"
+          >
+            #{{ tag }} ×
+          </button>
+        </div>
+        <input
+          v-model="popoverTagInput"
+          type="text"
+          class="popover-tag-input"
+          aria-label="自定义标签"
+          placeholder="输入自定义标签后回车…"
+          @keydown.enter.prevent="addPopoverCustomTag"
+        />
+      </div>
     </div>
 
     <button

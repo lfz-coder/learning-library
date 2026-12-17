@@ -20,6 +20,53 @@ class NoteConflict(Exception):
     pass
 
 
+VALID_NOTE_COLORS = frozenset({"amber", "sage", "sky", "rose"})
+VALID_NOTE_STYLES = frozenset({"highlight", "underline", "wavy"})
+
+
+def normalize_note_color(value: Any, default: str = "amber") -> str:
+    if value is None or value == "":
+        return default
+    if not isinstance(value, str) or value not in VALID_NOTE_COLORS:
+        raise ValueError("无效的标注颜色")
+    return value
+
+
+def normalize_note_style(value: Any, default: str = "highlight") -> str:
+    if value is None or value == "":
+        return default
+    if not isinstance(value, str) or value not in VALID_NOTE_STYLES:
+        raise ValueError("无效的标注样式")
+    return value
+
+
+def normalize_note_tags(value: Any) -> list[str]:
+    if value is None:
+        return []
+    raw = value
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return []
+        try:
+            raw = json.loads(stripped)
+        except ValueError as exc:
+            raise ValueError("标签格式无效") from exc
+    if not isinstance(raw, list):
+        raise ValueError("标签必须是字符串列表")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            raise ValueError("标签必须是字符串")
+        tag = item.strip()
+        if not tag or tag in seen:
+            continue
+        seen.add(tag)
+        cleaned.append(tag[:40])
+    return cleaned
+
+
 class TaskStore:
     """SQLite repository for sources, tasks, imported pages/assets and notes."""
 
@@ -70,10 +117,24 @@ class TaskStore:
             conn.execute("UPDATE chapter_edits SET deleted_at=? WHERE deleted=1 AND deleted_at IS NULL", (now,))
             conn.execute("""CREATE TABLE IF NOT EXISTS reading_states(
                 source_id TEXT NOT NULL,page_id TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',
-                progress INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source_id,page_id))""")
+                progress INTEGER NOT NULL DEFAULT 0,bookmarked INTEGER NOT NULL DEFAULT 0,
+                review_flag INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source_id,page_id))""")
+            state_columns = {row[1] for row in conn.execute("PRAGMA table_info(reading_states)")}
+            if "bookmarked" not in state_columns:
+                conn.execute("ALTER TABLE reading_states ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0")
+            if "review_flag" not in state_columns:
+                conn.execute("ALTER TABLE reading_states ADD COLUMN review_flag INTEGER NOT NULL DEFAULT 0")
             note_columns = {row[1] for row in conn.execute("PRAGMA table_info(notes)")}
             if "anchor" not in note_columns:
                 conn.execute("ALTER TABLE notes ADD COLUMN anchor TEXT")
+            if "color" not in note_columns:
+                conn.execute("ALTER TABLE notes ADD COLUMN color TEXT NOT NULL DEFAULT 'amber'")
+            if "style" not in note_columns:
+                conn.execute("ALTER TABLE notes ADD COLUMN style TEXT NOT NULL DEFAULT 'highlight'")
+            if "tags" not in note_columns:
+                conn.execute("ALTER TABLE notes ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+            if "cloze" not in note_columns:
+                conn.execute("ALTER TABLE notes ADD COLUMN cloze INTEGER NOT NULL DEFAULT 0")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_note_selection ON notes(source_id,page_id,anchor) WHERE anchor IS NOT NULL")
             initialize_content_tables(conn)
             conn.execute("UPDATE media SET local_path = '_media/' || substr(local_path, 7) WHERE local_path LIKE 'media/%'")
@@ -308,40 +369,190 @@ class TaskStore:
         with self.lock, self.db() as conn:
             conn.execute("INSERT OR REPLACE INTO media(id,filename,content_type,local_path,size,checksum,created_at) VALUES(?,?,?,?,?,?,?)", tuple(media[key] for key in ("id", "filename", "content_type", "local_path", "size", "checksum", "created_at")))
 
+    @staticmethod
+    def _note_row(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["anchor"] = json.loads(item["anchor"]) if item.get("anchor") else None
+        color = item.get("color")
+        item["color"] = color if color in VALID_NOTE_COLORS else "amber"
+        style = item.get("style")
+        item["style"] = style if style in VALID_NOTE_STYLES else "highlight"
+        raw_tags = item.get("tags")
+        try:
+            item["tags"] = normalize_note_tags(raw_tags)
+        except ValueError:
+            item["tags"] = []
+        item["cloze"] = bool(item.get("cloze") or 0)
+        return item
+
     def list_notes(self, source_id: str, page_id: str) -> list[dict[str, Any]]:
         with self.db() as conn:
-            rows = conn.execute("SELECT * FROM notes WHERE source_id=? AND page_id=? ORDER BY updated_at DESC", (source_id, page_id))
-            return [{**dict(row), "anchor": json.loads(row["anchor"]) if row["anchor"] else None} for row in rows]
+            rows = conn.execute(
+                "SELECT * FROM notes WHERE source_id=? AND page_id=? ORDER BY updated_at DESC",
+                (source_id, page_id),
+            ).fetchall()
+            return [self._note_row(row) for row in rows]
+
+    def list_source_notes(
+        self,
+        source_id: str,
+        *,
+        color: str | None = None,
+        tag: str | None = None,
+        query: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if color:
+            color = normalize_note_color(color)
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM notes WHERE source_id=? ORDER BY updated_at DESC",
+                (source_id,),
+            ).fetchall()
+        notes = [self._note_row(row) for row in rows]
+        if color:
+            notes = [n for n in notes if n["color"] == color]
+        if tag:
+            needle_tag = tag.strip()
+            if needle_tag:
+                notes = [n for n in notes if needle_tag in n["tags"]]
+        if query:
+            needle = query.strip().lower()
+            if needle:
+                notes = [
+                    n for n in notes
+                    if needle in (
+                        f"{n.get('page_title', '')} {n.get('quote', '')} {n.get('content', '')} {' '.join(n.get('tags', []))}"
+                    ).lower()
+                ]
+        return notes
+
+    def get_note(self, note_id: str) -> dict[str, Any] | None:
+        with self.db() as conn:
+            row = conn.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
+            return self._note_row(row) if row else None
+
+    @staticmethod
+    def _encode_anchor(anchor: Any) -> str | None:
+        if anchor is None:
+            return None
+        if not isinstance(anchor, dict):
+            raise ValueError("选区格式无效")
+        exact, start = anchor.get("exact"), anchor.get("start")
+        if (
+            not isinstance(exact, str)
+            or not exact
+            or type(start) is not int
+            or start < 0
+            or not all(isinstance(anchor.get(k), str) for k in ("prefix", "suffix"))
+        ):
+            raise ValueError("选区位置无效")
+        return json.dumps({k: anchor[k] for k in ("start", "exact", "prefix", "suffix")}, ensure_ascii=False)
 
     def save_note(self, note: dict[str, Any]) -> dict[str, Any]:
         anchor = note.get("anchor")
-        encoded = None
-        if anchor is not None:
-            if not isinstance(anchor, dict):
-                raise ValueError("选区格式无效")
-            exact, start = anchor.get("exact"), anchor.get("start")
-            if (not isinstance(exact, str) or not exact or type(start) is not int or start < 0
-                    or not all(isinstance(anchor.get(k), str) for k in ("prefix", "suffix"))):
-                raise ValueError("选区位置无效")
-            encoded = json.dumps({k: anchor[k] for k in ("start", "exact", "prefix", "suffix")}, ensure_ascii=False)
+        encoded = self._encode_anchor(anchor)
+        content = note.get("content", "")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            raise ValueError("笔记内容应为文本")
+        quote = note.get("quote", "")
+        if not isinstance(quote, str):
+            raise ValueError("选区原文应为文本")
         with self.lock, self.db() as conn:
-            saved = conn.execute("SELECT source_id,page_id,updated_at FROM notes WHERE id=?", (note["id"],)).fetchone()
-            if saved and (saved["source_id"],saved["page_id"]) != (note["source_id"],note["page_id"]):
+            saved = conn.execute(
+                "SELECT source_id,page_id,updated_at,color,style,tags,cloze FROM notes WHERE id=?",
+                (note["id"],),
+            ).fetchone()
+            if saved and (saved["source_id"], saved["page_id"]) != (note["source_id"], note["page_id"]):
                 raise NoteConflict("该笔记属于其他章节")
             expected = note.get("previousUpdate")
             if expected is not None and (not saved or saved["updated_at"] != expected):
                 raise NoteConflict("便利贴已在其他窗口更新或删除，请复制草稿并刷新。")
+            existing = None
             if encoded:
-                existing = conn.execute("SELECT id,created_at FROM notes WHERE source_id=? AND page_id=? AND anchor=?",
-                                        (note["source_id"], note["page_id"], encoded)).fetchone()
+                existing = conn.execute(
+                    "SELECT id,created_at,color,style,tags,cloze FROM notes WHERE source_id=? AND page_id=? AND anchor=?",
+                    (note["source_id"], note["page_id"], encoded),
+                ).fetchone()
                 if existing:
                     note = {**note, "id": existing["id"], "created_at": existing["created_at"]}
-            fields = ("id", "source_id", "page_id", "page_title", "quote", "content", "created_at", "updated_at")
-            conn.execute("""INSERT INTO notes(id,source_id,page_id,page_title,quote,content,created_at,updated_at,anchor)
-                         VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET quote=excluded.quote,
-                         content=excluded.content, updated_at=excluded.updated_at, anchor=COALESCE(excluded.anchor,notes.anchor)""",
-                         (*[note[k] for k in fields], encoded))
-        return note
+            prev = existing or saved
+            color = normalize_note_color(
+                note.get("color") if "color" in note else (prev["color"] if prev else "amber")
+            )
+            style = normalize_note_style(
+                note.get("style") if "style" in note else (prev["style"] if prev else "highlight")
+            )
+            tags = normalize_note_tags(
+                note.get("tags") if "tags" in note else (prev["tags"] if prev else [])
+            )
+            cloze_raw = note.get("cloze") if "cloze" in note else (prev["cloze"] if prev else 0)
+            if not isinstance(cloze_raw, (bool, int)):
+                raise ValueError("cloze 参数应为布尔值")
+            cloze = int(bool(cloze_raw))
+            tags_json = json.dumps(tags, ensure_ascii=False)
+            now = utc_now()
+            created_at = note.get("created_at") or now
+            updated_at = note.get("updated_at") or now
+            conn.execute(
+                """INSERT INTO notes(id,source_id,page_id,page_title,quote,content,created_at,updated_at,anchor,color,style,tags,cloze)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     page_title=excluded.page_title,
+                     quote=excluded.quote,
+                     content=excluded.content,
+                     updated_at=excluded.updated_at,
+                     anchor=COALESCE(excluded.anchor,notes.anchor),
+                     color=excluded.color,
+                     style=excluded.style,
+                     tags=excluded.tags,
+                     cloze=excluded.cloze""",
+                (
+                    note["id"],
+                    note["source_id"],
+                    note["page_id"],
+                    note.get("page_title") or "",
+                    quote,
+                    content,
+                    created_at,
+                    updated_at,
+                    encoded,
+                    color,
+                    style,
+                    tags_json,
+                    cloze,
+                ),
+            )
+            row = conn.execute("SELECT * FROM notes WHERE id=?", (note["id"],)).fetchone()
+            return self._note_row(row)
+
+    def update_note(self, note_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        with self.lock, self.db() as conn:
+            row = conn.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
+            if not row:
+                raise LookupError("标注不存在")
+            expected = changes.get("previousUpdate")
+            if expected is not None and row["updated_at"] != expected:
+                raise NoteConflict("便利贴已在其他窗口更新或删除，请复制草稿并刷新。")
+            current = self._note_row(row)
+            merged = {
+                **current,
+                "id": note_id,
+                "source_id": current["source_id"],
+                "page_id": current["page_id"],
+                "page_title": changes["page_title"] if "page_title" in changes else current["page_title"],
+                "quote": changes["quote"] if "quote" in changes else current["quote"],
+                "content": changes["content"] if "content" in changes else current["content"],
+                "color": changes["color"] if "color" in changes else current["color"],
+                "style": changes["style"] if "style" in changes else current["style"],
+                "tags": changes["tags"] if "tags" in changes else current["tags"],
+                "cloze": changes["cloze"] if "cloze" in changes else current["cloze"],
+                "anchor": changes["anchor"] if "anchor" in changes else current["anchor"],
+                "created_at": current["created_at"],
+                "updated_at": changes.get("updated_at") or utc_now(),
+            }
+        return self.save_note(merged)
 
     def delete_note(self, note_id: str) -> None:
         with self.lock, self.db() as conn:

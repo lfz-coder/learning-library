@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import type { SelectionNote } from '../types/library'
 import type { Passage } from '../lib/selectionAnchor'
+import type { NoteSaveOptions } from '../composables/useSelectionNotes'
 import FloatingPaperSheet from './FloatingPaperSheet.vue'
 import NoteEditor from './NoteEditor.vue'
 import QuoteText from './QuoteText.vue'
@@ -17,7 +18,7 @@ const props = defineProps<{
   draft: StickyNoteDraft | null
   notes: SelectionNote[]
   noteVariants?: Record<string, string>
-  saveSelection: (passage: Passage | null, content: string, existing?: SelectionNote) => Promise<void>
+  saveSelection: (passage: Passage | null, content: string, existing?: SelectionNote, options?: NoteSaveOptions) => Promise<void>
   removeSelection: (id: string) => Promise<void>
 }>()
 
@@ -77,9 +78,9 @@ function handleDelete() {
   void editorRef.value.requestDelete()
 }
 
-function saveDraft(content: string) {
+function saveDraft(content: string, options?: NoteSaveOptions) {
   const active = props.draft!
-  return props.saveSelection(active.passage, content, active.note)
+  return props.saveSelection(active.passage, content, active.note, options)
 }
 
 function removeDraft() {

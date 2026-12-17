@@ -30,7 +30,14 @@ from .live_preview import live_preview
 from .import_control import BrowserSessionError
 from .import_queue import ImportConflict, ImportQueue
 from .models import SourceConfig
-from .task_store import NoteConflict, TaskStore, utc_now
+from .task_store import (
+    NoteConflict,
+    TaskStore,
+    normalize_note_color,
+    normalize_note_style,
+    normalize_note_tags,
+    utc_now,
+)
 from .trash import TrashCleaner
 
 ROOT = Path(os.environ.get("LEARNING_CONTENT_DIR", Path(__file__).resolve().parents[1] / "public" / "content"))
@@ -326,10 +333,22 @@ class Handler(BaseHTTPRequestHandler):
                     for st in data.get("readingStates") or []:
                         if not isinstance(st, dict) or not st.get("source_id") or not st.get("page_id"):
                             continue
+                        bookmarked = int(bool(st.get("bookmarked", 0)))
+                        review_flag = int(bool(st.get("review_flag", 0)))
                         conn.execute(
-                            """INSERT INTO reading_states(source_id,page_id,note,progress) VALUES(?,?,?,?)
-                               ON CONFLICT(source_id,page_id) DO UPDATE SET note=excluded.note,progress=excluded.progress""",
-                            (st["source_id"], st["page_id"], st.get("note") or "", int(st.get("progress") or 0)),
+                            """INSERT INTO reading_states(source_id,page_id,note,progress,bookmarked,review_flag)
+                               VALUES(?,?,?,?,?,?)
+                               ON CONFLICT(source_id,page_id) DO UPDATE SET
+                                 note=excluded.note,progress=excluded.progress,
+                                 bookmarked=excluded.bookmarked,review_flag=excluded.review_flag""",
+                            (
+                                st["source_id"],
+                                st["page_id"],
+                                st.get("note") or "",
+                                int(st.get("progress") or 0),
+                                bookmarked,
+                                review_flag,
+                            ),
                         )
                         counts["states"] += 1
                     for note in data.get("notes") or []:
@@ -338,13 +357,36 @@ class Handler(BaseHTTPRequestHandler):
                         anchor = note.get("anchor")
                         if isinstance(anchor, dict):
                             anchor = json.dumps(anchor, ensure_ascii=False, sort_keys=True)
+                        try:
+                            color = normalize_note_color(note.get("color"))
+                        except ValueError:
+                            color = "amber"
+                        try:
+                            style = normalize_note_style(note.get("style"))
+                        except ValueError:
+                            style = "highlight"
+                        try:
+                            tags_json = json.dumps(normalize_note_tags(note.get("tags")), ensure_ascii=False)
+                        except ValueError:
+                            tags_json = "[]"
+                        cloze = int(bool(note.get("cloze", 0)))
                         conn.execute(
-                            """INSERT OR REPLACE INTO notes(id,source_id,page_id,page_title,quote,content,anchor,created_at,updated_at)
-                               VALUES(?,?,?,?,?,?,?,?,?)""",
+                            """INSERT OR REPLACE INTO notes(id,source_id,page_id,page_title,quote,content,anchor,color,style,tags,cloze,created_at,updated_at)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                             (
-                                note["id"], note["source_id"], note["page_id"], note.get("page_title") or "",
-                                note.get("quote") or "", note.get("content") or "", anchor,
-                                note.get("created_at") or now, note.get("updated_at") or now,
+                                note["id"],
+                                note["source_id"],
+                                note["page_id"],
+                                note.get("page_title") or "",
+                                note.get("quote") or "",
+                                note.get("content") or "",
+                                anchor,
+                                color,
+                                style,
+                                tags_json,
+                                cloze,
+                                note.get("created_at") or now,
+                                note.get("updated_at") or now,
                             ),
                         )
                         counts["notes"] += 1
@@ -417,6 +459,25 @@ class Handler(BaseHTTPRequestHandler):
             parts = [unquote(p) for p in path_only.strip("/").split("/")]
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "live-preview":
                 return self.serve_preview(parts[2], query)
+        if path_only.startswith("/api/sources/") and path_only.endswith("/notes"):
+            parts = [unquote(p) for p in path_only.strip("/").split("/")]
+            if len(parts) == 4 and parts[:2] == ["api", "sources"] and parts[3] == "notes":
+                source_id = parts[2]
+                if not STORE.get_source(source_id) or STORE.is_archived(source_id):
+                    return self.send_json(404, {"error": "资料源不存在或已移入回收站"})
+                params = dict(parse_qsl(query))
+                try:
+                    return self.send_json(
+                        200,
+                        STORE.list_source_notes(
+                            source_id,
+                            color=params.get("color") or None,
+                            tag=params.get("tag") or None,
+                            query=params.get("q") or None,
+                        ),
+                    )
+                except ValueError as exc:
+                    return self.send_json(400, {"error": str(exc)})
         if path_only.startswith("/api/sources/") and path_only.endswith("/frameworks"):
             parts = [unquote(p) for p in path_only.strip("/").split("/")]
             if len(parts) == 4 and parts[:2] == ["api", "sources"] and parts[3] == "frameworks":
@@ -491,6 +552,9 @@ class Handler(BaseHTTPRequestHandler):
             if source_id and page_id:
                 self.send_json(200, STORE.list_notes(source_id, page_id))
                 return
+            if source_id:
+                self.send_json(200, STORE.list_source_notes(source_id))
+                return
         self.send_json(404, {"error": "Not found"})
 
     def do_DELETE(self) -> None:
@@ -511,6 +575,24 @@ class Handler(BaseHTTPRequestHandler):
             return
         if manage(self, "PUT", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
+        if self.path.startswith("/api/notes/"):
+            note_id = unquote(self.path.removeprefix("/api/notes/").partition("?")[0])
+            try:
+                data = self.read_json()
+                changes = data["note"] if isinstance(data.get("note"), dict) else data
+                existing = STORE.get_note(note_id)
+                if not existing:
+                    return self.send_json(404, {"error": "标注不存在"})
+                with IMPORTS.lock:
+                    CHAPTERS.require_visible(existing["source_id"], existing["page_id"])
+                    saved = STORE.update_note(note_id, changes)
+                return self.send_json(200, saved)
+            except (ChapterConflict, NoteConflict) as exc:
+                return self.send_json(409, {"error": str(exc)})
+            except LookupError as exc:
+                return self.send_json(404, {"error": str(exc)})
+            except (KeyError, TypeError, ValueError) as exc:
+                return self.send_json(400, {"error": str(exc)})
         self.send_json(404, {"error": "Not found"})
 
     def log_message(self, *_args) -> None:

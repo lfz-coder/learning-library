@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { ContentPage, ImportTask, SelectionNote, SourceConfig } from '../types/library'
+import type { ContentPage, ImportTask, NoteColor, NoteStyle, SelectionNote, SourceConfig } from '../types/library'
 import { useLivePreview } from '../composables/useLivePreview'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
 import type { Passage } from '../lib/selectionAnchor'
@@ -28,6 +28,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   annotate: [payload: { passage: Passage; existing?: SelectionNote }]
+  'quick-highlight': [payload: { passage: Passage; existing?: SelectionNote; color: NoteColor; style: NoteStyle }]
+  'update-note': [payload: { note: SelectionNote; patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>> }]
+  'delete-note': [note: SelectionNote]
+  'quote-to-note': [markdown: string]
   'open-note': [note: SelectionNote]
   'toc-change': [items: TocItem[]]
   'variant-change': [payload: { active: string; options: string[]; noteVariants: Record<string, string> }]
@@ -118,6 +122,10 @@ defineExpose({ scrollToNote, scrollToHeading })
         :active-note-id="activeNoteId"
         :follow-link="followLink"
         @annotate="emit('annotate', $event)"
+        @quick-highlight="emit('quick-highlight', $event)"
+        @update-note="emit('update-note', $event)"
+        @delete-note="emit('delete-note', $event)"
+        @quote-to-note="emit('quote-to-note', $event)"
         @open-note="emit('open-note', $event)"
         @toc-change="emit('toc-change', $event)"
         @variant-change="emit('variant-change', $event)"

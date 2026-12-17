@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { uploadMedia } from '../lib/noteStorage'
+import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { useConfirm } from '../composables/useConfirm'
-import type { SelectionNote } from '../types/library'
+import type { NoteColor, NoteStyle, SelectionNote } from '../types/library'
+import type { NoteSaveOptions } from '../composables/useSelectionNotes'
 import FormulaTools from './FormulaTools.vue'
 import NoteBody from './NoteBody.vue'
 import QuoteText from './QuoteText.vue'
@@ -15,7 +17,7 @@ const props = defineProps<{
   note?: SelectionNote
   variant?: string
   embedded?: boolean
-  save: (content: string) => Promise<void>
+  save: (content: string, options?: NoteSaveOptions) => Promise<void>
   remove: () => Promise<void>
 }>()
 
@@ -27,7 +29,11 @@ const emit = defineEmits<{
 
 const { confirm } = useConfirm()
 const draft = ref(props.note?.content ?? '')
-const editing = ref(props.edit || !props.note)
+const color = ref<NoteColor>(props.note?.color ?? 'amber')
+const style = ref<NoteStyle>(props.note?.style ?? 'highlight')
+const tags = ref<string[]>([...(props.note?.tags ?? [])])
+const customTag = ref('')
+const editing = ref(props.edit || !props.note || !props.note.content.trim())
 const busy = ref(false)
 const error = ref('')
 const inputRef = ref<InstanceType<typeof SmartTextarea>>()
@@ -35,11 +41,42 @@ const quoteEl = ref<HTMLElement>()
 const quoteExpanded = ref(false)
 const quoteOverflow = ref(false)
 
+function sameTags(a: string[], b: string[]) {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
 const isDirty = computed(() => {
   if (!editing.value) return false
   const baseline = props.note?.content ?? ''
-  return draft.value !== baseline
+  const baseColor = props.note?.color ?? 'amber'
+  const baseStyle = props.note?.style ?? 'highlight'
+  const baseTags = props.note?.tags ?? []
+  return (
+    draft.value !== baseline ||
+    color.value !== baseColor ||
+    style.value !== baseStyle ||
+    !sameTags(tags.value, baseTags)
+  )
 })
+
+function toggleTag(tag: string) {
+  if (tags.value.includes(tag)) {
+    tags.value = tags.value.filter(t => t !== tag)
+  } else {
+    tags.value = [...tags.value, tag]
+  }
+}
+
+function addCustomTag() {
+  const cleaned = customTag.value.trim().slice(0, 40)
+  customTag.value = ''
+  if (!cleaned || tags.value.includes(cleaned)) return
+  tags.value = [...tags.value, cleaned]
+}
+
+function submitSave() {
+  return action(() => props.save(draft.value, { color: color.value, style: style.value, tags: tags.value }), true)
+}
 
 watch(editing, val => emit('editing-change', val), { immediate: true })
 watch(busy, val => emit('busy-change', val), { immediate: true })
@@ -90,6 +127,9 @@ async function exitEdit(): Promise<boolean> {
   const ok = await confirmDiscardIfDirty()
   if (!ok) return false
   draft.value = props.note.content
+  color.value = props.note.color ?? 'amber'
+  style.value = props.note.style ?? 'highlight'
+  tags.value = [...(props.note.tags ?? [])]
   editing.value = false
   return true
 }
@@ -192,6 +232,71 @@ defineExpose({
     </div>
 
     <template v-if="editing">
+      <div class="note-meta-controls">
+        <div class="note-meta-row">
+          <div class="toolbar-swatches" role="group" aria-label="标注颜色">
+            <button
+              v-for="c in NOTE_COLORS"
+              :key="c.id"
+              type="button"
+              class="hl-swatch-btn"
+              :data-color="c.id"
+              :class="{ active: color === c.id }"
+              :aria-pressed="color === c.id"
+              :aria-label="`颜色：${c.label}`"
+              :title="`${c.label} · ${c.hint}`"
+              @click="color = c.id"
+            />
+          </div>
+          <div class="toolbar-styles" role="group" aria-label="标注样式">
+            <button
+              v-for="s in NOTE_STYLES"
+              :key="s.id"
+              type="button"
+              class="toolbar-icon-btn"
+              :class="{ active: style === s.id }"
+              :aria-pressed="style === s.id"
+              :aria-label="`样式：${s.label}`"
+              :title="s.label"
+              @click="style = s.id"
+            >
+              <AppIcon :name="s.id === 'highlight' ? 'highlighter' : s.id === 'underline' ? 'underline' : 'wavy'" :size="13" />
+            </button>
+          </div>
+          <input
+            v-model="customTag"
+            type="text"
+            class="note-tag-input"
+            aria-label="添加自定义标签"
+            placeholder="+ 自定义标签，回车"
+            @keydown.enter.prevent="addCustomTag"
+          />
+        </div>
+        <div class="tag-chip-row" aria-label="标注标签">
+          <button
+            v-for="t in SUGGESTED_TAGS"
+            :key="t"
+            type="button"
+            class="tag-chip"
+            :class="{ active: tags.includes(t) }"
+            :aria-pressed="tags.includes(t)"
+            @click="toggleTag(t)"
+          >
+            #{{ t }}
+          </button>
+          <button
+            v-for="t in tags.filter(x => !SUGGESTED_TAGS.includes(x))"
+            :key="'custom-' + t"
+            type="button"
+            class="tag-chip active"
+            :aria-label="`移除标签 ${t}`"
+            @click="toggleTag(t)"
+          >
+            #{{ t }} ×
+          </button>
+        </div>
+      </div>
+
       <FormulaTools>
         <SmartTextarea
           ref="inputRef"
@@ -200,8 +305,8 @@ defineExpose({
           aria-label="便利贴内容"
           placeholder="支持 Markdown、$ 自动配对公式、\\ 补全符号、/ 快捷排版，或直接粘贴图片（Cmd/Ctrl+Enter 保存）。"
           @paste="paste"
-          @keydown.ctrl.enter.prevent="draft.trim() && action(() => save(draft), true)"
-          @keydown.meta.enter.prevent="draft.trim() && action(() => save(draft), true)"
+          @keydown.ctrl.enter.prevent="submitSave()"
+          @keydown.meta.enter.prevent="submitSave()"
         />
       </FormulaTools>
       <div v-if="draft.trim()" class="note-preview-box" aria-label="便利贴实时预览">
@@ -223,8 +328,8 @@ defineExpose({
           <button
             type="button"
             class="btn-primary btn-sm"
-            :disabled="busy || !draft.trim()"
-            @click="action(() => save(draft), true)"
+            :disabled="busy"
+            @click="submitSave()"
           >
             保存
           </button>
@@ -233,6 +338,9 @@ defineExpose({
     </template>
 
     <template v-else>
+      <div v-if="tags.length" class="note-view-tags">
+        <span v-for="t in tags" :key="t" class="tag-pill">#{{ t }}</span>
+      </div>
       <div class="passage-note-view" title="双击进入编辑" @dblclick="enterEdit">
         <NoteBody :content="draft" />
       </div>

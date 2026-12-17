@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import type { ContentPage, ImportTask, SelectionNote } from './types/library'
+import type { ContentPage, ImportTask, NoteColor, NoteStyle, SelectionNote } from './types/library'
 import type { Passage } from './lib/selectionAnchor'
+import { formatBlockquote } from './lib/selectionMarkdown'
 import type { TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
 import { catalogUpdate } from './lib/importStatus'
@@ -15,7 +16,7 @@ import { useFileDropConvert } from './composables/useFileDropConvert'
 import { useImportMonitor } from './composables/useImportMonitor'
 import { useLibrary } from './composables/useLibrary'
 import { useSources } from './composables/useSources'
-import { useSelectionNotes } from './composables/useSelectionNotes'
+import { useSelectionNotes, type NoteSaveOptions } from './composables/useSelectionNotes'
 import { useReadingState } from './composables/useReadingState'
 import { useTheme } from './composables/useTheme'
 import { useConfirm } from './composables/useConfirm'
@@ -24,7 +25,7 @@ import TopBar from './components/TopBar.vue'
 import SourceSwitcher from './components/SourceSwitcher.vue'
 import PageTree from './components/PageTree.vue'
 import ReaderPane from './components/ReaderPane.vue'
-import CompanionPanel, { type CompanionTab } from './components/CompanionPanel.vue'
+import CompanionPanel, { type AnnotationScope, type CompanionTab } from './components/CompanionPanel.vue'
 import StickyNoteSheet from './components/StickyNoteSheet.vue'
 import LibraryManagerDialog, { type ManagerTab } from './components/LibraryManagerDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
@@ -71,6 +72,7 @@ const {
 
 const { pages, trash: chapterTrash, reading, filtered, selected, localHtml, query, loading, error } = library
 const pageNotes = computed(() => noteStore.forPage(selected.value))
+const sourceNotes = computed(() => noteStore.forSource(activeId.value))
 const { state: pageState, error: stateError, saving: stateSaving, update: updateState, retry: retryState } = useReadingState(selected)
 
 const { metrics, diagnostics, monitorError, diagnosticsError, onDiagnosticsVisible, refreshMonitor } =
@@ -167,20 +169,43 @@ const activeHeadingId = ref('')
 const activeVariant = ref('')
 const variantOptions = ref<string[]>([])
 const noteVariants = ref<Record<string, string>>({})
+const annotationScope = ref<AnnotationScope>('page')
+const annotationColor = ref<NoteColor | ''>('')
+const annotationTag = ref('')
 const annotationQuery = ref('')
 const filterCurrentVariant = ref(false)
+const pendingJumpNote = shallowRef<SelectionNote | null>(null)
 
-const filteredPageNotes = computed(() => {
+const scopedNotes = computed(() =>
+  annotationScope.value === 'source' ? sourceNotes.value : pageNotes.value,
+)
+
+const filteredScopedNotes = computed(() => {
   const term = annotationQuery.value.trim().toLocaleLowerCase()
-  const onlyActive = filterCurrentVariant.value && !!activeVariant.value && variantOptions.value.length > 1
-  return pageNotes.value.filter(n => {
+  const color = annotationColor.value
+  const tag = annotationTag.value
+  const onlyActive =
+    annotationScope.value === 'page' &&
+    filterCurrentVariant.value &&
+    !!activeVariant.value &&
+    variantOptions.value.length > 1
+  return scopedNotes.value.filter(n => {
+    if (color && (n.color || 'amber') !== color) return false
+    if (tag && !(n.tags || []).includes(tag)) return false
     if (onlyActive) {
       const owner = noteVariants.value[n.id]
       if (owner && owner !== activeVariant.value) return false
     }
     if (!term) return true
-    return (n.quote + ' ' + n.content).toLocaleLowerCase().includes(term)
+    const haystack = `${n.pageTitle} ${n.quote} ${n.content} ${(n.tags || []).join(' ')}`.toLocaleLowerCase()
+    return haystack.includes(term)
   })
+})
+
+watch(annotationScope, scope => {
+  if (scope === 'source' && activeId.value) {
+    void noteStore.loadSourceRemote(activeId.value)
+  }
 })
 
 function onVariantChange(payload: { active: string; options: string[]; noteVariants: Record<string, string> }) {
@@ -617,14 +642,89 @@ function handleOpenNote(note: SelectionNote, scrollToArticle = false) {
   }
 }
 
+async function handleSelectCompanionNote(note: SelectionNote) {
+  if (selected.value?.id !== note.pageId) {
+    const target = pages.value.find(p => p.id === note.pageId)
+    if (!target) {
+      showToast('未找到对应章节', 'error')
+      return
+    }
+    pendingJumpNote.value = note
+    await choosePage(target)
+    return
+  }
+  handleOpenNote(note, true)
+}
+
 function handleLocateNote(note: SelectionNote) {
   void nextTick(() => readerRef.value?.scrollToNote(note))
 }
 
-async function saveSelection(passage: Passage | null, content: string, existing?: SelectionNote) {
+async function handleQuickHighlight(payload: {
+  passage: Passage
+  existing?: SelectionNote
+  color: NoteColor
+  style: NoteStyle
+}) {
   if (!selected.value) return
-  await noteStore.save(selected.value, passage, content, existing)
-  showToast('便利贴已保存', 'success')
+  try {
+    await noteStore.save(selected.value, payload.passage, payload.existing?.content ?? '', payload.existing, {
+      color: payload.color,
+      style: payload.style,
+    })
+    showToast(payload.existing ? '已更新标注样式' : '已添加高亮标注', 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '标注保存失败', 'error')
+  }
+}
+
+async function handleUpdateNote(payload: {
+  note: SelectionNote
+  patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>>
+}) {
+  try {
+    const updated = await noteStore.updateMeta(payload.note, payload.patch)
+    if (annotationDraft.value?.note?.id === updated.id) {
+      annotationDraft.value = { ...annotationDraft.value, note: updated }
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '标注更新失败', 'error')
+  }
+}
+
+async function handleDeleteNote(note: SelectionNote) {
+  try {
+    await removeSelection(note.id)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '删除标注失败', 'error')
+  }
+}
+
+function handleQuoteToNote(markdown: string) {
+  if (!selected.value) return
+  const quoted = formatBlockquote(markdown)
+  if (!quoted) return
+  const prev = (pageState.value?.note || '').trimEnd()
+  const next = prev ? `${prev}\n\n${quoted}\n` : `${quoted}\n`
+  updateState({ note: next })
+  showToast('已引用到本章学习笔记', 'success', {
+    label: '打开笔记',
+    onClick: () => {
+      rightOpen.value = true
+      companionTab.value = 'note'
+    },
+  })
+}
+
+async function saveSelection(
+  passage: Passage | null,
+  content: string,
+  existing?: SelectionNote,
+  options?: NoteSaveOptions,
+) {
+  if (!selected.value) return
+  await noteStore.save(selected.value, passage, content, existing, options)
+  showToast(content.trim() ? '便利贴已保存' : '标注已保存', 'success')
 }
 
 async function removeSelection(id: string) {
@@ -696,14 +796,20 @@ watch(activeId, id => {
   activeVariant.value = ''
   variantOptions.value = []
   noteVariants.value = {}
+  annotationScope.value = 'page'
+  annotationColor.value = ''
+  annotationTag.value = ''
   annotationQuery.value = ''
   filterCurrentVariant.value = false
   annotationDraft.value = null
+  pendingJumpNote.value = null
   void library.load(id)
 })
 watch(selected, page => {
   annotationDraft.value = null
-  annotationQuery.value = ''
+  if (annotationScope.value === 'page') {
+    annotationQuery.value = ''
+  }
   filterCurrentVariant.value = false
   tocItems.value = []
   activeHeadingId.value = ''
@@ -711,6 +817,20 @@ watch(selected, page => {
   variantOptions.value = []
   noteVariants.value = {}
   void noteStore.loadRemote(page)
+})
+watch([reading, localHtml], ([isReading]) => {
+  if (isReading || !pendingJumpNote.value) return
+  const target = pendingJumpNote.value
+  if (selected.value?.id !== target.pageId) return
+  pendingJumpNote.value = null
+  void nextTick(() => {
+    window.setTimeout(() => {
+      readerRef.value?.scrollToNote(target)
+      if (target.content.trim()) {
+        handleOpenNote(target, true)
+      }
+    }, 60)
+  })
 })
 watch(tasks, (next, previous) => {
   const previousById = new Map(previous.map(task => [task.id, task]))
@@ -919,6 +1039,10 @@ watch(tasks, (next, previous) => {
               :chapter-import-status="chapterImportStatus"
               :follow-link="library.followLink"
               @annotate="handleAnnotate"
+              @quick-highlight="handleQuickHighlight"
+              @update-note="handleUpdateNote"
+              @delete-note="handleDeleteNote"
+              @quote-to-note="handleQuoteToNote"
               @open-note="handleOpenNote($event, false)"
               @toc-change="tocItems = $event"
               @variant-change="onVariantChange"
@@ -942,6 +1066,9 @@ watch(tasks, (next, previous) => {
       <CompanionPanel
         v-show="rightOpen"
         v-model:active-tab="companionTab"
+        v-model:annotation-scope="annotationScope"
+        v-model:annotation-color="annotationColor"
+        v-model:annotation-tag="annotationTag"
         v-model:annotation-query="annotationQuery"
         v-model:filter-current-variant="filterCurrentVariant"
         :page="selected"
@@ -949,8 +1076,8 @@ watch(tasks, (next, previous) => {
         :active-heading-id="activeHeadingId"
         :state="pageState"
         :state-error="stateError || ''"
-        :notes="pageNotes"
-        :filtered-notes="filteredPageNotes"
+        :notes="scopedNotes"
+        :filtered-notes="filteredScopedNotes"
         :active-note-id="annotationDraft?.note?.id ?? null"
         :active-variant="activeVariant"
         :variant-options="variantOptions"
@@ -961,14 +1088,14 @@ watch(tasks, (next, previous) => {
         @note="updateState({ note: $event })"
         @toggle-note-expand="noteExpanded = !noteExpanded"
         @retry-state="retryState"
-        @download-notes="noteStore.download(pageNotes, selected?.title)"
-        @select-note="handleOpenNote($event, true)"
+        @download-notes="noteStore.download(filteredScopedNotes, annotationScope === 'source' ? (activeSource?.name || selected?.title) : selected?.title)"
+        @select-note="handleSelectCompanionNote"
       />
     </div>
 
     <StickyNoteSheet
       :draft="annotationDraft"
-      :notes="filteredPageNotes"
+      :notes="filteredScopedNotes"
       :note-variants="noteVariants"
       :save-selection="saveSelection"
       :remove-selection="removeSelection"
