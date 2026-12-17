@@ -71,7 +71,7 @@ const {
 
 const { pages, trash: chapterTrash, reading, filtered, selected, localHtml, query, loading, error } = library
 const pageNotes = computed(() => noteStore.forPage(selected.value))
-const { state: pageState, error: stateError, update: updateState, retry: retryState } = useReadingState(selected)
+const { state: pageState, error: stateError, saving: stateSaving, update: updateState, retry: retryState } = useReadingState(selected)
 
 const { metrics, diagnostics, monitorError, diagnosticsError, onDiagnosticsVisible, refreshMonitor } =
   useImportMonitor(hasRunningImport, refreshTasks, () => {
@@ -103,7 +103,14 @@ const editorRailTab = ref<'outline' | 'catalog'>('outline')
 const editorOutline = ref<OutlineItem[]>([])
 const activeEditorHeadingId = ref('')
 const noteExpanded = ref(false)
-const isFocusEditing = computed(() => !!authoring.value || noteExpanded.value)
+const pageNoteLoaded = ref(false)
+watch(noteExpanded, open => {
+  if (open) {
+    pageNoteLoaded.value = true
+    if (isMobile()) rightOpen.value = false
+  }
+})
+const isFocusEditing = computed(() => !!authoring.value)
 const focusReading = ref(false)
 let preFocusReadingRails: { left: boolean; right: boolean } | null = null
 
@@ -875,7 +882,7 @@ watch(tasks, (next, previous) => {
         </footer>
       </aside>
 
-      <!-- Center Stage: Authoring OR Expanded Page Note OR Reading -->
+      <!-- Center Stage: Authoring OR Reading -->
       <main ref="centerStage" class="center-stage" @scroll.passive="onCenterScroll">
         <Transition name="stage-fade" mode="out-in">
           <ChapterEditor
@@ -892,16 +899,6 @@ watch(tasks, (next, previous) => {
             @cancel="authoring = null; editorDirty = false"
             @dirty-change="editorDirty = $event"
             @outline-change="editorOutline = $event; if (!activeEditorHeadingId && $event.length) activeEditorHeadingId = $event[0].id"
-          />
-          <PageNoteEditor
-            v-else-if="noteExpanded && selected"
-            :key="'note-' + selected.id"
-            :chapter-title="selected.title"
-            :model-value="pageState?.note || ''"
-            :error="stateError || ''"
-            @update:model-value="updateState({ note: $event })"
-            @collapse="noteExpanded = false"
-            @retry="retryState"
           />
           <div v-else :key="'read-' + activeId + '/' + selected?.id">
             <ReaderPane
@@ -962,7 +959,7 @@ watch(tasks, (next, previous) => {
         @jump-heading="jumpHeading"
         @progress="updateState({ progress: $event })"
         @note="updateState({ note: $event })"
-        @toggle-note-expand="noteExpanded = !noteExpanded; if (noteExpanded) { authoring = null; centerStage?.scrollTo({ top: 0, behavior: 'smooth' }) }"
+        @toggle-note-expand="noteExpanded = !noteExpanded"
         @retry-state="retryState"
         @download-notes="noteStore.download(pageNotes, selected?.title)"
         @select-note="handleOpenNote($event, true)"
@@ -978,6 +975,19 @@ watch(tasks, (next, previous) => {
       @close="annotationDraft = null"
       @navigate="handleOpenNote($event, true)"
       @locate="handleLocateNote"
+    />
+
+    <PageNoteEditor
+      v-if="pageNoteLoaded && selected"
+      :open="noteExpanded"
+      :chapter-key="activeId + '/' + selected.id"
+      :chapter-title="selected.title"
+      :model-value="pageState?.note || ''"
+      :error="stateError || ''"
+      :saving="stateSaving"
+      @update:model-value="updateState({ note: $event })"
+      @collapse="noteExpanded = false"
+      @retry="retryState"
     />
 
     <LibraryManagerDialog

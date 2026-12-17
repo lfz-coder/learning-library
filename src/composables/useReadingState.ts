@@ -17,6 +17,7 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
     /* No stored draft. */
   }
   const errors = ref<Record<string, string>>({})
+  const savingIds = ref<Record<string, boolean>>({})
   const inflight = new Set<string>()
   const revisions = new Map<string, number>()
   const retryTimers = new Map<string, number>()
@@ -25,6 +26,7 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
   const url = (p: ContentPage) => chapterUrl(p.sourceId, p.id) + '/state'
   const state = computed(() => selected.value && (states.value[key(selected.value)] ?? states.value[selected.value.id]))
   const error = computed(() => selected.value && errors.value[key(selected.value)])
+  const saving = computed(() => !!(selected.value && savingIds.value[key(selected.value)]))
 
   function cache(page: ContentPage, change: Partial<Fields>) {
     const id = key(page)
@@ -69,6 +71,7 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
     const id = key(page)
     if (inflight.has(id)) return
     inflight.add(id)
+    savingIds.value[id] = true
     try {
       while (drafts[id]) {
         const change = drafts[id]
@@ -85,6 +88,7 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
       if (allowRetry) scheduleRetry(page, 2500)
     } finally {
       inflight.delete(id)
+      delete savingIds.value[id]
     }
   }
 
@@ -141,5 +145,5 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
     retryTimers.clear()
   })
 
-  return { state, error, update, retry }
+  return { state, error, saving, update, retry }
 }

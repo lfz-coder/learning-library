@@ -238,7 +238,7 @@ export function renderMarkdownToHtml(source: string): string {
             const next = lines[i]
             if (!next.trim()) break
             if (/^\uE000CODE\d+\uE001$/.test(next.trim())) break
-            if (/^(#{1,4})\s+/.test(next) || /^\s*(?:---|\*\*\*|___)\s*$/.test(next) || /^\s*>\s?/.test(next)) break
+            if (/^(#{1,4})\s+.+$/.test(next) || /^\s*(?:---|\*\*\*|___)\s*$/.test(next) || /^\s*>\s?/.test(next)) break
 
             const nextUl = next.match(/^([ \t]*)[-*+]\s+(.*)$/)
             const nextOl = next.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
@@ -297,12 +297,16 @@ export function renderMarkdownToHtml(source: string): string {
       i < lines.length &&
       lines[i].trim() &&
       !/^\uE000CODE\d+\uE001$/.test(lines[i].trim()) &&
-      !/^(#{1,4})\s+/.test(lines[i]) &&
+      !/^(#{1,4})\s+.+$/.test(lines[i]) &&
       !/^\s*>\s?/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
       !/^\s*(?:---|\*\*\*|___)\s*$/.test(lines[i])
     ) {
+      para.push(formatInline(lines[i]))
+      i++
+    }
+    if (!para.length && i < lines.length) {
       para.push(formatInline(lines[i]))
       i++
     }

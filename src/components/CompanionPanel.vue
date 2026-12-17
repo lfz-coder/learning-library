@@ -166,7 +166,7 @@ async function clearNote() {
               <button
                 type="button"
                 class="btn-ghost btn-sm"
-                :title="noteExpanded ? '收起返回阅读' : '展开到中间大屏编辑'"
+                :title="noteExpanded ? '收起学习笔记浮窗' : '以可拖拽浮窗展开编辑'"
                 :aria-label="noteExpanded ? '收起学习笔记' : '展开编辑学习笔记'"
                 @click="emit('toggle-note-expand')"
               >

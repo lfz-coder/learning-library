@@ -164,7 +164,7 @@ defineExpose({
     :class="{ 'passage-editor-embedded': embedded }"
     :role="embedded ? undefined : 'region'"
     :aria-label="embedded ? undefined : '原文便利贴'"
-    @keydown.esc.stop="!busy && void requestClose()"
+    @keydown.esc="if (!embedded && !busy) { $event.stopPropagation(); void requestClose() }"
   >
     <header v-if="!embedded">
       <strong>{{ note ? '原文便利贴' : '新建便利贴' }}</strong>

@@ -232,6 +232,123 @@ test('floating paper sheet supports rendered right-panel math, safe drag clampin
   await expect(cards.first().locator('.annotation-snippet')).toContainText('验证通过')
 })
 
+test('page note expands as draggable floating sheet with maximize toggle, autosave, z-index coexistence and mobile bottom sheet', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+
+  // Reader pane is visible; expand "我的学习笔记" from right companion panel
+  await expect(page.locator('#first')).toBeVisible()
+  await page.getByRole('button', { name: '展开编辑学习笔记' }).click()
+
+  const noteSheet = page.getByRole('region', { name: '展开编辑学习笔记' })
+  await expect(noteSheet).toBeVisible()
+  // Reader content remains mounted & visible behind the floating sheet
+  await expect(page.locator('#first')).toBeVisible()
+
+  // Initial position is centered and respects top safe boundary (>= 64px)
+  const initialBox = (await noteSheet.boundingBox())!
+  expect(initialBox.y).toBeGreaterThanOrEqual(64)
+  expect(initialBox.width).toBeGreaterThanOrEqual(700)
+  expect(Math.abs((initialBox.x + initialBox.width / 2) - 640)).toBeLessThan(28)
+
+  // Drag header above top bar -> clamped >= 64px
+  const header = noteSheet.locator('.page-note-sheet-header')
+  const hBox = (await header.boundingBox())!
+  await page.mouse.move(hBox.x + 120, hBox.y + hBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(hBox.x + 120, -160, { steps: 6 })
+  await page.mouse.up()
+  const clampedTopBox = (await noteSheet.boundingBox())!
+  expect(clampedTopBox.y).toBeGreaterThanOrEqual(64)
+
+  // Drag header far left -> keeps >= 120px visible
+  const hBoxLeft = (await header.boundingBox())!
+  await page.mouse.move(hBoxLeft.x + 160, hBoxLeft.y + hBoxLeft.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(-900, hBoxLeft.y + 40, { steps: 6 })
+  await page.mouse.up()
+  const clampedLeftBox = (await noteSheet.boundingBox())!
+  expect(clampedLeftBox.x + clampedLeftBox.width).toBeGreaterThanOrEqual(118)
+
+  // Drag back into view and double-click header -> resets smoothly back to center
+  const hBoxBack = (await header.boundingBox())!
+  await page.mouse.move(hBoxBack.x + hBoxBack.width - 10, hBoxBack.y + hBoxBack.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(640, hBoxBack.y + 40, { steps: 6 })
+  await page.mouse.up()
+  const hBoxReset = (await header.boundingBox())!
+  await page.mouse.dblclick(hBoxReset.x + 160, hBoxReset.y + hBoxReset.height / 2)
+  await page.waitForTimeout(300)
+  const resetBox = (await noteSheet.boundingBox())!
+  expect(Math.abs((resetBox.x + resetBox.width / 2) - 640)).toBeLessThan(28)
+
+  // Toggle Maximize -> expands to spacious workspace, then Restore -> returns to floating sheet
+  await noteSheet.getByRole('button', { name: '最大化' }).click()
+  await expect(noteSheet).toHaveClass(/is-maximized/)
+  const maxBox = (await noteSheet.boundingBox())!
+  expect(maxBox.width).toBeGreaterThan(1200)
+  expect(maxBox.height).toBeGreaterThan(680)
+
+  await noteSheet.getByRole('button', { name: '恢复浮窗' }).click()
+  await expect(noteSheet).not.toHaveClass(/is-maximized/)
+  const restoredBox = (await noteSheet.boundingBox())!
+  expect(Math.abs(restoredBox.width - initialBox.width)).toBeLessThan(10)
+
+  // Type into CodeMirror editor -> live preview, word count, and autosave status update
+  const cmContent = noteSheet.locator('.cm-content')
+  await cmContent.click()
+  await page.keyboard.type('## 章节总结\n线性回归核心公式 $y = Wx + b$ 非常清晰。')
+  await expect(noteSheet.getByTestId('page-note-word-count')).not.toHaveText('0 字')
+  await expect(noteSheet.getByTestId('page-note-save-status')).toHaveText('已自动保存', { timeout: 5000 })
+  const preview = noteSheet.getByLabel('笔记实时预览')
+  await expect(preview.locator('h2')).toHaveText('章节总结')
+  await expect(preview.locator('.katex')).toBeVisible()
+
+  // Drag note sheet slightly right so we can select text and open StickyNoteSheet alongside it
+  const hBoxAside = (await header.boundingBox())!
+  await page.mouse.move(hBoxAside.x + 120, hBoxAside.y + hBoxAside.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(hBoxAside.x + 480, hBoxAside.y + 40, { steps: 6 })
+  await page.mouse.up()
+
+  // Coexistence with StickyNoteSheet: open sticky note while page note is still open
+  await selectAndAnnotate(page, '#first', 0, 4)
+  const stickySheet = page.getByRole('region', { name: '原文便利贴' })
+  await expect(stickySheet).toBeVisible()
+  await expect(noteSheet).toBeVisible()
+
+  // Newly opened stickySheet should be on top of noteSheet
+  const zSticky1 = await stickySheet.evaluate(el => Number(getComputedStyle(el).zIndex))
+  const zNote1 = await noteSheet.evaluate(el => Number(getComputedStyle(el).zIndex))
+  expect(zSticky1).toBeGreaterThan(zNote1)
+
+  // Click noteSheet header -> brings noteSheet to front
+  await noteSheet.locator('.page-note-sheet-title').click()
+  const zSticky2 = await stickySheet.evaluate(el => Number(getComputedStyle(el).zIndex))
+  const zNote2 = await noteSheet.evaluate(el => Number(getComputedStyle(el).zIndex))
+  expect(zNote2).toBeGreaterThan(zSticky2)
+
+  // Press Esc -> closes only the topmost sheet (noteSheet), stickySheet stays open
+  await page.keyboard.press('Escape')
+  await expect(noteSheet).toHaveCount(0)
+  await expect(stickySheet).toBeVisible()
+  await stickySheet.getByLabel('关闭便利贴').click()
+  await expect(stickySheet).toHaveCount(0)
+
+  // Mobile 390px viewport: reload verifies persisted note and bottom sheet fits without horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.reload()
+  await page.getByRole('button', { name: '学习伴侣栏' }).click()
+  await page.getByRole('button', { name: '展开编辑学习笔记' }).click()
+  await expect(noteSheet).toBeVisible()
+  await expect(noteSheet).toHaveClass(/is-mobile/)
+  await expect(noteSheet.getByLabel('笔记实时预览')).toContainText('章节总结')
+  const mobileBox = (await noteSheet.boundingBox())!
+  expect(mobileBox.x).toBeGreaterThanOrEqual(0)
+  expect(mobileBox.x + mobileBox.width).toBeLessThanOrEqual(390)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
 test('chapter references, TOC jump and prev/next navigation work smoothly', async ({ page }) => {
   await page.goto('/')
   // Prev/Next navigation
