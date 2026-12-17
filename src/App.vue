@@ -7,8 +7,9 @@ import { api } from './lib/request'
 import { catalogUpdate } from './lib/importStatus'
 import { chapterUrl } from './lib/catalog'
 import { downloadExport, exportChapterUrl, exportSourceUrl } from './lib/exportDownload'
+import { fetchFrameworks } from './lib/convertApi'
 import { fetchFormats } from './lib/convertApi'
-import { acceptFromSources, emptyCapabilities, extFromMime, type ConvertCapabilities } from './lib/convertFormats'
+import { acceptFromSources, defaultUploadTarget, emptyCapabilities, extFromMime, type ConvertCapabilities } from './lib/convertFormats'
 import { useConvertDonut } from './composables/useConvertDonut'
 import { useImportMonitor } from './composables/useImportMonitor'
 import { useLibrary } from './composables/useLibrary'
@@ -253,11 +254,11 @@ async function switchSource(id: string) {
   if (isMobile()) window.scrollTo(0, 0)
 }
 
-async function exportCurrentChapter() {
+async function exportCurrentChapter(framework?: string) {
   if (!activeId.value || !selected.value) return
   try {
     const filename = await downloadExport(
-      exportChapterUrl(activeId.value, selected.value.id),
+      exportChapterUrl(activeId.value, selected.value.id, framework),
       `${selected.value.title || 'chapter'}.md`,
     )
     showToast(`已导出 ${filename}`, 'success')
@@ -266,12 +267,23 @@ async function exportCurrentChapter() {
   }
 }
 
-async function exportActiveSource(format: 'zip' | 'md') {
+async function exportActiveSource(format: 'zip' | 'md', framework?: string) {
   if (!activeId.value) return
   try {
+    if (format === 'md' && !framework) {
+      const frameworks = await fetchFrameworks(activeId.value)
+      if (frameworks.length >= 2) {
+        donut.openExport(
+          lastPointer.seen ? lastPointer.x : window.innerWidth / 2,
+          lastPointer.seen ? lastPointer.y : window.innerHeight / 2,
+          { scope: 'source', presetTarget: 'md', frameworks },
+        )
+        return
+      }
+    }
     const name = activeSource.value?.name || activeId.value
     showToast(format === 'zip' ? '正在打包资料源 ZIP…' : '正在生成合集 Markdown…', 'info')
-    const filename = await downloadExport(exportSourceUrl(activeId.value, format), `${name}.${format}`)
+    const filename = await downloadExport(exportSourceUrl(activeId.value, format, framework), `${name}.${format}`)
     showToast(`已导出 ${filename}`, 'success')
   } catch (e) {
     showToast(e instanceof Error ? e.message : '导出资料源失败', 'error')
@@ -320,7 +332,7 @@ async function onUploadPicked(event: Event) {
   input.value = ''
   if (!files.length) return
   try {
-    const created = await uploadFiles(files, 'html')
+    const created = await uploadFiles(files, defaultUploadTarget)
     if (created[0]?.sourceId) await onUploaded(created[0].sourceId)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '上传文件失败', 'error')
@@ -342,7 +354,7 @@ const donut = useConvertDonut({
     sourceName: activeSource.value?.name || activeId.value,
   }),
   exportChapterMarkdown: exportCurrentChapter,
-  exportSourceMarkdown: () => exportActiveSource('md'),
+  exportSourceMarkdown: (framework?: string) => exportActiveSource('md', framework),
 })
 
 const lastPointer = { x: 0, y: 0, seen: false }

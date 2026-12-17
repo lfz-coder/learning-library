@@ -27,6 +27,10 @@ export interface ExportConvertInput {
   sourceId: string
   pageId: string | null
   format: string
+  framework?: string
+  variant?: string
+  /** Request source-preserving rendering (currently supported for PDF). */
+  visual?: boolean
 }
 
 const UPLOAD_TIMEOUT = 120_000
@@ -109,4 +113,12 @@ export async function cancelConvertJob(id: string): Promise<void> {
 
 export function startExportConvert(input: ExportConvertInput): Promise<ConvertJob> {
   return postJson<ConvertJob>('/api/export/convert', input, '提交导出失败')
+}
+
+export async function fetchFrameworks(sourceId: string): Promise<string[]> {
+  const response = await fetch('/api/sources/' + encodeURIComponent(sourceId) + '/frameworks', {
+    cache: 'no-store', signal: AbortSignal.timeout(POLL_TIMEOUT),
+  })
+  const payload = await readJson<{ frameworks?: string[] }>(response, '读取导出范围失败')
+  return Array.isArray(payload.frameworks) ? payload.frameworks : []
 }

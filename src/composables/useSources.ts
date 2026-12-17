@@ -4,6 +4,7 @@ import type { ImportTask, SourceConfig, SourceInput } from '../types/library'
 import { createSource, loadRemoteSources, loadSources, loadTasks, archiveSource, restoreSource, loadSourceTrash, saveSources, saveTasks, syncSource } from '../lib/sourceStorage'
 import { cancelImport, confirmImportLogin, listImports, retryImport, skipImportPage, startImport } from '../lib/importApi'
 import { uploadForIngest } from '../lib/convertApi'
+import { defaultUploadTarget } from '../lib/convertFormats'
 import { activeImports } from '../lib/importStatus'
 
 export function useSources() {
@@ -119,11 +120,16 @@ export function useSources() {
     if (source && source.kind !== 'file') return submit(source.id, () => startImport(source))
   }
   /** One `POST /api/import/file` per file; each returned task is upserted immediately. */
-  async function uploadFiles(files: File[], target: 'html' | 'md') {
+  async function uploadFiles(
+    files: File[],
+    target: 'html' | 'md' | ((file: File) => 'html' | 'md') = defaultUploadTarget,
+  ) {
     const created: ImportTask[] = []
     for (let index = 0; index < files.length; index++) {
       try {
-        const task = await uploadForIngest(files[index], target)
+        const file = files[index]
+        const resolvedTarget = typeof target === 'function' ? target(file) : target
+        const task = await uploadForIngest(file, resolvedTarget)
         upsert(task)
         created.push(task)
       } catch (cause) {

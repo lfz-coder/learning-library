@@ -27,10 +27,12 @@ export async function downloadExport(url: string, fallbackFilename: string): Pro
   return filename
 }
 
-export function exportChapterUrl(sourceId: string, pageId: string): string {
-  return `/api/sources/${encodeURIComponent(sourceId)}/chapters/${encodeURIComponent(pageId)}/export?format=md`
+export function exportChapterUrl(sourceId: string, pageId: string, framework?: string): string {
+  const scope = framework ? `&framework=${encodeURIComponent(framework)}` : ''
+  return `/api/sources/${encodeURIComponent(sourceId)}/chapters/${encodeURIComponent(pageId)}/export?format=md${scope}`
 }
 
-export function exportSourceUrl(sourceId: string, format: 'zip' | 'md' = 'zip'): string {
-  return `/api/sources/${encodeURIComponent(sourceId)}/export?format=${format}`
+export function exportSourceUrl(sourceId: string, format: 'zip' | 'md' = 'zip', framework?: string): string {
+  const scope = framework ? `&framework=${encodeURIComponent(framework)}` : ''
+  return `/api/sources/${encodeURIComponent(sourceId)}/export?format=${format}${scope}`
 }

@@ -4,6 +4,7 @@ import {
   cancelConvertJob,
   downloadConvertJob,
   fetchFormats,
+  fetchFrameworks,
   getConvertJob,
   startExportConvert,
   startFileConvert,
@@ -22,7 +23,7 @@ import {
 import { useToast } from './useToast'
 
 export type DonutMode = 'import' | 'export'
-export type DonutPhase = 'closed' | 'dragging' | 'choose' | 'converting' | 'error'
+export type DonutPhase = 'closed' | 'dragging' | 'choose' | 'framework' | 'converting' | 'error'
 export type ExportScope = 'chapter' | 'source'
 
 /** Radial geometry — fixed so the ring never jumps between modes. */
@@ -100,8 +101,8 @@ export interface ConvertDonutDeps {
   uploadFiles: (files: File[], target: 'html' | 'md') => Promise<ImportTask[]>
   onIngested: (tasks: ImportTask[]) => Promise<void> | void
   exportContext: () => ExportContext
-  exportChapterMarkdown: () => Promise<void>
-  exportSourceMarkdown: () => Promise<void>
+  exportChapterMarkdown: (framework?: string) => Promise<void>
+  exportSourceMarkdown: (framework?: string) => Promise<void>
 }
 
 export interface UploadFailure extends Error {
@@ -124,6 +125,8 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
   const errorText = ref('')
   const scope = ref<ExportScope>('chapter')
   const hint = ref('')
+  const frameworks = ref<string[]>([])
+  const selectedFramework = ref<string | undefined>()
   const dragCount = ref(0)
   const dragExt = ref('')
   const rootEl = shallowRef<HTMLElement | null>(null)
@@ -151,6 +154,7 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
 
   const title = computed(() => {
     if (phase.value === 'error') return errorText.value
+    if (phase.value === 'framework') return '选择导出范围'
     if (phase.value === 'converting') return `正在转换… ${Math.round(progress.value)}%`
     if (mode.value === 'export') return scope.value === 'chapter' ? '当前章节' : '整本资料源'
     if (phase.value === 'dragging') return countLabel.value
@@ -165,6 +169,7 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
       const target = lastTarget ? slices.value.find(slice => slice.id === lastTarget) : null
       return target ? `→ ${target.label}` : ''
     }
+    if (phase.value === 'framework') return `请选择 ${lastTarget ? slices.value.find(s => s.id === lastTarget)?.label || '文件' : '导出'} 版本`
     if (mode.value === 'export') return hovered.value ? `导出 → ${hovered.value.label}` : '选择导出格式'
     if (phase.value === 'dragging') return hovered.value ? `松开 → ${hovered.value.label}` : '松开以选择格式'
     return countLabel.value
@@ -196,6 +201,7 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
     progress.value = 0
     errorText.value = ''
     hint.value = ''
+    selectedFramework.value = undefined
   }
 
   function close() {
@@ -314,16 +320,30 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
 
   /* ---------------- export ---------------- */
 
-  function openExport(px?: number, py?: number) {
+  function openExport(
+    px?: number,
+    py?: number,
+    options?: { scope?: ExportScope; presetTarget?: ConvertFormatId; frameworks?: string[] },
+  ) {
     if (busy.value) return
     resetRun()
     mode.value = 'export'
     const context = deps.exportContext()
-    scope.value = context.pageId ? 'chapter' : 'source'
+    scope.value = options?.scope ?? (context.pageId ? 'chapter' : 'source')
     slices.value = buildExportSlices(deps.capabilities.value)
-    hoverIndex.value = -1
-    activeIndex.value = firstEnabled()
+    const presetIdx = options?.presetTarget
+      ? slices.value.findIndex(s => s.id === options.presetTarget && s.enabled)
+      : -1
+    hoverIndex.value = presetIdx
+    activeIndex.value = presetIdx >= 0 ? presetIdx : firstEnabled()
     setCenter(px ?? window.innerWidth / 2, py ?? window.innerHeight / 2)
+    if (presetIdx >= 0 && options?.frameworks && options.frameworks.length >= 2) {
+      lastTarget = options.presetTarget ?? null
+      frameworks.value = options.frameworks
+      phase.value = 'framework'
+      hint.value = ''
+      return
+    }
     phase.value = 'choose'
     hint.value = context.pageId ? 'Tab 切换范围' : ''
   }
@@ -341,7 +361,10 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
   async function start(index: number) {
     const slice = slices.value[index]
     if (!slice || !slice.enabled || busy.value) return
+    const chosenFramework = selectedFramework.value
     resetRun()
+    // Keep the explicit choice while resuming the format after the selector.
+    if (mode.value === 'export' && chosenFramework) selectedFramework.value = chosenFramework
     const token = runToken
     activeIndex.value = index
     hoverIndex.value = index
@@ -350,7 +373,7 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
     try {
       if (mode.value === 'export') await runExport(slice, token)
       else await runImport(slice, token)
-      if (token === runToken) close()
+      if (token === runToken && phase.value !== ('framework' as DonutPhase)) close()
     } catch (cause) {
       if (token !== runToken) return
       fail(cause instanceof Error ? cause.message : '转换失败')
@@ -435,16 +458,32 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
     const context = deps.exportContext()
     if (!context.sourceId) throw new Error('没有可导出的资料源')
     const pageId = scope.value === 'chapter' ? context.pageId : null
+    if (!selectedFramework.value) {
+      const found = await fetchFrameworks(context.sourceId)
+      if (found.length >= 2) {
+        frameworks.value = found
+        phase.value = 'framework'
+        return
+      }
+    }
     if (slice.mode === 'sync') {
-      if (pageId) await deps.exportChapterMarkdown()
-      else await deps.exportSourceMarkdown()
+      if (pageId) await deps.exportChapterMarkdown(selectedFramework.value)
+      else await deps.exportSourceMarkdown(selectedFramework.value)
       return
     }
-    const job = await startExportConvert({ sourceId: context.sourceId, pageId, format: slice.id })
+    const job = await startExportConvert({ sourceId: context.sourceId, pageId, format: slice.id, visual: slice.id === 'pdf', framework: selectedFramework.value })
     const done = await pollJob(job.id, token)
     const base = pageId ? context.chapterTitle || 'chapter' : context.sourceName || context.sourceId
     const filename = await downloadConvertJob(done.id, `${base}.${slice.id}`)
     showToast(`已导出 ${filename}`, 'success')
+  }
+
+  function chooseFramework(framework: string) {
+    if (phase.value !== 'framework' || (framework !== 'all' && !frameworks.value.includes(framework))) return
+    selectedFramework.value = framework
+    phase.value = 'choose'
+    const index = activeIndex.value
+    if (index >= 0) void start(index)
   }
 
   function retry() {
@@ -545,7 +584,7 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
 
   return {
     // state
-    phase, mode, x, y, slices, hoverIndex, activeIndex, progress, errorText, scope, hint,
+    phase, mode, x, y, slices, hoverIndex, activeIndex, progress, errorText, scope, hint, frameworks,
     rootEl, open, busy, hovered, title, subtitle, countLabel,
     // geometry helpers used by the component
     geometry: DONUT_GEOMETRY,
@@ -554,7 +593,7 @@ export function useConvertDonut(deps: ConvertDonutDeps) {
     labelRadius: LABEL_RADIUS,
     // actions
     beginDrag, moveDrag, leaveDrag, dropFiles, openExport, toggleScope,
-    start, retry, close, setHover: (index: number) => { hoverIndex.value = index },
+    start, chooseFramework, retry, close, setHover: (index: number) => { hoverIndex.value = index },
   }
 }
 

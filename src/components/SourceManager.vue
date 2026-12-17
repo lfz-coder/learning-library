@@ -5,8 +5,9 @@ import AppIcon from './AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './AppActionMenu.vue'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
-import { acceptFromSources } from '../lib/convertFormats'
+import { acceptFromSources, defaultUploadTarget } from '../lib/convertFormats'
 import { downloadExport, exportSourceUrl } from '../lib/exportDownload'
+import { fetchFrameworks } from '../lib/convertApi'
 import { activeImports, canRetryImport, latestImports, statusLabels } from '../lib/importStatus'
 import type { ImportTask, SourceConfig, SourceInput } from '../types/library'
 
@@ -18,29 +19,52 @@ const props = defineProps<{
   saveSource: (input: SourceInput, source?: SourceConfig) => Promise<void>
   /** Source extensions accepted by the converter; empty hides the upload entry. */
   convertSources?: string[]
-  uploadFiles?: (files: File[], target: 'html' | 'md') => Promise<ImportTask[]>
+  uploadFiles?: (files: File[], target: 'html' | 'md' | ((file: File) => 'html' | 'md')) => Promise<ImportTask[]>
 }>()
 
 const { showToast } = useToast()
 const exportingKey = ref('')
+const frameworkPrompt = ref<{ source: SourceConfig; format: 'zip' | 'md'; frameworks: string[] } | null>(null)
 const uploadInput = ref<HTMLInputElement>()
 const uploading = ref(false)
 const uploadAccept = computed(() => acceptFromSources(props.convertSources ?? []))
 const canUpload = computed(() => !!props.uploadFiles && (props.convertSources?.length ?? 0) > 0)
 
-async function exportSource(source: SourceConfig, format: 'zip' | 'md') {
+async function exportSource(source: SourceConfig, format: 'zip' | 'md', framework?: string) {
+  // The manager has its own export menu, so mirror the selector used by the
+  // ConvertDonut instead of allowing a multi-framework request to fail after
+  // the browser has already started a download.
+  if (format === 'md' && framework === undefined) {
+    try {
+      const frameworks = await fetchFrameworks(source.id)
+      if (frameworks.length >= 2) {
+        frameworkPrompt.value = { source, format, frameworks }
+        return
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '读取导出范围失败', 'error')
+      return
+    }
+  }
   const key = `${source.id}:${format}`
   if (exportingKey.value) return
   exportingKey.value = key
   try {
     const fallback = `${source.name || source.id}.${format}`
-    const filename = await downloadExport(exportSourceUrl(source.id, format), fallback)
+    const filename = await downloadExport(exportSourceUrl(source.id, format, framework), fallback)
     showToast(`已导出 ${filename}`, 'success')
   } catch (e) {
     showToast(e instanceof Error ? e.message : '导出资料源失败', 'error')
   } finally {
     exportingKey.value = ''
   }
+}
+
+function chooseFramework(framework?: string) {
+  const pending = frameworkPrompt.value
+  if (!pending) return
+  frameworkPrompt.value = null
+  void exportSource(pending.source, pending.format, framework ?? 'all')
 }
 
 const activeTasks = computed(() => activeImports(props.tasks))
@@ -97,7 +121,7 @@ async function onUploadPicked(event: Event) {
   if (!files.length || !props.uploadFiles) return
   uploading.value = true
   try {
-    const created = await props.uploadFiles(files, 'html')
+    const created = await props.uploadFiles(files, defaultUploadTarget)
     if (created[0]?.sourceId) emit('uploaded', created[0].sourceId)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '上传文件失败', 'error')
@@ -396,6 +420,24 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
           </div>
         </div>
       </article>
+    </div>
+
+    <div v-if="frameworkPrompt" class="modal-backdrop" role="presentation" @click.self="frameworkPrompt = null">
+      <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="source-framework-title">
+        <h3 id="source-framework-title">选择导出范围</h3>
+        <p>该资料源包含多个框架版本，请选择要导出的内容。</p>
+        <div class="manage-actions" role="group" aria-label="导出范围">
+          <button type="button" class="btn-primary" @click="chooseFramework()">全部版本</button>
+          <button
+            v-for="name in frameworkPrompt.frameworks"
+            :key="name"
+            type="button"
+            class="btn-ghost"
+            @click="chooseFramework(name)"
+          >{{ name }}</button>
+          <button type="button" class="btn-ghost" @click="frameworkPrompt = null">取消</button>
+        </div>
+      </div>
     </div>
   </section>
 </template>

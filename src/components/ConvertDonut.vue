@@ -202,6 +202,11 @@ onBeforeUnmount(() => {
             <span v-if="donut.hint.value && donut.phase.value === 'choose'" class="convert-donut-hint">
               {{ donut.hint.value }}
             </span>
+            <div v-if="donut.phase.value === 'framework'" class="convert-framework-options" role="group" aria-label="导出范围">
+              <button type="button" class="convert-framework-option" @click="donut.chooseFramework('all')">全部版本</button>
+              <button v-for="name in donut.frameworks.value" :key="name" type="button" class="convert-framework-option" @click="donut.chooseFramework(name)">{{ name }}</button>
+              <button type="button" class="convert-framework-option is-cancel" @click="donut.close()">取消</button>
+            </div>
             <div v-if="donut.phase.value === 'error'" class="convert-donut-actions">
               <button type="button" class="convert-donut-action" @click="donut.retry()">重试</button>
               <button type="button" class="convert-donut-action" @click="donut.close()">关闭</button>

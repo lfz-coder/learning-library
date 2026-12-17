@@ -51,7 +51,9 @@ const PDF_TARGETS = [
 
 interface StubState {
   convertPosts: Array<{ target: string; files: string[] }>
-  exportPosts: Array<{ sourceId: string; pageId: string | null; format: string }>
+  exportPosts: Array<{ sourceId: string; pageId: string | null; format: string; framework?: string }>
+  sourceExports: string[]
+  frameworks: string[]
   importPosts: Array<{ filename: string; target?: string }>
   catalogReads: Record<string, number>
   jobPolls: number
@@ -76,6 +78,15 @@ async function stubApi(page: Page, state: StubState) {
       } })
     }
     if (path === '/api/sources/trash') return route.fulfill({ json: [] })
+    if (path === '/api/sources/d2l-zh/frameworks') return route.fulfill({ json: { frameworks: state.frameworks } })
+    if (path === '/api/sources/d2l-zh/export') {
+      state.sourceExports.push(url.toString())
+      return route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/markdown', 'content-disposition': 'attachment; filename="book.md"' },
+        body: '# exported',
+      })
+    }
     if (path === '/api/sources') {
       return route.fulfill({ json: state.imported ? [UPLOADED_SOURCE, SOURCE] : [SOURCE] })
     }
@@ -161,7 +172,7 @@ async function stubApi(page: Page, state: StubState) {
 
 function newState(): StubState {
   return {
-    convertPosts: [], exportPosts: [], importPosts: [],
+    convertPosts: [], exportPosts: [], sourceExports: [], frameworks: [], importPosts: [],
     catalogReads: {}, jobPolls: 0, importPolls: 0, imported: false,
   }
 }
@@ -206,6 +217,35 @@ async function slicePoint(page: Page, index: number) {
   const mid = (-90 + (index + 0.5) * (360 / 7)) * (Math.PI / 180)
   return { x: box.x + box.width / 2 + Math.cos(mid) * 96, y: box.y + box.height / 2 + Math.sin(mid) * 96 }
 }
+
+test('source manager prompts for a framework and sends the selected scope', async ({ page }) => {
+  const state = newState()
+  state.frameworks = ['PyTorch', 'TensorFlow', 'JAX', 'MXNet']
+  await stubApi(page, state)
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料库与导入' }).click()
+  const manager = page.locator('.source-manager')
+  await expect(manager).toBeVisible()
+  await manager.getByRole('button', { name: '导出资料源' }).click()
+  await page.getByRole('menuitem', { name: '导出单文件合集 (MD)' }).click()
+  const dialog = page.getByRole('dialog', { name: '选择导出范围' })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'PyTorch' }).click()
+  await expect.poll(() => state.sourceExports.length).toBe(1)
+  expect(new URL(state.sourceExports[0]).searchParams.get('framework')).toBe('PyTorch')
+})
+
+test('source manager directly downloads Markdown when no framework scope exists', async ({ page }) => {
+  const state = newState()
+  await stubApi(page, state)
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料库与导入' }).click()
+  const manager = page.locator('.source-manager')
+  await manager.getByRole('button', { name: '导出资料源' }).click()
+  await page.getByRole('menuitem', { name: '导出单文件合集 (MD)' }).click()
+  await expect.poll(() => state.sourceExports.length).toBe(1)
+  expect(new URL(state.sourceExports[0]).searchParams.has('framework')).toBe(false)
+})
 
 test('dragging a file opens the donut at the cursor, slices follow the capabilities and releasing converts', async ({ page }) => {
   const state = newState()
@@ -254,7 +294,7 @@ test('dragging a file opens the donut at the cursor, slices follow the capabilit
   await expect.poll(() => state.importPosts.length).toBe(1)
   expect(state.importPosts[0]).toEqual({ filename: 'sample.pdf', target: 'html' })
   state.imported = true
-  await expect(page.locator('.toast-item')).toContainText('已入库 1 个文件', { timeout: 15_000 })
+  await expect(page.getByText('已入库 1 个文件', { exact: true })).toBeVisible({ timeout: 15_000 })
   await expect.poll(() => state.catalogReads['uploaded-src'] || 0).toBeGreaterThan(0)
   await expect(donut).toBeHidden()
 })
@@ -287,8 +327,24 @@ test('the export donut opens with the shortcut, toggles scope with Tab and close
   await expect(page.locator('.convert-donut-center')).toContainText('导出 → EPUB')
   await page.keyboard.press('Enter')
   await expect.poll(() => state.exportPosts.length).toBe(1)
-  expect(state.exportPosts[0]).toEqual({ sourceId: 'd2l-zh', pageId: 'p1', format: 'epub' })
+  expect(state.exportPosts[0]).toMatchObject({ sourceId: 'd2l-zh', pageId: 'p1', format: 'epub', visual: false })
   await expect(page.locator('.toast-item')).toContainText('已导出', { timeout: 15_000 })
+})
+
+test('the ConvertDonut asks for framework scope before Markdown export', async ({ page }) => {
+  const state = newState()
+  state.frameworks = ['PyTorch', 'TensorFlow', 'JAX', 'MXNet']
+  await stubApi(page, state)
+  await page.goto('/')
+  await page.getByRole('button', { name: '转换与导出' }).click()
+  const donut = page.locator('.convert-donut')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('7')
+  await page.keyboard.press('Enter')
+  await expect(donut).toHaveAttribute('data-phase', 'framework')
+  await donut.getByRole('button', { name: 'PyTorch' }).click()
+  await expect.poll(() => state.sourceExports.length).toBe(1)
+  expect(new URL(state.sourceExports[0]).searchParams.get('framework')).toBe('PyTorch')
 })
 
 test('dropping onto the chapter editor never opens the donut', async ({ page }) => {
@@ -311,4 +367,25 @@ test('dropping onto the chapter editor never opens the donut', async ({ page }) 
   await expect(page.locator('.convert-donut')).toBeHidden()
   expect(state.convertPosts).toEqual([])
   expect(state.importPosts).toEqual([])
+})
+
+test('mixed multi-file upload resolves target per file extension', async ({ page }) => {
+  const state = newState()
+  await stubApi(page, state)
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料库与导入' }).click()
+  const manager = page.locator('.source-manager')
+  await expect(manager).toBeVisible()
+
+  await manager.locator('input[type="file"][multiple]').setInputFiles([
+    { name: 'notes.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Hi</h1>') },
+    { name: 'report.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('PK\x03\x04fake') },
+    { name: 'guide.md', mimeType: 'text/markdown', buffer: Buffer.from('# Guide') },
+  ])
+  await expect.poll(() => state.importPosts.length).toBe(3)
+  expect(state.importPosts).toEqual([
+    { filename: 'notes.html', target: 'html' },
+    { filename: 'report.docx', target: 'md' },
+    { filename: 'guide.md', target: 'md' },
+  ])
 })

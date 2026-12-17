@@ -834,7 +834,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 
 /* Annotated Snapshot & Non-Destructive Highlights */
 .annotated-snapshot { position: relative; display: flow-root; }
-.highlight-layer { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.highlight-layer { position: absolute; inset: 0; pointer-events: none; z-index: 0; }
 .highlight-rect {
   position: absolute;
   background: var(--highlight-bg);
@@ -962,11 +962,16 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .link-preview-body.snapshot h3,
 .link-preview-body.snapshot h4 { font-size: 1.12em; margin: 0 0 8px; border-bottom: 0; padding-bottom: 0; }
 .link-preview-body.snapshot figure { margin: 0; padding: 0; border: 0; background: transparent; }
-.link-preview-body.snapshot .katex-display { margin: 4px 0; padding: 2px 0; }
-
+.link-preview-card .link-preview-body.snapshot .katex-display {
+  margin: 4px 0;
+  padding: 4px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
 .link-preview-card .link-preview-body.snapshot .katex-display > .katex { width: auto; }
-.link-preview-body .katex-display .katex-html.stack-tag { white-space: normal; }
-.link-preview-body .katex-display .katex-html.stack-tag > .katex-tag {
+.link-preview-card .link-preview-body.snapshot .katex-display .katex-html.stack-tag { white-space: normal; }
+.link-preview-card .link-preview-body.snapshot .katex-display .katex-html.stack-tag > .katex-tag {
   position: static;
   display: block;
   width: max-content;
@@ -976,7 +981,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 /* Editorial Snapshot Typography */
 .snapshot {
   position: relative;
-  z-index: 0;
+  z-index: 1;
   min-width: 0;
   font: 400 var(--text-size)/var(--reader-leading) var(--reader-font);
   color: var(--ink);
@@ -1210,8 +1215,36 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 }
 .snapshot blockquote > p:last-child { margin-bottom: 0; }
 .snapshot hr { border: 0; border-top: 1px solid var(--line); margin: 28px 0; }
-.snapshot :is(.math.display, .katex-display), .note-content .katex-display, .formula-preview { overflow-x: auto; overflow-y: hidden; max-width: 100%; }
-.snapshot .katex-display { padding: 8px 0; }
+/* KaTeX display math is an independently scrollable viewport.  The inner
+   KaTeX box keeps its intrinsic width so long equations are never squeezed or
+   clipped by an SVG max-width rule.  min-width:100% preserves the centered
+   appearance for short equations while width:max-content lets long ones
+   overflow only into this local scroller. */
+.snapshot:not(.link-preview-body) :is(.math.display, .katex-display),
+.note-content .katex-display,
+.formula-preview:has(.katex-display) {
+  box-sizing: border-box;
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.snapshot:not(.link-preview-body) .math.display > .katex-display {
+  max-width: none;
+  overflow: visible;
+}
+.snapshot:not(.link-preview-body) :is(.math.display, .katex-display) > .katex,
+.note-content .katex-display > .katex,
+.formula-preview .katex-display > .katex {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  text-align: center;
+  white-space: nowrap;
+}
+.snapshot:not(.link-preview-body) .katex-display { padding: 10px 0; }
 .snapshot .math.display { display: block; }
 .snapshot .math.inline { display: inline-block; max-width: 100%; vertical-align: baseline; }
 .snapshot .d2l-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, 24%); gap: 24px; align-items: start; }
@@ -3293,3 +3326,25 @@ button:active:not(:disabled) {
     transition: none !important;
   }
 }
+.convert-framework-options { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow: auto; margin-top: 8px; }
+.convert-framework-option { border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); padding: 4px 8px; cursor: pointer; font-size: 12px; }
+.convert-framework-option:hover { border-color: var(--accent); color: var(--accent); }
+.convert-framework-option.is-cancel { opacity: .7; }
+
+/* Lightweight framework chooser used by the source-manager export menu. */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 14px;
+  background: var(--backdrop);
+  backdrop-filter: blur(2px);
+}
+.modal-backdrop .confirm-dialog {
+  padding: 20px;
+}
+.modal-backdrop .confirm-dialog h3 { margin: 0 0 8px; font-size: 16px; color: var(--ink-strong); }
+.modal-backdrop .confirm-dialog p { margin: 0 0 14px; font-size: 13.5px; color: var(--muted); line-height: 1.6; }
+.modal-backdrop .manage-actions { justify-content: flex-end; flex-wrap: wrap; }

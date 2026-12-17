@@ -143,6 +143,12 @@ export function extFromFilename(filename: string): string {
   return match ? match[1].toLowerCase() : ''
 }
 
+/** Default ingest target per file: DOCX and Markdown enter via Markdown; others use HTML. */
+export function defaultUploadTarget(file: File | string): 'html' | 'md' {
+  const ext = extFromFilename(typeof file === 'string' ? file : file.name)
+  return ext === 'docx' || ext === 'md' || ext === 'markdown' ? 'md' : 'html'
+}
+
 /** Uppercase display extension used by the centre copy (`1 个 PDF`). */
 export function displayExt(ext: string): string {
   return ext ? ext.toUpperCase() : ''

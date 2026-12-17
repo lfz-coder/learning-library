@@ -21,7 +21,7 @@ const props = defineProps<{
   error: string
   saveSource: (input: SourceInput, source?: SourceConfig) => Promise<void>
   convertSources?: string[]
-  uploadFiles?: (files: File[], target: 'html' | 'md') => Promise<ImportTask[]>
+  uploadFiles?: (files: File[], target: 'html' | 'md' | ((file: File) => 'html' | 'md')) => Promise<ImportTask[]>
 }>()
 
 const emit = defineEmits<{
