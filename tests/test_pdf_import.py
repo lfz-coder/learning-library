@@ -126,6 +126,170 @@ class PdfImportUnitTests(unittest.TestCase):
         self.assertTrue(result.resources["pdf_assets/page_0001.png"].startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertIn("pdf_assets/page_0001.png", result.markdown)
 
+    def test_repeated_header_footer_redacted_and_cross_page_sentence_merged(self):
+        doc = pymupdf.open()
+        try:
+            body_pages = [
+                "The history of numbers began with",
+                "clay tablets and counting stones. Complete sentence ends here.",
+                "Another independent paragraph on page three.",
+                "Final page closing paragraph.",
+            ]
+            for idx, body_text in enumerate(body_pages, start=1):
+                page = doc.new_page(width=595, height=842)
+                # Repeated top header (within top 10%)
+                page.insert_text((72, 38), f"Page {idx} | Book 5 | Draft Header", fontsize=9)
+                # Main body
+                page.insert_text((72, 160), body_text, fontsize=12)
+                # Repeated bottom copyright block (within bottom 14%)
+                page.insert_text((72, 785), "Copyright 2026 Draft Notice All Rights Reserved", fontsize=9)
+                page.insert_text((72, 800), "Do not redistribute without permission.", fontsize=9)
+            pdf_bytes = doc.tobytes()
+        finally:
+            doc.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / "multipage.pdf"
+            pdf_path.write_bytes(pdf_bytes)
+            result = pdf_import.convert_pdf_to_markdown(pdf_path)
+
+        self.assertNotIn("Draft Header", result.markdown)
+        self.assertNotIn("Copyright 2026 Draft Notice", result.markdown)
+        self.assertNotIn("Do not redistribute", result.markdown)
+        self.assertIn("The history of numbers began with clay tablets and counting stones.", result.markdown)
+
+    def test_merge_cross_page_paragraphs_cjk_and_boundaries(self):
+        merged = pdf_import.merge_cross_page_paragraphs([
+            "人类文明的记录不断发展。从甲",
+            "骨、泥板、石板开始延续至今。",
+            "## 下一节标题\n\n新章节内容。",
+        ])
+        self.assertIn("人类文明的记录不断发展。从甲骨、泥板、石板开始延续至今。", merged)
+        self.assertIn("。\n\n## 下一节标题", merged)
+
+        # Must not merge when previous page ends with sentence-ending punctuation or next is a list/image.
+        kept_separate = pdf_import.merge_cross_page_paragraphs([
+            "这一页以句号结尾。",
+            "下一页是新的自然段。",
+            "- 列表项不合并",
+            "![图](pdf_assets/img_0001.png)",
+        ])
+        self.assertIn("这一页以句号结尾。\n\n下一页是新的自然段。", kept_separate)
+        self.assertIn("下一页是新的自然段。\n\n- 列表项不合并", kept_separate)
+        self.assertIn("- 列表项不合并\n\n![图](pdf_assets/img_0001.png)", kept_separate)
+
+    def test_strip_picture_text_blocks_and_clean_markdown_artifacts(self):
+        raw = (
+            "![](pdf_assets/img_0001.png)\n\n"
+            "<!-- Start of picture text -->\n"
+            "乱序 碎片 文字 A B C\n"
+            "图 2. 《统计至简》板块布局\n"
+            "<!-- End of picture text -->\n\n"
+            "<!-- Start of picture text -->\n"
+            "图 1. 已有图题\n"
+            "<!-- End of picture text -->\n\n"
+            "图 1. 已有图题\n\n"
+            "兼顾理论和实 ==践；在编程中学习数学== 。\n\n"
+            "==◄ https://space.bilibili.com/513194466==\n"
+            "▪ 联系邮箱 author@example.com 获取资料\n"
+            "已有链接 [官网](https://example.com) 保持不变。\n\n"
+            "知 识 孤 岛 与 根 基 ，人 类 持续 了 第 4 、 5 两章。\n\n"
+            "```python\n"
+            "if x == y:\n"
+            "    url = 'https://raw.example.com'\n"
+            "    s = '孤 岛'\n"
+            "```\n"
+            "行内代码 `a == b` 不应被修改。\n"
+        )
+        cleaned = pdf_import.clean_markdown_artifacts(pdf_import.strip_picture_text_blocks(raw))
+
+        self.assertNotIn("Start of picture text", cleaned)
+        self.assertNotIn("乱序", cleaned)
+        self.assertIn("图 2. 《统计至简》板块布局", cleaned)
+        self.assertEqual(cleaned.count("图 1. 已有图题"), 1)
+
+        self.assertNotIn("==", cleaned.split("```python")[0])
+        self.assertIn("if x == y:", cleaned)
+        self.assertIn("`a == b`", cleaned)
+        self.assertIn("- [https://space.bilibili.com/513194466](https://space.bilibili.com/513194466)", cleaned)
+        self.assertIn("- 联系邮箱 [author@example.com](mailto:author@example.com) 获取资料", cleaned)
+        self.assertIn("[官网](https://example.com)", cleaned)
+        self.assertNotIn("[官网]([https://example.com]", cleaned)
+        self.assertIn("知识孤岛与根基，人类持续了", cleaned)
+        self.assertIn("s = '孤 岛'", cleaned)
+
+    def test_sup_sub_restored_from_span_coordinates(self):
+        doc = pymupdf.open()
+        try:
+            page = doc.new_page(width=595, height=842)
+            # Normal baseline y=150, fontsize=12
+            page.insert_text((72, 150), "Formula x", fontsize=12)
+            # Superscript '2' smaller and raised
+            page.insert_text((126, 144), "2", fontsize=7.5)
+            page.insert_text((134, 150), " plus a", fontsize=12)
+            # Subscript 'i' smaller and lowered
+            page.insert_text((174, 154), "i", fontsize=7.5)
+            page.insert_text((180, 150), " equals note", fontsize=12)
+            # Superscript citation '[1]'
+            page.insert_text((248, 144), "[1]", fontsize=7.5)
+            page.insert_text((262, 150), " end.", fontsize=12)
+            pdf_bytes = doc.tobytes()
+        finally:
+            doc.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / "supsub.pdf"
+            pdf_path.write_bytes(pdf_bytes)
+            result = pdf_import.convert_pdf_to_markdown(pdf_path)
+
+        self.assertIn("x<sup>2</sup>", result.markdown)
+        self.assertIn("a<sub>i</sub>", result.markdown)
+        self.assertIn("note<sup>[1]</sup>", result.markdown)
+
+    def test_normalize_markdown_headings(self):
+        raw = (
+            "## 前言\n\n"
+            "#### 感谢\n\n"
+            "#### 本系列丛书提供的配套资源有以下几个，欢迎大家收藏使用：\n\n"
+            "```markdown\n"
+            "#### 代码块里的标题不动：\n"
+            "```\n"
+        )
+        normalized = pdf_import.normalize_markdown_headings(raw)
+        self.assertIn("## 前言", normalized)
+        self.assertIn("### 感谢", normalized)
+        self.assertNotIn("#### 本系列丛书", normalized)
+        self.assertIn("本系列丛书提供的配套资源有以下几个，欢迎大家收藏使用：", normalized)
+        self.assertIn("#### 代码块里的标题不动：", normalized)
+
+    def test_late_h1_does_not_override_chapter_title(self):
+        long_preface = ("这是一段很长的前言正文内容，用来模拟多页文档的开头部分。" * 30) + "\n\n"
+        md_with_late_h1 = long_preface + "# 0.1 本册在全套丛书的定位\n\n正文。"
+        title = FileImportService._extract_chapter_title(
+            None,
+            "Book5_Ch00_正文前__统计至简__鸢尾花书__从加减乘除到机器学习.pdf",
+            markdown=md_with_late_h1,
+        )
+        self.assertEqual(title, "Book5 Ch00 正文前")
+
+        # When an early h2 appears at the very start before a late h1, prefer the early h2.
+        md_with_early_h2 = "Preface\n\n## 前言\n\n" + long_preface + "# 0.1 本册在全套丛书的定位\n"
+        title_h2 = FileImportService._extract_chapter_title(
+            None,
+            "Book5_Ch00_正文前__统计至简.pdf",
+            markdown=md_with_early_h2,
+        )
+        self.assertEqual(title_h2, "前言")
+
+        # HTML soup fallback also ignores a late <h1>.
+        soup = BeautifulSoup(f"<body><p>{long_preface}</p><h1>0.1 本册在全套丛书的定位</h1></body>", "html.parser")
+        title_html = FileImportService._extract_chapter_title(
+            None,
+            "Book5_Ch00_正文前__统计至简.pdf",
+            soup=soup,
+        )
+        self.assertEqual(title_html, "Book5 Ch00 正文前")
+
 
 class PdfImportIntegrationTests(unittest.TestCase):
     def setUp(self):
@@ -190,7 +354,7 @@ class PdfImportIntegrationTests(unittest.TestCase):
                     self.assertNotIn("file://", body)
 
     def test_chapter_import_preserves_bitmap_vector_and_form_xobject_images(self):
-        for target in (None, "md"):
+        for target in (None, "md", "html"):
             with self.subTest(target=target):
                 payload = {
                     "filename": "统计至简 Preface.pdf",
@@ -201,7 +365,8 @@ class PdfImportIntegrationTests(unittest.TestCase):
                 result = self.service.import_chapter(self.source.id, payload, self.chapters)
                 self.assertEqual(result["sourceId"], self.source.id)
                 self.assertGreaterEqual(result["assetCount"], 3)
-                self.assertEqual(result["format"], "md" if target == "md" else "html")
+                expected_format = "html" if target == "html" else "md"
+                self.assertEqual(result["format"], expected_format)
 
                 body = self.chapters.body(self.source.id, result["pageId"])["body"]
                 soup = BeautifulSoup(body, "html.parser")
@@ -217,7 +382,7 @@ class PdfImportIntegrationTests(unittest.TestCase):
                     self.assertTrue(asset_file.is_file(), asset_file)
                     self.assertTrue(asset_file.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
-                if target == "md":
+                if expected_format == "md":
                     self.assertIn('class="personal-markdown"', body)
                     self.assertNotIn("pdf_assets/", body)
                     self.assertNotIn("file://", body)

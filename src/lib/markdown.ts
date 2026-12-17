@@ -111,6 +111,8 @@ export function renderMarkdownToHtml(source: string): string {
     text = text.replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
     text = text.replace(/(^|\s)_([^_\n]+)_(?=\s|$|[.,!?;:。，！？；：])/g, '$1<em>$2</em>')
     text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+    // Allow safe inline <sup> / <sub> tags (e.g. from PDF superscript/subscript restoration)
+    text = text.replace(/&lt;(sup|sub)&gt;([^<>\n]{1,40})&lt;\/\1&gt;/g, '<$1>$2</$1>')
     // Restore inline code and math (math is HTML-escaped except delimiters so KaTeX reads `<`/`>` safely).
     text = text.replace(/\uE000ICODE(\d+)\uE001/g, (_m, i: string) => inlineCodeTokens[Number(i)] ?? '')
     text = text.replace(/\uE000MATH(\d+)\uE001/g, (_m, i: string) => escapeHtml(mathTokens[Number(i)] ?? ''))

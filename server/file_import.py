@@ -595,7 +595,7 @@ class FileImportService:
         if payload.get("target") is not None:
             target = self._target(payload.get("target"), ext)
         else:
-            target = "md" if ext in ("md", "markdown", "docx") else "html"
+            target = "md" if ext in ("md", "markdown", "docx", "pdf") else "html"
         data = self._decode(payload.get("data"))
         if not data:
             raise ValueError("文件内容为空")
@@ -756,32 +756,70 @@ class FileImportService:
         return replace(rendered, resources=merged_resources, metadata=metadata), staging
 
     @staticmethod
+    def _clean_filename_title(filename: str) -> str:
+        stem = (Path(filename).stem or filename).strip()
+        if "__" in stem:
+            first_part = stem.split("__", 1)[0].strip(" _-")
+            if len(first_part) >= 2:
+                stem = re.sub(r"_+", " ", first_part).strip()
+        return stem[:120]
+
+    @staticmethod
     def _extract_chapter_title(explicit_title: str | None, filename: str, *,
                                markdown: str | None = None, soup: BeautifulSoup | None = None) -> str:
         if explicit_title and explicit_title.strip():
             return explicit_title.strip()[:120]
         if markdown:
             in_fence = False
+            non_empty_lines = 0
+            seen_body_chars = 0
+            early_h2: str | None = None
             for raw_line in markdown.replace("\r\n", "\n").splitlines():
                 line = raw_line.strip()
                 if line.startswith(("```", "~~~")):
                     in_fence = not in_fence
                     continue
-                if in_fence:
+                if in_fence or not line:
                     continue
-                match = re.match(r"^#\s+(.+?)\s*#*$", line)
-                if match:
-                    cleaned = re.sub(r"[`*_~]+", "", match.group(1)).strip()
+                non_empty_lines += 1
+                if non_empty_lines > 25 or seen_body_chars > 600:
+                    break
+                h1_match = re.match(r"^#\s+(.+?)\s*#*$", line)
+                if h1_match:
+                    cleaned = re.sub(r"[`*_~]+", "", h1_match.group(1)).strip()
                     if cleaned:
                         return cleaned[:120]
+                if early_h2 is None and non_empty_lines <= 6 and seen_body_chars <= 120:
+                    h2_match = re.match(r"^##\s+(.+?)\s*#*$", line)
+                    if h2_match:
+                        cleaned = re.sub(r"[`*_~]+", "", h2_match.group(1)).strip()
+                        if cleaned:
+                            early_h2 = cleaned[:120]
+                            continue
+                if not line.startswith("!["):
+                    seen_body_chars += len(line)
+            if early_h2:
+                return early_h2
         if soup is not None:
-            for selector in ("h1", "title"):
-                node = soup.find(selector)
-                if node is not None:
-                    text = re.sub(r"\s+", " ", node.get_text(" ", strip=True)).strip()
+            body = soup.body if soup.body is not None else soup
+            h1 = body.find("h1")
+            if h1 is not None:
+                preceding_chars = 0
+                for prev in h1.previous_elements:
+                    if isinstance(prev, str):
+                        preceding_chars += len(prev.strip())
+                        if preceding_chars > 600:
+                            break
+                if preceding_chars <= 600:
+                    text = re.sub(r"\s+", " ", h1.get_text(" ", strip=True)).strip()
                     if text:
                         return text[:120]
-        return (Path(filename).stem or filename).strip()[:120]
+            title_node = soup.find("title")
+            if title_node is not None:
+                text = re.sub(r"\s+", " ", title_node.get_text(" ", strip=True)).strip()
+                if text:
+                    return text[:120]
+        return FileImportService._clean_filename_title(filename)
 
     @staticmethod
     def _filename(value: Any) -> str:

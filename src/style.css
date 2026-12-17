@@ -1310,6 +1310,26 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .snapshot h4 { font-size: 1.04em; }
 .snapshot :is(section, h1, h2, h3, h4, [id]) { scroll-margin-top: 24px; }
 .snapshot img, .snapshot video { max-width: 100%; height: auto; border-radius: 4px; }
+.snapshot mark, .editable-body mark {
+  background: var(--highlight-bg);
+  color: inherit;
+  padding: 0.05em 0.25em;
+  border-radius: 3px;
+}
+:root[data-theme="dark"] .snapshot img,
+:root[data-theme="midnight"] .snapshot img,
+:root[data-theme="forest"] .snapshot img,
+:root[data-theme="mocha"] .snapshot img,
+:root[data-theme="dusk"] .snapshot img,
+:root[data-theme="dark"] .editable-body img,
+:root[data-theme="midnight"] .editable-body img,
+:root[data-theme="forest"] .editable-body img,
+:root[data-theme="mocha"] .editable-body img,
+:root[data-theme="dusk"] .editable-body img {
+  filter: brightness(0.92) contrast(1.03);
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--line);
+}
 .snapshot svg:not(.katex svg):not(mjx-container svg) { max-width: 100%; height: auto; border-radius: 4px; }
 .snapshot .katex svg, .note-content .katex svg, .formula-preview .katex svg,
 .snapshot mjx-container svg, .note-content mjx-container svg {
