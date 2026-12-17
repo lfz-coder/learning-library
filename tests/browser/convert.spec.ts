@@ -244,7 +244,7 @@ test('source manager prompts for a framework and sends the selected scope', asyn
   state.frameworks = ['PyTorch', 'TensorFlow', 'JAX', 'MXNet']
   await stubApi(page, state)
   await page.goto('/')
-  await page.getByRole('button', { name: '资料库与导入' }).click()
+  await page.getByRole('button', { name: '资料管理' }).click()
   const manager = page.locator('.source-manager')
   await expect(manager).toBeVisible()
   await manager.getByRole('button', { name: '导出资料源' }).click()
@@ -260,7 +260,7 @@ test('source manager directly downloads Markdown when no framework scope exists'
   const state = newState()
   await stubApi(page, state)
   await page.goto('/')
-  await page.getByRole('button', { name: '资料库与导入' }).click()
+  await page.getByRole('button', { name: '资料管理' }).click()
   const manager = page.locator('.source-manager')
   await manager.getByRole('button', { name: '导出资料源' }).click()
   await page.getByRole('menuitem', { name: '导出单文件合集 (MD)' }).click()
@@ -318,9 +318,10 @@ test('top-bar export popover anchors below header with zero overlap, switches sc
   await page.goto('/')
   await expect(page.locator('.reading-app')).toBeVisible()
 
-  // Left rail footer should only contain 资料库与导入, no duplicate export button
+  // Left rail footer should only contain 资料管理, no duplicate export button
   await expect(page.locator('.rail-footer').getByRole('button', { name: '导出当前资料源' })).toHaveCount(0)
-  await expect(page.locator('.rail-footer').getByRole('button', { name: '资料库与导入' })).toBeVisible()
+  await expect(page.locator('.rail-footer').getByRole('button', { name: '资料管理' })).toBeVisible()
+  await expect(page.locator('.app-bar').getByRole('button', { name: '资料管理' })).toHaveCount(0)
 
   const panel = page.locator('.export-panel')
   await page.keyboard.press('Control+Shift+E')
@@ -344,6 +345,7 @@ test('top-bar export popover anchors below header with zero overlap, switches sc
   await expect(panel).toHaveAttribute('data-scope', 'source')
   await expect(panel.locator('.export-target-hint')).toContainText('动手学深度学习 · 共 1 篇')
   await expect(panel.locator('[data-export-item="zip"]')).toBeVisible()
+  await expect(panel.locator('.export-zip-badge')).toHaveText('离线归档')
 
   // Clicking ZIP card triggers synchronous ZIP export
   await panel.locator('[data-export-item="zip"]').click()
@@ -533,9 +535,15 @@ test('mixed multi-file upload resolves target per file extension', async ({ page
   const state = newState()
   await stubApi(page, state)
   await page.goto('/')
-  await page.getByRole('button', { name: '资料库与导入' }).click()
+  await page.getByRole('button', { name: '资料管理' }).click()
   const manager = page.locator('.source-manager')
   await expect(manager).toBeVisible()
+
+  // Verify the "+ 添加资料" dropdown menu exposes both online/blank creation and local upload
+  await manager.getByRole('button', { name: '添加资料', exact: true }).click()
+  await expect(page.getByRole('menuitem', { name: /新建在线 \/ 空白资料源/ })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: /上传本地文档/ })).toContainText('PDF / DOCX / EPUB / MD / HTML')
+  await page.keyboard.press('Escape')
 
   await manager.locator('input[type="file"][multiple]').setInputFiles([
     { name: 'notes.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Hi</h1>') },
@@ -548,4 +556,6 @@ test('mixed multi-file upload resolves target per file extension', async ({ page
     { filename: 'report.docx', target: 'md' },
     { filename: 'guide.md', target: 'md' },
   ])
+  // Uploading local files automatically switches the dialog to the Import Tasks tab
+  await expect(page.getByRole('tab', { name: /导入任务/ })).toHaveAttribute('aria-selected', 'true')
 })

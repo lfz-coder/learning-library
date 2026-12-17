@@ -2137,7 +2137,9 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 /* Source Manager Cards */
 .source-manager { display: grid; gap: 14px; }
 .source-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.source-toolbar > button { height: 34px; }
+.source-toolbar > button,
+.source-toolbar .manage-actions > button,
+.source-toolbar .manage-actions > .action-menu > button { height: 34px; }
 .source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .source-card {
   border: 1px solid var(--line);
@@ -2815,6 +2817,7 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 
 /* Global Reusable AppActionMenu (Magnetic Action Popover) */
 .action-menu { position: relative; display: inline-flex; flex: none; }
+.action-menu.open > .btn-ghost { background: var(--surface-hover); color: var(--ink); }
 .action-menu-chevron { transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1); opacity: 0.72; }
 .action-menu.open .action-menu-chevron { transform: rotate(180deg); opacity: 1; }
 .action-menu-popover { padding: 0; }

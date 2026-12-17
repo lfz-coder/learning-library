@@ -67,6 +67,11 @@ function retryAndTrack(taskId: string) {
   selectTab('tasks')
 }
 
+function uploadAndTrack(sourceId: string) {
+  emit('uploaded', sourceId)
+  selectTab('tasks')
+}
+
 function open(initialTab: ManagerTab = 'sources') {
   selectTab(initialTab)
   if (dialog.value && !dialog.value.open) dialog.value.showModal()
@@ -98,7 +103,7 @@ defineExpose({ open, close })
   >
     <div class="dialog-shell">
       <header class="dialog-header">
-        <h2>资料库与导入管理</h2>
+        <h2>资料管理</h2>
         <button type="button" class="btn-ghost" @click="close">
           <span>返回阅读</span>
           <AppIcon name="close" :size="15" />
@@ -168,7 +173,7 @@ defineExpose({ open, close })
           @retry="retryAndTrack($event)"
           @cancel="emit('cancel-import', $event)"
           @restored="emit('restored')"
-          @uploaded="emit('uploaded', $event)"
+          @uploaded="uploadAndTrack($event)"
         />
 
         <!-- Tab 2: Import Tasks -->

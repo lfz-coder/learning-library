@@ -98,9 +98,9 @@ async function downloadBackup() {
     link.download = `learning-library-backup-${new Date().toISOString().slice(0, 10)}.json`
     link.click()
     URL.revokeObjectURL(url)
-    showToast('已导出全部笔记与资料库备份', 'success')
+    showToast('已导出全库数据 (JSON)', 'success')
   } catch {
-    showToast('导出备份失败，请确认本地服务正在运行', 'error')
+    showToast('导出全库数据失败，请确认本地服务正在运行', 'error')
   }
 }
 
@@ -144,16 +144,17 @@ async function onBackupFilePicked(event: Event) {
   try {
     const parsed = JSON.parse(await file.text()) as Record<string, unknown>
     const srcCount = Array.isArray(parsed.sources) ? parsed.sources.length : 0
+    const archivedCount = Array.isArray(parsed.archivedSources) ? parsed.archivedSources.length : 0
     const chCount = Array.isArray(parsed.chapterEdits) ? parsed.chapterEdits.length : 0
     const noteCount = Array.isArray(parsed.notes) ? parsed.notes.length : 0
     const stateCount = Array.isArray(parsed.readingStates) ? parsed.readingStates.length : 0
-    if (!srcCount && !chCount && !noteCount && !stateCount) {
+    if (!srcCount && !archivedCount && !chCount && !noteCount && !stateCount) {
       showToast('所选 JSON 文件不包含有效的备份数据', 'error')
       return
     }
     const ok = await confirm({
-      title: '从备份恢复数据',
-      message: `即将合并恢复：${srcCount} 个资料源、${chCount} 篇章节记录、${stateCount} 条学习笔记与进度、${noteCount} 条原文便利贴（不会删除你当前已有的其他资料）。确定继续吗？`,
+      title: '从 JSON 备份恢复',
+      message: `即将恢复：${srcCount} 个资料源、${archivedCount} 个回收站资料源、${chCount} 篇章节改动、${stateCount} 条笔记与进度、${noteCount} 条原文便利贴。同 ID 的资料源、章节改动、笔记与进度会被备份内容覆盖，其他已有资料保持不变。确定继续吗？`,
       confirmText: '确认恢复',
     })
     if (!ok) return
@@ -166,7 +167,10 @@ async function onBackupFilePicked(event: Event) {
     const result = await res.json().catch(() => null)
     if (!res.ok) throw new Error(result?.error || '恢复失败')
     const r = result?.restored ?? {}
-    showToast(`恢复成功：${r.sources ?? 0} 个资料源、${r.chapters ?? 0} 篇章节、${r.notes ?? 0} 条便利贴`, 'success')
+    showToast(
+      `恢复成功：${r.sources ?? 0} 个资料源、${r.chapters ?? 0} 篇章节、${r.states ?? 0} 条笔记与进度、${r.notes ?? 0} 条便利贴`,
+      'success',
+    )
     emit('restored')
   } catch (e) {
     showToast(e instanceof Error ? e.message : '读取或恢复备份文件失败', 'error')
@@ -200,6 +204,42 @@ async function archive(source: SourceConfig) {
     emit('remove', source.id)
   }
 }
+
+const backupMenuItems = computed<ActionMenuItem[]>(() => [
+  {
+    id: 'export-json',
+    label: '导出全库数据 (JSON)',
+    description: '含资料源配置、自建章节、学习进度与便利贴（不含离线快照与图片）',
+    icon: 'download',
+    onSelect: () => void downloadBackup(),
+  },
+  {
+    id: 'restore-json',
+    label: '从 JSON 备份恢复',
+    description: '仅支持上方导出的 .json 备份文件',
+    icon: 'rotate-ccw',
+    disabled: restoring.value,
+    onSelect: () => backupInput.value?.click(),
+  },
+])
+
+const addMenuItems = computed<ActionMenuItem[]>(() => [
+  {
+    id: 'new-source',
+    label: '新建在线 / 空白资料源',
+    description: '输入在线网址抓取，或创建本地空白资料源',
+    icon: 'book',
+    onSelect: () => { form.value = { mode: 'new' } },
+  },
+  {
+    id: 'upload-local',
+    label: uploading.value ? '上传中…' : '上传本地文档',
+    description: '支持 PDF / DOCX / EPUB / MD / HTML 等格式',
+    icon: 'upload',
+    disabled: uploading.value,
+    onSelect: () => uploadInput.value?.click(),
+  },
+])
 
 function exportMenuItems(s: SourceConfig): ActionMenuItem[] {
   return [
@@ -283,16 +323,43 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
         />
       </div>
       <div class="manage-actions">
-        <button
+        <AppActionMenu
+          :items="backupMenuItems"
+          icon="database"
+          :label="restoring ? '恢复中…' : '数据备份'"
+          aria-label="数据备份"
+          title="导出全库数据 (JSON) 或从 JSON 备份恢复"
+          variant="ghost"
+          size="md"
+          :menu-width="290"
+          align="right"
+          show-chevron
+          :disabled="restoring"
+        />
+        <input ref="backupInput" type="file" accept="application/json,.json" style="display: none" @change="onBackupFilePicked" />
+
+        <AppActionMenu
           v-if="canUpload"
-          type="button"
-          class="btn-ghost"
+          :items="addMenuItems"
+          icon="plus"
+          :label="uploading ? '上传中…' : '添加资料'"
+          aria-label="添加资料"
+          title="新建在线 / 空白资料源，或上传本地文档"
+          variant="primary"
+          size="md"
+          :menu-width="280"
+          align="right"
+          show-chevron
           :disabled="uploading"
-          title="上传 DOCX / PDF / EPUB / HWPX / Markdown / HTML 文件，生成可阅读的资料源"
-          @click="uploadInput?.click()"
+        />
+        <button
+          v-else
+          type="button"
+          class="btn-primary add-source"
+          @click="form = { mode: 'new' }"
         >
-          <AppIcon name="upload" :size="14" />
-          <span>{{ uploading ? '上传中…' : '上传文件' }}</span>
+          <AppIcon name="plus" :size="14" />
+          <span>添加资料</span>
         </button>
         <input
           v-if="canUpload"
@@ -303,19 +370,6 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
           style="display: none"
           @change="onUploadPicked"
         />
-        <button type="button" class="btn-ghost" title="导出全部笔记、便利贴和自建章节到本地 JSON 文件" @click="downloadBackup">
-          <AppIcon name="download" :size="14" />
-          <span>备份全部笔记</span>
-        </button>
-        <button type="button" class="btn-ghost" :disabled="restoring" title="从之前导出的 JSON 备份文件合并恢复资料与笔记" @click="backupInput?.click()">
-          <AppIcon name="upload" :size="14" />
-          <span>{{ restoring ? '恢复中…' : '导入备份' }}</span>
-        </button>
-        <input ref="backupInput" type="file" accept="application/json,.json" style="display: none" @change="onBackupFilePicked" />
-        <button type="button" class="btn-primary add-source" @click="form = { mode: 'new' }">
-          <AppIcon name="plus" :size="14" />
-          <span>添加资料源</span>
-        </button>
       </div>
     </div>
 

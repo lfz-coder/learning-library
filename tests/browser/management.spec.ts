@@ -10,12 +10,20 @@ async function confirmDialog(page: Page, accept = true) {
   }
 }
 
+async function openNewSourceForm(page: Page) {
+  const addBtn = page.getByRole('button', { name: '添加资料', exact: true })
+  await addBtn.click()
+  if ((await addBtn.getAttribute('aria-haspopup')) === 'menu') {
+    await page.getByRole('menuitem', { name: /新建在线 \/ 空白资料源/ }).click()
+  }
+}
+
 test('manage local sources, quick source switching, chapter hierarchy, dirty guard, reading notes and trash through the UI', async ({ page }) => {
   await page.goto('/')
   const button = (name: string) => page.getByRole('button', { name, exact: true })
 
   await button('资料管理').click()
-  await button('添加资料源').click()
+  await openNewSourceForm(page)
   await page.getByLabel('资料源名称').fill('我的资料')
   await button('保存资料源').click()
   await expect(page.locator('.source.active .source-card-title')).toHaveText('我的资料')
@@ -107,7 +115,7 @@ test('manage local sources, quick source switching, chapter hierarchy, dirty gua
 test('failed source save retains the draft and displays the service error', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '资料管理' }).click()
-  await page.getByRole('button', { name: '添加资料源' }).click()
+  await openNewSourceForm(page)
   await page.getByLabel('资料源名称').fill('保留草稿')
   await page.route('**/api/sources', route =>
     route.request().method() === 'POST'
@@ -163,4 +171,66 @@ test('remove an import history entry without removing the chapter catalog', asyn
   await page.getByRole('button', { name: '资料管理' }).click()
   await page.getByRole('tab', { name: /导入任务/ }).click()
   await expect(record).toHaveCount(0)
+})
+
+test('single desktop manager entry, unified naming, backup menu restore warning/counts, and direct add when converter unavailable', async ({ page }) => {
+  await page.route('**/api/convert/formats', route =>
+    route.fulfill({ json: { enabled: false, sources: [], targets: [], pairs: {} } }),
+  )
+  await page.goto('/')
+
+  // Desktop with left rail open: only rail footer shows 资料管理, top bar has none
+  await expect(page.locator('.rail-footer').getByRole('button', { name: '资料管理' })).toBeVisible()
+  await expect(page.locator('.app-bar').getByRole('button', { name: '资料管理' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '资料管理' })).toHaveCount(1)
+
+  // Source switcher footer uses unified 资料管理 naming
+  await page.getByRole('button', { name: '切换资料源' }).click()
+  await expect(page.getByRole('menu', { name: '资料源列表' })).toContainText('资料管理…')
+  await page.keyboard.press('Escape')
+
+  // Collapsing left rail reveals top-bar 资料管理 entry without duplication
+  await page.getByRole('button', { name: '章节目录' }).click()
+  await expect(page.locator('.app-bar').getByRole('button', { name: '资料管理' })).toBeVisible()
+  await expect(page.locator('.rail-footer').getByRole('button', { name: '资料管理' })).toBeHidden()
+
+  // Open dialog and verify unified title + direct add button when converter disabled
+  await page.locator('.app-bar').getByRole('button', { name: '资料管理' }).click()
+  const dialog = page.getByRole('dialog', { name: '资料管理' })
+  await expect(dialog.locator('.dialog-header h2')).toHaveText('资料管理')
+  const addBtn = dialog.getByRole('button', { name: '添加资料', exact: true })
+  await expect(addBtn).not.toHaveAttribute('aria-haspopup', 'menu')
+  await addBtn.click()
+  await expect(dialog.getByLabel('资料源名称')).toBeVisible()
+  await dialog.getByRole('button', { name: '取消' }).click()
+
+  // Backup dropdown menu displays both JSON actions with clear descriptions
+  await dialog.getByRole('button', { name: '数据备份', exact: true }).click()
+  const exportItem = page.getByRole('menuitem', { name: /导出全库数据 \(JSON\)/ })
+  const restoreItem = page.getByRole('menuitem', { name: /从 JSON 备份恢复/ })
+  await expect(exportItem).toContainText('不含离线快照与图片')
+  await expect(restoreItem).toContainText('仅支持上方导出的 .json 备份文件')
+  await page.keyboard.press('Escape')
+
+  // Restoring JSON backup shows overwrite warning + archivedSources count and reports states in toast
+  await page.route('**/api/backup/restore', route =>
+    route.fulfill({ json: { restored: { sources: 2, chapters: 1, states: 3, notes: 4 } } }),
+  )
+  const payload = {
+    sources: [{ id: 's1', name: '示例书' }],
+    archivedSources: [{ id: 's2', name: '回收站书' }],
+    chapterEdits: [{ source_id: 's1', id: 'c1', title: '第一章' }],
+    readingStates: [{ source_id: 's1', page_id: 'c1', note: '笔记', progress: 80 }],
+    notes: [{ id: 'n1', source_id: 's1', page_id: 'c1', quote: '引用', content: '批注' }],
+  }
+  await dialog.locator('input[type="file"][accept*="json"]').setInputFiles({
+    name: 'backup.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(payload)),
+  })
+  const alertDlg = page.getByRole('alertdialog')
+  await expect(alertDlg).toContainText('1 个资料源、1 个回收站资料源、1 篇章节改动、1 条笔记与进度、1 条原文便利贴')
+  await expect(alertDlg).toContainText('同 ID 的资料源、章节改动、笔记与进度会被备份内容覆盖')
+  await alertDlg.getByRole('button', { name: '确认恢复' }).click()
+  await expect(page.locator('.toast-item')).toContainText('恢复成功：2 个资料源、1 篇章节、3 条笔记与进度、4 条便利贴')
 })

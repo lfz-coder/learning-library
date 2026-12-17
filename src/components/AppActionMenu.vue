@@ -21,7 +21,9 @@ const props = withDefaults(
     title?: string
     icon?: InstanceType<typeof AppIcon>['$props']['name']
     align?: 'left' | 'right'
-    variant?: 'ghost' | 'icon' | 'default'
+    variant?: 'ghost' | 'icon' | 'default' | 'primary'
+    size?: 'sm' | 'md'
+    menuWidth?: number
     showChevron?: boolean
     disabled?: boolean
   }>(),
@@ -29,6 +31,8 @@ const props = withDefaults(
     icon: 'more',
     align: 'right',
     variant: 'ghost',
+    size: 'sm',
+    menuWidth: 224,
     showChevron: false,
     disabled: false,
   },
@@ -50,8 +54,8 @@ function updatePosition() {
   const rect = trigger.getBoundingClientRect()
   const margin = 10
   const gap = 6
-  const estWidth = 224
-  const estHeight = Math.min(320, props.items.length * 46 + 16)
+  const estWidth = props.menuWidth
+  const estHeight = Math.min(320, props.items.length * 56 + 16)
   const spaceBelow = window.innerHeight - rect.bottom - margin - gap
   const spaceAbove = rect.top - margin - gap
   const openAbove = spaceBelow < Math.min(estHeight, 160) && spaceAbove > spaceBelow
@@ -63,7 +67,7 @@ function updatePosition() {
   const style: Record<string, string> = {
     left: `${Math.round(left)}px`,
     minWidth: `${estWidth}px`,
-    maxWidth: `min(280px, calc(100vw - ${margin * 2}px))`,
+    maxWidth: `min(${Math.max(280, estWidth + 24)}px, calc(100vw - ${margin * 2}px))`,
     maxHeight: `${Math.max(120, Math.min(340, openAbove ? spaceAbove : spaceBelow))}px`,
   }
   if (openAbove) {
@@ -218,7 +222,15 @@ onBeforeUnmount(() => {
     <button
       ref="triggerRef"
       type="button"
-      :class="variant === 'icon' ? 'btn-icon' : variant === 'ghost' ? 'btn-ghost btn-sm' : 'btn-sm'"
+      :class="
+        variant === 'icon'
+          ? 'btn-icon'
+          : variant === 'primary'
+            ? (size === 'md' ? 'btn-primary' : 'btn-primary btn-sm')
+            : variant === 'ghost'
+              ? (size === 'md' ? 'btn-ghost' : 'btn-ghost btn-sm')
+              : (size === 'md' ? '' : 'btn-sm')
+      "
       :aria-label="ariaLabel || label || '更多操作'"
       :title="title || ariaLabel || label"
       aria-haspopup="menu"

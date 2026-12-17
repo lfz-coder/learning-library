@@ -92,8 +92,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
           @click="open = false; emit('manage')"
         >
           <span class="source-option-left">
-            <AppIcon name="plus" :size="14" />
-            <span>添加或管理资料源…</span>
+            <AppIcon name="database" :size="14" />
+            <span>资料管理…</span>
           </span>
         </button>
       </div>

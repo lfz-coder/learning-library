@@ -695,7 +695,7 @@ watch(tasks, (next, previous) => {
         <footer class="rail-footer">
           <button type="button" class="rail-footer-btn" @click="openManager('sources')">
             <AppIcon name="database" :size="14" />
-            <span>资料库与导入</span>
+            <span>资料管理</span>
             <span v-if="hasRunningImport" class="live-dot" style="margin-left: auto" />
           </button>
         </footer>

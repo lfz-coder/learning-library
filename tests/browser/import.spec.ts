@@ -35,7 +35,11 @@ test('browser import prompts for login, cancels, retries and shows the rendered 
   const sourceName = '会话导入测试'
   await page.goto('/')
   await button('资料管理').click()
-  await button('添加资料源').click()
+  const addBtn = button('添加资料')
+  await addBtn.click()
+  if ((await addBtn.getAttribute('aria-haspopup')) === 'menu') {
+    await page.getByRole('menuitem', { name: /新建在线 \/ 空白资料源/ }).click()
+  }
   await page.getByLabel('资料源名称').fill(sourceName)
   await page.getByLabel(/在线地址/).fill(new URL('/import-fixture/catalog', page.url()).href)
   await page.getByText('抓取高级设置').click()

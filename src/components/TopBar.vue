@@ -103,6 +103,7 @@ const emit = defineEmits<{
       />
 
       <button
+        v-if="!leftOpen"
         type="button"
         class="top-btn"
         aria-label="资料管理"

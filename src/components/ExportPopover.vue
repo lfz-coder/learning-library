@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
           <span class="export-zip-body">
             <span class="export-zip-top">
               <strong class="export-zip-title">离线知识包 · ZIP</strong>
-              <span class="export-zip-badge">推荐备份</span>
+              <span class="export-zip-badge">离线归档</span>
             </span>
             <span class="export-zip-desc">含目录层级、本地图片与全部笔记</span>
           </span>
