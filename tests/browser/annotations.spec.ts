@@ -104,7 +104,7 @@ test('anchors preserve boundaries, highlights, object identity, non-accidental c
   await expect(marker).toHaveCount(9)
 
   // Open right companion annotations tab and click card
-  await page.getByRole('tab', { name: /便利贴/ }).click()
+  await page.getByRole('tab', { name: /标注/ }).click()
   await page.locator('.annotation-card').filter({ has: page.locator('.annotation-quote', { hasText: /^段选文$/ }) }).click()
   await expect(editor.locator('.katex')).toBeVisible()
   const link = editor.getByRole('link', { name: '记录.txt' })
@@ -159,7 +159,7 @@ test('floating paper sheet supports rendered right-panel math, safe drag clampin
   await expect(sheet).toHaveCount(0)
 
   // Right-panel light preview cards render KaTeX and do NOT expose raw \(...\) delimiters
-  await page.getByRole('tab', { name: /便利贴/ }).click()
+  await page.getByRole('tab', { name: /标注/ }).click()
   await page.getByRole('searchbox', { name: '搜索本页便利贴' }).fill('浮窗测试')
   const cards = page.locator('.annotation-card')
   await expect(cards).toHaveCount(2)

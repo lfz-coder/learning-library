@@ -25,8 +25,8 @@ import TopBar from './components/TopBar.vue'
 import SourceSwitcher from './components/SourceSwitcher.vue'
 import PageTree from './components/PageTree.vue'
 import ReaderPane from './components/ReaderPane.vue'
-import CompanionPanel, { type AnnotationScope, type CompanionTab } from './components/CompanionPanel.vue'
-import StickyNoteSheet from './components/StickyNoteSheet.vue'
+import CompanionPanel, { type AnnotationKind, type AnnotationScope, type CompanionTab } from './components/CompanionPanel.vue'
+import StickyNoteSheet, { type StickyNoteDraft } from './components/StickyNoteSheet.vue'
 import LibraryManagerDialog, { type ManagerTab } from './components/LibraryManagerDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import FileDropCard from './components/FileDropCard.vue'
@@ -221,18 +221,44 @@ const activeVariant = ref('')
 const variantOptions = ref<string[]>([])
 const noteVariants = ref<Record<string, string>>({})
 const annotationScope = ref<AnnotationScope>('page')
+const annotationKind = ref<AnnotationKind>('sticky')
+const annotationKindPinned = ref(false)
 const annotationColor = ref<NoteColor | ''>('')
 const annotationTag = ref('')
 const annotationQuery = ref('')
 const filterCurrentVariant = ref(false)
-const pendingJumpNote = shallowRef<SelectionNote | null>(null)
+const pendingJumpNote = shallowRef<{ note: SelectionNote; edit: boolean } | null>(null)
 
 const scopedNotes = computed(() =>
   annotationScope.value === 'source' ? sourceNotes.value : pageNotes.value,
 )
 
+const stickyCount = computed(() => scopedNotes.value.filter(n => n.content.trim().length > 0).length)
+const highlightCount = computed(() => scopedNotes.value.filter(n => n.content.trim().length === 0).length)
+
+function syncDefaultAnnotationKind() {
+  if (annotationKindPinned.value) return
+  if (stickyCount.value > 0) {
+    annotationKind.value = 'sticky'
+  } else if (highlightCount.value > 0) {
+    annotationKind.value = 'highlight'
+  } else {
+    annotationKind.value = 'sticky'
+  }
+}
+
+watch([stickyCount, highlightCount], () => {
+  syncDefaultAnnotationKind()
+}, { immediate: true })
+
+function handleUpdateAnnotationKind(kind: AnnotationKind) {
+  annotationKind.value = kind
+  annotationKindPinned.value = true
+}
+
 const filteredScopedNotes = computed(() => {
   const term = annotationQuery.value.trim().toLocaleLowerCase()
+  const kind = annotationKind.value
   const color = annotationColor.value
   const tag = annotationTag.value
   const onlyActive =
@@ -241,6 +267,9 @@ const filteredScopedNotes = computed(() => {
     !!activeVariant.value &&
     variantOptions.value.length > 1
   return scopedNotes.value.filter(n => {
+    const hasContent = n.content.trim().length > 0
+    if (kind === 'sticky' && !hasContent) return false
+    if (kind === 'highlight' && hasContent) return false
     if (color && (n.color || 'amber') !== color) return false
     if (tag && !(n.tags || []).includes(tag)) return false
     if (onlyActive) {
@@ -264,7 +293,7 @@ function onVariantChange(payload: { active: string; options: string[]; noteVaria
   variantOptions.value = payload.options
   noteVariants.value = payload.noteVariants
 }
-const annotationDraft = shallowRef<{ key: number; passage: Passage | null; note?: SelectionNote } | null>(null)
+const annotationDraft = shallowRef<StickyNoteDraft | null>(null)
 let annotationSerial = 0
 
 function openCreateChapter(anchor?: ContentPage) {
@@ -678,11 +707,12 @@ function handleAnnotate(payload: { passage: Passage; existing?: SelectionNote })
   }
 }
 
-function handleOpenNote(note: SelectionNote, scrollToArticle = false) {
+function handleOpenNote(note: SelectionNote, scrollToArticle = false, forceEdit = false) {
   annotationDraft.value = {
     key: ++annotationSerial,
     passage: null,
     note,
+    edit: forceEdit,
   }
   if (isMobile()) {
     rightOpen.value = false
@@ -694,18 +724,18 @@ function handleOpenNote(note: SelectionNote, scrollToArticle = false) {
   }
 }
 
-async function handleSelectCompanionNote(note: SelectionNote) {
+async function handleSelectCompanionNote(note: SelectionNote, forceEdit = false) {
   if (selected.value?.id !== note.pageId) {
     const target = pages.value.find(p => p.id === note.pageId)
     if (!target) {
       showToast('未找到对应章节', 'error')
       return
     }
-    pendingJumpNote.value = note
+    pendingJumpNote.value = { note, edit: forceEdit }
     await choosePage(target)
     return
   }
-  handleOpenNote(note, true)
+  handleOpenNote(note, true, forceEdit)
 }
 
 function handleLocateNote(note: SelectionNote) {
@@ -820,6 +850,9 @@ async function saveSelection(
 ) {
   if (!selected.value) return
   await noteStore.save(selected.value, passage, content, existing, options)
+  if (content.trim() && annotationKind.value === 'highlight') {
+    annotationKind.value = 'sticky'
+  }
   showToast(content.trim() ? '便利贴已保存' : '标注已保存', 'success')
 }
 
@@ -894,6 +927,7 @@ watch(activeId, id => {
   variantOptions.value = []
   noteVariants.value = {}
   annotationScope.value = 'page'
+  annotationKindPinned.value = false
   annotationColor.value = ''
   annotationTag.value = ''
   annotationQuery.value = ''
@@ -904,6 +938,7 @@ watch(activeId, id => {
 })
 watch(selected, page => {
   annotationDraft.value = null
+  annotationKindPinned.value = false
   if (annotationScope.value === 'page') {
     annotationQuery.value = ''
   }
@@ -917,14 +952,14 @@ watch(selected, page => {
 })
 watch([reading, localHtml], ([isReading]) => {
   if (isReading || !pendingJumpNote.value) return
-  const target = pendingJumpNote.value
+  const { note: target, edit } = pendingJumpNote.value
   if (selected.value?.id !== target.pageId) return
   pendingJumpNote.value = null
   void nextTick(() => {
     window.setTimeout(() => {
       readerRef.value?.scrollToNote(target)
-      if (target.content.trim()) {
-        handleOpenNote(target, true)
+      if (edit || target.content.trim()) {
+        handleOpenNote(target, true, edit)
       }
     }, 60)
   })
@@ -1205,6 +1240,7 @@ watch(tasks, (next, previous) => {
         v-show="rightOpen"
         v-model:active-tab="companionTab"
         v-model:annotation-scope="annotationScope"
+        :annotation-kind="annotationKind"
         v-model:annotation-color="annotationColor"
         v-model:annotation-tag="annotationTag"
         v-model:annotation-query="annotationQuery"
@@ -1216,18 +1252,22 @@ watch(tasks, (next, previous) => {
         :state-error="stateError || ''"
         :notes="scopedNotes"
         :filtered-notes="filteredScopedNotes"
+        :sticky-count="stickyCount"
+        :highlight-count="highlightCount"
         :active-note-id="annotationDraft?.note?.id ?? null"
         :active-variant="activeVariant"
         :variant-options="variantOptions"
         :note-variants="noteVariants"
         :note-expanded="noteExpanded"
+        @update:annotation-kind="handleUpdateAnnotationKind"
         @jump-heading="jumpHeading"
         @progress="updateState({ progress: $event })"
         @note="updateState({ note: $event })"
         @toggle-note-expand="noteExpanded = !noteExpanded"
         @retry-state="retryState"
         @download-notes="noteStore.download(filteredScopedNotes, annotationScope === 'source' ? (activeSource?.name || selected?.title) : selected?.title)"
-        @select-note="handleSelectCompanionNote"
+        @select-note="handleSelectCompanionNote($event, false)"
+        @annotate-note="handleSelectCompanionNote($event, true)"
         @delete-note="handleDeleteNote"
       />
     </div>
@@ -1238,6 +1278,7 @@ watch(tasks, (next, previous) => {
       :note-variants="noteVariants"
       :save-selection="saveSelection"
       :remove-selection="removeSelection"
+      :update-selection-meta="(note, patch) => handleUpdateNote({ note, patch })"
       @close="annotationDraft = null"
       @navigate="handleOpenNote($event, true)"
       @locate="handleLocateNote"

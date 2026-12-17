@@ -13,6 +13,7 @@ import OutlineList from './OutlineList.vue'
 
 export type CompanionTab = 'toc' | 'note' | 'annotations'
 export type AnnotationScope = 'page' | 'source'
+export type AnnotationKind = 'sticky' | 'highlight' | 'all'
 
 const props = defineProps<{
   page: ContentPage | null
@@ -22,7 +23,10 @@ const props = defineProps<{
   stateError: string
   notes: SelectionNote[]
   filteredNotes: SelectionNote[]
+  stickyCount: number
+  highlightCount: number
   annotationScope: AnnotationScope
+  annotationKind: AnnotationKind
   annotationColor: NoteColor | ''
   annotationTag: string
   annotationQuery: string
@@ -38,6 +42,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:activeTab': [tab: CompanionTab]
   'update:annotationScope': [value: AnnotationScope]
+  'update:annotationKind': [value: AnnotationKind]
   'update:annotationColor': [value: NoteColor | '']
   'update:annotationTag': [value: string]
   'update:annotationQuery': [value: string]
@@ -49,6 +54,7 @@ const emit = defineEmits<{
   'retry-state': []
   'download-notes': []
   'select-note': [note: SelectionNote]
+  'annotate-note': [note: SelectionNote]
   'delete-note': [note: SelectionNote]
 }>()
 
@@ -70,6 +76,21 @@ const availableTags = computed(() => {
 const hasActiveFilters = computed(
   () => !!props.annotationColor || !!props.annotationTag || !!props.annotationQuery.trim() || props.filterCurrentVariant,
 )
+
+const currentKindTotal = computed(() => {
+  if (props.annotationKind === 'sticky') return props.stickyCount
+  if (props.annotationKind === 'highlight') return props.highlightCount
+  return props.notes.length
+})
+
+const summaryLabel = computed(() => {
+  if (hasActiveFilters.value) {
+    return `匹配 ${props.filteredNotes.length} / ${currentKindTotal.value} 条`
+  }
+  if (props.annotationKind === 'sticky') return `共 ${props.stickyCount} 条便利贴`
+  if (props.annotationKind === 'highlight') return `共 ${props.highlightCount} 条纯标记`
+  return `共 ${props.notes.length} 条标注`
+})
 
 watch(
   () => props.activeNoteId,
@@ -137,14 +158,14 @@ async function clearNote() {
         @click="emit('update:activeTab', 'annotations')"
       >
         <AppIcon name="sticky-note" :size="14" />
-        <span>便利贴</span>
+        <span>标注</span>
         <span v-if="notes.length" class="tab-badge">{{ notes.length }}</span>
       </button>
     </div>
 
     <div ref="bodyEl" class="companion-body">
       <template v-if="!page">
-        <p class="companion-empty">选择章节后，可在此查看文内大纲、记录学习笔记和管理便利贴。</p>
+        <p class="companion-empty">选择章节后，可在此查看文内大纲、记录学习笔记和管理标注。</p>
       </template>
 
       <!-- Tab 1: TOC -->
@@ -248,9 +269,36 @@ async function clearNote() {
           </button>
         </div>
 
+        <div class="segmented annotation-kind-segmented" role="group" aria-label="标注类型筛选">
+          <button
+            type="button"
+            :class="{ active: annotationKind === 'sticky' }"
+            :aria-pressed="annotationKind === 'sticky'"
+            @click="emit('update:annotationKind', 'sticky')"
+          >
+            便利贴 ({{ stickyCount }})
+          </button>
+          <button
+            type="button"
+            :class="{ active: annotationKind === 'highlight' }"
+            :aria-pressed="annotationKind === 'highlight'"
+            @click="emit('update:annotationKind', 'highlight')"
+          >
+            纯标记 ({{ highlightCount }})
+          </button>
+          <button
+            type="button"
+            :class="{ active: annotationKind === 'all' }"
+            :aria-pressed="annotationKind === 'all'"
+            @click="emit('update:annotationKind', 'all')"
+          >
+            全部 ({{ notes.length }})
+          </button>
+        </div>
+
         <div class="card-head" style="margin-top: -2px">
           <span style="font-size: 12px; color: var(--muted)">
-            {{ hasActiveFilters ? `匹配 ${filteredNotes.length} / ${notes.length} 条` : `共 ${notes.length} 条标注` }}
+            {{ summaryLabel }}
           </span>
           <button
             v-if="hasActiveFilters"
@@ -348,7 +396,15 @@ async function clearNote() {
             : '划选正文文字后点选颜色圆点即可直接高亮，或点击「写便利贴」边读边记。' }}
         </p>
         <p v-else-if="notes.length && !filteredNotes.length" class="companion-empty">
-          {{ filterCurrentVariant ? `当前「${activeVariant}」版本下暂无匹配的标注` : '没有匹配的标注或便利贴' }}
+          <template v-if="!hasActiveFilters && annotationKind === 'sticky' && highlightCount">
+            当前暂无手写便利贴，已有 {{ highlightCount }} 条纯高亮/下划线可在「纯标记」中查看。
+          </template>
+          <template v-else-if="!hasActiveFilters && annotationKind === 'highlight' && stickyCount">
+            当前暂无纯标记，已有 {{ stickyCount }} 条手写内容可在「便利贴」中查看。
+          </template>
+          <template v-else>
+            {{ filterCurrentVariant ? `当前「${activeVariant}」版本下暂无匹配的标注` : '没有匹配的标注或便利贴' }}
+          </template>
         </p>
 
         <div v-if="filteredNotes.length" class="annotation-list">
@@ -391,6 +447,16 @@ async function clearNote() {
             </div>
             <div v-if="n.tags?.length" class="annotation-card-tags">
               <span v-for="t in n.tags" :key="t" class="tag-pill">#{{ t }}</span>
+            </div>
+            <div v-if="!n.content.trim()" class="annotation-card-actions">
+              <button
+                type="button"
+                class="annotation-promote-btn"
+                @click.stop="emit('annotate-note', n)"
+              >
+                <AppIcon name="edit" :size="11" />
+                <span>补写便利贴</span>
+              </button>
             </div>
           </div>
         </div>

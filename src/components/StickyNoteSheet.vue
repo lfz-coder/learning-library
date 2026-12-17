@@ -12,6 +12,7 @@ export interface StickyNoteDraft {
   key: number
   passage: Passage | null
   note?: SelectionNote
+  edit?: boolean
 }
 
 const props = defineProps<{
@@ -20,6 +21,7 @@ const props = defineProps<{
   noteVariants?: Record<string, string>
   saveSelection: (passage: Passage | null, content: string, existing?: SelectionNote, options?: NoteSaveOptions) => Promise<void>
   removeSelection: (id: string) => Promise<void>
+  updateSelectionMeta: (note: SelectionNote, patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>>) => Promise<void>
 }>()
 
 const emit = defineEmits<{
@@ -85,6 +87,12 @@ function saveDraft(content: string, options?: NoteSaveOptions) {
 
 function removeDraft() {
   return props.removeSelection(props.draft!.note!.id)
+}
+
+function updateDraftMeta(patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>>) {
+  const note = props.draft?.note
+  if (!note) return Promise.resolve()
+  return props.updateSelectionMeta(note, patch)
 }
 </script>
 <template>
@@ -189,11 +197,12 @@ function removeDraft() {
       :key="draft.key"
       embedded
       :quote="activeQuote"
-      :edit="!!draft.passage"
+      :edit="Boolean(draft.passage || draft.edit)"
       :note="draft.note"
       :variant="activeVariant"
       :save="saveDraft"
       :remove="removeDraft"
+      :update-meta="updateDraftMeta"
       @close="emit('close')"
       @editing-change="isEditing = $event"
       @busy-change="isBusy = $event"

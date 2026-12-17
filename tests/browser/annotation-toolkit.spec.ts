@@ -99,9 +99,10 @@ test('multi-color highlights, underline/wavy styles, popover edits, LaTeX copy, 
   await sheet.getByRole('button', { name: '保存', exact: true }).click()
   await expect(sheet).toHaveCount(0)
 
-  // 5. Switch right companion to 便利贴 -> 全书 scope, filter by color & tag, and cross-chapter jump back to page 1
-  await page.getByRole('tab', { name: /便利贴/ }).click()
+  // 5. Switch right companion to 标注 -> 全书 scope, switch to 全部, filter by color & tag, and cross-chapter jump back to page 1
+  await page.getByRole('tab', { name: /标注/ }).click()
   await page.getByRole('group', { name: '标注范围切换' }).getByRole('button', { name: '全书' }).click()
+  await page.getByRole('group', { name: '标注类型筛选' }).getByRole('button', { name: /全部/ }).click()
 
   const cards = page.locator('.annotation-card')
   await expect(cards).toHaveCount(2)
@@ -349,7 +350,7 @@ test('single selection toolbar without overlap, in-place restyle without stackin
   // 6. Direct delete from right-side companion panel card (pure highlight deletes in 1 click without opening sheet)
   await selectRange(page, '#second', 0, 4)
   await toolbar.getByRole('button', { name: /标注淡红/ }).click()
-  await page.getByRole('tab', { name: /便利贴/ }).click()
+  await page.getByRole('tab', { name: /标注/ }).click()
   const cards = page.locator('.annotation-card')
   await expect(cards).toHaveCount(1)
   await cards.first().getByRole('button', { name: '清除标记' }).click()
@@ -456,6 +457,116 @@ test('teleported selection toolbar and annotation popover never clip at viewport
   await popover.getByRole('button', { name: '挖空自测' }).click()
   await expect(page.locator('.cloze-mask[data-revealed="false"]')).toHaveCount(1)
   await expect(page.getByRole('group', { name: '挖空自测控制' })).toContainText('已揭晓 0 / 1')
+
+  // Clean up
+  const leftover = await (await page.request.get('/api/sources/d2l-zh/notes')).json()
+  for (const n of leftover) {
+    await page.request.delete(`/api/notes/${encodeURIComponent(n.id)}`)
+  }
+})
+
+test('reading-mode sticky sheet direct tagging/meta persistence and right-panel sticky/highlight/all split', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+  await expect(page.locator('#first')).toBeVisible()
+
+  const toolbar = page.getByRole('toolbar', { name: '选区操作' })
+  const sheet = page.getByRole('region', { name: '原文便利贴' })
+
+  // 1. Create 1 handwritten sticky note on #first
+  await selectRange(page, '#first', 0, 4)
+  await toolbar.getByRole('button', { name: '写便利贴' }).click()
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('textbox', { name: '便利贴内容' }).fill('阅读态直接打标签测试正文')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+
+  // 2. Create 1 pure highlight on #second (no handwritten text)
+  await selectRange(page, '#second', 0, 4)
+  await toolbar.getByRole('button', { name: /标注暖黄/ }).click()
+  await expect(page.locator('.passage-marker-dot')).toHaveCount(1)
+
+  // 3. Open right companion 「标注」 tab and verify 3-way split: 便利贴 (1) / 纯标记 (1) / 全部 (2)
+  await page.getByRole('tab', { name: /标注/ }).click()
+  const kindGroup = page.getByRole('group', { name: '标注类型筛选' })
+  await expect(kindGroup.getByRole('button', { name: '便利贴 (1)' })).toBeVisible()
+  await expect(kindGroup.getByRole('button', { name: '纯标记 (1)' })).toBeVisible()
+  await expect(kindGroup.getByRole('button', { name: '全部 (2)' })).toBeVisible()
+
+  // Default focuses 便利贴 (1) -> pure highlight MUST NOT pollute 便利贴
+  const cards = page.locator('.annotation-card')
+  await expect(cards).toHaveCount(1)
+  await expect(cards.first()).toContainText('阅读态直接打标签测试正文')
+
+  // Switch to 全部 (2) -> shows both
+  await kindGroup.getByRole('button', { name: '全部 (2)' }).click()
+  await expect(cards).toHaveCount(2)
+
+  // Switch to 纯标记 (1) -> shows only the pure highlight with "补写便利贴"
+  await kindGroup.getByRole('button', { name: '纯标记 (1)' }).click()
+  await expect(cards).toHaveCount(1)
+  await expect(cards.first()).toHaveClass(/is-pure-highlight/)
+  const promoteBtn = cards.first().getByRole('button', { name: '补写便利贴' })
+  await expect(promoteBtn).toBeVisible()
+
+  // Clicking "补写便利贴" and only changing color without writing text keeps it in 纯标记
+  await promoteBtn.click()
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: '颜色：草绿' }).click()
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(kindGroup.getByRole('button', { name: '便利贴 (1)' })).toBeVisible()
+  await expect(kindGroup.getByRole('button', { name: '纯标记 (1)' })).toBeVisible()
+  await expect(cards).toHaveCount(1)
+
+  // Clicking "补写便利贴" and writing content promotes it into 便利贴
+  await cards.first().getByRole('button', { name: '补写便利贴' }).click()
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('textbox', { name: '便利贴内容' }).fill('从纯标记升格的便利贴')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(kindGroup.getByRole('button', { name: '便利贴 (2)' })).toBeVisible()
+  await expect(kindGroup.getByRole('button', { name: '纯标记 (0)' })).toBeVisible()
+  await expect(cards).toHaveCount(2)
+
+  // 4. Open sticky note in reading mode -> directly add preset & custom tags, change color, toggle cloze, remove tag, reload to verify persistence
+  await cards.filter({ hasText: '阅读态直接打标签测试正文' }).click()
+  await expect(sheet).toBeVisible()
+  await expect(sheet.getByRole('textbox', { name: '便利贴内容' })).toHaveCount(0)
+
+  const addTagBtn = sheet.getByRole('button', { name: '+ 标签' })
+  await expect(addTagBtn).toBeVisible()
+  await addTagBtn.click()
+  await sheet.getByRole('button', { name: '#重点' }).click()
+  await sheet.getByRole('button', { name: '#公式' }).click()
+  const customInput = sheet.getByRole('textbox', { name: '自定义标签' })
+  await customInput.fill('面试必考')
+  await customInput.press('Enter')
+  await expect(sheet).toContainText('#重点')
+  await expect(sheet).toContainText('#公式')
+  await expect(sheet).toContainText('#面试必考')
+
+  // Remove #公式 directly via × button
+  await sheet.getByRole('button', { name: '移除标签 公式' }).click()
+  await expect(sheet.locator('.note-reading-tag-pill', { hasText: '#公式' })).toHaveCount(0)
+
+  // Quick color & cloze toggle in reading mode
+  await sheet.getByRole('group', { name: '快捷改色' }).getByRole('button', { name: '改为天蓝' }).click()
+  await sheet.getByRole('button', { name: '挖空自测' }).click()
+  await expect(sheet.getByRole('button', { name: '挖空自测' })).toHaveAttribute('aria-pressed', 'true')
+
+  // Close, reload, and verify all reading-mode changes persisted
+  await sheet.getByLabel('关闭便利贴').click()
+  await expect(sheet).toHaveCount(0)
+  await page.reload()
+  await page.getByRole('tab', { name: /标注/ }).click()
+  await page.locator('.annotation-card').filter({ hasText: '阅读态直接打标签测试正文' }).click()
+  await expect(sheet).toBeVisible()
+  await expect(sheet.locator('.note-reading-tag-pill', { hasText: '#重点' })).toHaveCount(1)
+  await expect(sheet.locator('.note-reading-tag-pill', { hasText: '#面试必考' })).toHaveCount(1)
+  await expect(sheet.locator('.note-reading-tag-pill', { hasText: '#公式' })).toHaveCount(0)
+  await expect(sheet.getByRole('group', { name: '快捷改色' }).getByRole('button', { name: '改为天蓝' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(sheet.getByRole('button', { name: '挖空自测' })).toHaveAttribute('aria-pressed', 'true')
 
   // Clean up
   const leftover = await (await page.request.get('/api/sources/d2l-zh/notes')).json()

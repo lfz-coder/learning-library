@@ -19,6 +19,7 @@ const props = defineProps<{
   embedded?: boolean
   save: (content: string, options?: NoteSaveOptions) => Promise<void>
   remove: () => Promise<void>
+  updateMeta?: (patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>>) => Promise<void>
 }>()
 
 const emit = defineEmits<{
@@ -34,6 +35,9 @@ const style = ref<NoteStyle>(props.note?.style ?? 'highlight')
 const tags = ref<string[]>([...(props.note?.tags ?? [])])
 const cloze = ref(Boolean(props.note?.cloze))
 const customTag = ref('')
+const tagPickerOpen = ref(false)
+const readingCustomTag = ref('')
+const readingTagInputRef = ref<HTMLInputElement>()
 const editing = ref(props.edit || !props.note || !props.note.content.trim())
 const busy = ref(false)
 const error = ref('')
@@ -77,6 +81,51 @@ function addCustomTag() {
   tags.value = [...tags.value, cleaned]
 }
 
+function toggleReadingTagPicker() {
+  tagPickerOpen.value = !tagPickerOpen.value
+  if (tagPickerOpen.value) {
+    void nextTick(() => readingTagInputRef.value?.focus())
+  }
+}
+
+function persistReadingMeta(patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>>) {
+  if (!props.note || !props.updateMeta) return
+  void props.updateMeta(patch)
+}
+
+function toggleReadingTag(tag: string) {
+  const next = tags.value.includes(tag) ? tags.value.filter(t => t !== tag) : [...tags.value, tag]
+  tags.value = next
+  persistReadingMeta({ tags: next })
+}
+
+function removeReadingTag(tag: string) {
+  const next = tags.value.filter(t => t !== tag)
+  tags.value = next
+  persistReadingMeta({ tags: next })
+}
+
+function addReadingCustomTag() {
+  const cleaned = readingCustomTag.value.trim().slice(0, 40)
+  readingCustomTag.value = ''
+  if (!cleaned || tags.value.includes(cleaned)) return
+  const next = [...tags.value, cleaned]
+  tags.value = next
+  persistReadingMeta({ tags: next })
+}
+
+function setReadingColor(nextColor: NoteColor) {
+  if (color.value === nextColor) return
+  color.value = nextColor
+  persistReadingMeta({ color: nextColor })
+}
+
+function toggleReadingCloze() {
+  const next = !cloze.value
+  cloze.value = next
+  persistReadingMeta({ cloze: next })
+}
+
 function submitSave() {
   return action(
     () => props.save(draft.value, { color: color.value, style: style.value, tags: tags.value, cloze: cloze.value }),
@@ -84,8 +133,22 @@ function submitSave() {
   )
 }
 
-watch(editing, val => emit('editing-change', val), { immediate: true })
+watch(editing, val => {
+  if (val) tagPickerOpen.value = false
+  emit('editing-change', val)
+}, { immediate: true })
 watch(busy, val => emit('busy-change', val), { immediate: true })
+watch(
+  () => props.note,
+  next => {
+    if (!next || editing.value) return
+    draft.value = next.content
+    color.value = next.color ?? 'amber'
+    style.value = next.style ?? 'highlight'
+    tags.value = [...(next.tags ?? [])]
+    cloze.value = Boolean(next.cloze)
+  },
+)
 
 function measureQuoteOverflow() {
   const el = quoteEl.value
@@ -356,9 +419,84 @@ defineExpose({
     </template>
 
     <template v-else>
-      <div v-if="tags.length || cloze" class="note-view-tags">
-        <span v-if="cloze" class="tag-pill is-cloze-badge">挖空自测</span>
-        <span v-for="t in tags" :key="t" class="tag-pill">#{{ t }}</span>
+      <div v-if="note" class="note-reading-meta-bar" aria-label="便利贴标签与属性">
+        <div class="note-reading-meta-row">
+          <div class="note-reading-tags-group">
+            <span v-for="t in tags" :key="t" class="note-reading-tag-pill">
+              <span>#{{ t }}</span>
+              <button
+                type="button"
+                class="note-reading-tag-remove"
+                :aria-label="`移除标签 ${t}`"
+                title="移除标签"
+                @click="removeReadingTag(t)"
+              >
+                ×
+              </button>
+            </span>
+            <button
+              type="button"
+              class="note-reading-tag-add"
+              :class="{ active: tagPickerOpen }"
+              :aria-expanded="tagPickerOpen"
+              @click="toggleReadingTagPicker"
+            >
+              + 标签
+            </button>
+          </div>
+          <div class="note-reading-quick-props">
+            <div class="toolbar-swatches note-reading-swatches" role="group" aria-label="快捷改色">
+              <button
+                v-for="c in NOTE_COLORS"
+                :key="c.id"
+                type="button"
+                class="hl-swatch-btn"
+                :data-color="c.id"
+                :class="{ active: color === c.id }"
+                :aria-pressed="color === c.id"
+                :aria-label="`改为${c.label}`"
+                :title="`${c.label} · ${c.hint}`"
+                @click="setReadingColor(c.id)"
+              />
+            </div>
+            <button
+              type="button"
+              class="note-reading-cloze-btn"
+              :class="{ active: cloze }"
+              :aria-pressed="cloze"
+              title="开启自测模式时自动遮罩该选区"
+              @click="toggleReadingCloze"
+            >
+              <AppIcon name="eye-off" :size="12" />
+              <span>挖空自测</span>
+            </button>
+          </div>
+        </div>
+        <div v-if="tagPickerOpen" class="note-reading-tag-picker" role="group" aria-label="选择或添加标签">
+          <div class="note-reading-tag-presets">
+            <button
+              v-for="t in SUGGESTED_TAGS"
+              :key="t"
+              type="button"
+              class="tag-chip"
+              :class="{ active: tags.includes(t) }"
+              :aria-pressed="tags.includes(t)"
+              @click="toggleReadingTag(t)"
+            >
+              #{{ t }}
+            </button>
+          </div>
+          <input
+            ref="readingTagInputRef"
+            v-model="readingCustomTag"
+            type="text"
+            class="note-reading-tag-input"
+            aria-label="自定义标签"
+            placeholder="输入标签，回车添加"
+            @keydown.enter.prevent="addReadingCustomTag"
+            @keydown.esc.stop="tagPickerOpen = false"
+          />
+        </div>
       </div>
       <div class="passage-note-view" title="双击进入编辑" @dblclick="enterEdit">
         <NoteBody :content="draft" />
