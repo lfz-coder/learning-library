@@ -343,3 +343,137 @@ test('all 12 reading themes switch cleanly in the 3x4 grid and persist after rel
   await page.getByRole('button', { name: '恢复默认设置' }).click()
   await expect(page.locator('.reading-app')).toHaveAttribute('data-theme', 'paper')
 })
+
+test('display formula quotes with aligned and tag render via KaTeX in cards, sticky sheet, and legacy bare LaTeX notes', async ({ page, request }) => {
+  const rawFormula = [
+    '\\begin{aligned}',
+    '\\mathop{\\mathrm{minimize}}_f \\; &\\frac{1}{n} \\sum_{i=1}^n \\beta_i\\, l(f(\\mathbf{x}^{(i)}), y^{(i)}), \\\\',
+    '\\textrm{where } &\\beta_i = \\frac{p_T(\\mathbf{x}^{(i)})}{p_S(\\mathbf{x}^{(i)})}.',
+    '\\end{aligned}',
+    '\\tag{3.6.3}',
+  ].join('\n')
+
+  await page.goto('/')
+  let createdChapterUrl = ''
+  const legacyNoteId = 'legacy-bare-latex-quote-363'
+  try {
+    // Create a chapter containing a display equation with aligned + \tag{3.6.3}
+    await openNewChapterEditor(page)
+    await page.getByLabel('章节标题').fill('公式批注渲染回归')
+    await page.getByLabel('章节正文', { exact: true }).fill(`$$\n${rawFormula}\n$$`)
+    const saveChapterResp = page.waitForResponse(
+      r => r.request().method() === 'POST' && /\/api\/library\/[^/]+\/chapters$/.test(new URL(r.url()).pathname),
+    )
+    await page.getByRole('button', { name: '保存章节' }).click()
+    const createdResp = await saveChapterResp
+    const createPath = new URL(createdResp.url()).pathname
+    const sourceId = decodeURIComponent(createPath.split('/')[3] || 'demo')
+    const createdMeta = (await createdResp.json()) as { id?: string }
+    const pageId = createdMeta.id || ''
+    expect(pageId).toBeTruthy()
+    createdChapterUrl = `${createPath}/${encodeURIComponent(pageId)}`
+
+    await expect(page.locator('.snapshot .katex-display')).toBeVisible()
+
+    // Enable formula object annotation in Reading Settings
+    await page.getByRole('button', { name: '阅读设置' }).click()
+    await page.getByRole('group', { name: '对象批注类型' }).getByRole('button', { name: '公式', exact: true }).click()
+    await page.getByRole('button', { name: '阅读设置' }).click()
+
+    // Hover display equation and click 批注此对象
+    await page.locator('.snapshot .katex-display').first().hover()
+    await page.getByRole('button', { name: '批注此对象' }).click()
+
+    const sheet = page.locator('.sticky-sheet-shell')
+    await expect(sheet).toBeVisible()
+
+    // Edit state: header bar stays single-line with KaTeX + (3.6.3) badge and no raw LaTeX
+    const headerSummary = sheet.locator('.sticky-sheet-quote-summary')
+    await expect(headerSummary.locator('.katex')).toBeVisible()
+    await expect(headerSummary.locator('.quote-math-tag')).toHaveText('(3.6.3)')
+    await expect(headerSummary.locator('.quote-object-chip')).toHaveCount(0)
+    expect(await headerSummary.innerText()).not.toContain('\\begin{aligned}')
+    const headerBox = await sheet.locator('.sticky-sheet-header').boundingBox()
+    expect(headerBox?.height ?? 999).toBeLessThan(60)
+
+    // Edit state: quote block inside sheet renders full display KaTeX
+    const quoteCard = sheet.locator('.passage-quote-card')
+    await expect(quoteCard.locator('.katex-display .katex')).toBeVisible()
+    await expect(quoteCard.locator('.quote-object-chip')).toHaveCount(0)
+    expect(await quoteCard.innerText()).not.toContain('\\begin{aligned}')
+
+    await sheet.getByRole('textbox', { name: '便利贴内容' }).fill('加权经验风险最小化')
+    await sheet.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+
+    // Also seed a legacy note with bare LaTeX quote (no 〔...〕 wrapper)
+    const now = new Date().toISOString()
+    const seedResp = await request.post('/api/notes', {
+      data: {
+        note: {
+          id: legacyNoteId,
+          source_id: sourceId,
+          page_id: pageId,
+          page_title: '公式批注渲染回归',
+          quote: rawFormula,
+          content: '历史裸 LaTeX 批注兼容验证',
+          color: 'sky',
+          style: 'highlight',
+          tags: [],
+          cloze: false,
+          created_at: now,
+          updated_at: now,
+        },
+      },
+    })
+    expect(seedResp.ok()).toBeTruthy()
+
+    await page.reload()
+    await page.getByRole('button', { name: '公式批注渲染回归', exact: true }).click()
+    await page.getByRole('tab', { name: /标注/ }).click()
+
+    const cards = page.locator('.companion-rail .annotation-card')
+    await expect(cards).toHaveCount(2)
+
+    for (let i = 0; i < 2; i++) {
+      const card = cards.nth(i)
+      const quote = card.locator('.annotation-quote')
+      await expect(quote.locator('.katex-display .katex')).toBeVisible()
+      await expect(quote.locator('.quote-object-chip')).toHaveCount(0)
+      const quoteVisibleText = await quote.innerText()
+      expect(quoteVisibleText).not.toContain('\\begin{aligned}')
+      expect(quoteVisibleText).not.toContain('\\tag{3.6.3}')
+
+      // Verify card does not horizontally overflow and tag does not overlap equation base
+      const metrics = await card.evaluate(el => {
+        const htmlEl = el as HTMLElement
+        const base = el.querySelector('.annotation-quote .katex-base')?.getBoundingClientRect()
+        const tag = el.querySelector('.annotation-quote .katex-tag')?.getBoundingClientRect()
+        const tagOverlapsBase = !!(base && tag && tag.left < base.right - 1)
+        return {
+          scrollWidth: htmlEl.scrollWidth,
+          clientWidth: htmlEl.clientWidth,
+          tagOverlapsBase,
+        }
+      })
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1)
+      expect(metrics.tagOverlapsBase).toBeFalsy()
+    }
+
+    // Click legacy bare-LaTeX card and verify StickyNoteSheet reading mode renders KaTeX cleanly
+    await cards.filter({ hasText: '历史裸 LaTeX 批注兼容验证' }).click()
+    await expect(sheet).toBeVisible()
+    await expect(sheet.locator('.sticky-sheet-quote-summary .katex')).toBeVisible()
+    await expect(sheet.locator('.sticky-sheet-quote-summary .quote-object-chip')).toHaveCount(0)
+    expect(await sheet.locator('.sticky-sheet-quote-summary').innerText()).not.toContain('\\begin{aligned}')
+    await expect(sheet.locator('.passage-quote-card .katex-display .katex')).toBeVisible()
+    await expect(sheet.locator('.passage-quote-card .quote-object-chip')).toHaveCount(0)
+    expect(await sheet.locator('.passage-quote-card').innerText()).not.toContain('\\begin{aligned}')
+    await sheet.getByRole('button', { name: '关闭便利贴' }).click()
+  } finally {
+    await request.delete(`/api/notes/${encodeURIComponent(legacyNoteId)}`).catch(() => null)
+    if (createdChapterUrl) {
+      await request.delete(createdChapterUrl, { data: {} }).catch(() => null)
+    }
+  }
+})

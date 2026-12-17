@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { uploadMedia } from '../lib/noteStorage'
 import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { useConfirm } from '../composables/useConfirm'
-import type { NoteColor, NoteStyle, SelectionNote } from '../types/library'
+import type { NoteColor, NoteStyle, SelectionAnchor, SelectionNote } from '../types/library'
 import type { NoteSaveOptions } from '../composables/useSelectionNotes'
 import FormulaTools from './FormulaTools.vue'
 import NoteBody from './NoteBody.vue'
@@ -13,6 +13,7 @@ import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
   quote: string
+  anchor?: SelectionAnchor | null
   edit: boolean
   note?: SelectionNote
   variant?: string
@@ -288,7 +289,7 @@ defineExpose({
         <span class="annotation-variant-badge">{{ variant }}</span>
       </div>
       <blockquote ref="quoteEl" :class="{ clamped: !quoteExpanded }">
-        <QuoteText :quote="quote" />
+        <QuoteText :quote="quote" :anchor="anchor ?? note?.anchor" variant="default" />
       </blockquote>
       <button
         v-if="quoteOverflow || quoteExpanded"

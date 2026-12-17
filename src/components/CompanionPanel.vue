@@ -441,7 +441,7 @@ async function clearNote() {
                 </button>
               </span>
             </div>
-            <span class="annotation-quote" :data-color="n.color || 'amber'"><QuoteText :quote="n.quote" /></span>
+            <span class="annotation-quote" :data-color="n.color || 'amber'"><QuoteText :quote="n.quote" :anchor="n.anchor" variant="card" /></span>
             <div v-if="n.content.trim()" class="annotation-snippet">
               <NoteBody :content="n.content" compact />
             </div>

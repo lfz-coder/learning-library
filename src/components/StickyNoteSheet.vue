@@ -35,6 +35,7 @@ const isEditing = ref(false)
 const isBusy = ref(false)
 
 const activeQuote = computed(() => props.draft?.passage?.quote ?? props.draft?.note?.quote ?? '')
+const activeAnchor = computed(() => props.draft?.passage?.anchor ?? props.draft?.note?.anchor ?? null)
 const activeVariant = computed(() => (props.draft?.note ? props.noteVariants?.[props.draft.note.id] : undefined))
 
 const currentIndex = computed(() => {
@@ -115,7 +116,7 @@ function updateDraftMeta(patch: Partial<Pick<SelectionNote, 'color' | 'style' | 
     <template #header-left>
       <span v-if="draft && !draft.note" class="sticky-sheet-badge">新建便利贴</span>
       <span class="sticky-sheet-quote-summary">
-        <QuoteText :quote="activeQuote" />
+        <QuoteText :quote="activeQuote" :anchor="activeAnchor" variant="single-line" />
       </span>
       <button
         v-if="draft?.note"
@@ -197,6 +198,7 @@ function updateDraftMeta(patch: Partial<Pick<SelectionNote, 'color' | 'style' | 
       :key="draft.key"
       embedded
       :quote="activeQuote"
+      :anchor="activeAnchor"
       :edit="Boolean(draft.passage || draft.edit)"
       :note="draft.note"
       :variant="activeVariant"
