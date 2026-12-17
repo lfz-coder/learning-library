@@ -21,6 +21,8 @@ const props = defineProps<{
   progress: number
   notes: SelectionNote[]
   activeNoteId?: string | null
+  importingChapter?: boolean
+  chapterImportStatus?: string
   followLink: (url: URL) => boolean
 }>()
 
@@ -32,6 +34,7 @@ const emit = defineEmits<{
   'select-page': [page: ContentPage]
   'mark-done': []
   'new-chapter': []
+  'import-chapter': []
   'start-import': []
   'reupload': []
   'retry-import': [taskId: string]
@@ -232,11 +235,27 @@ defineExpose({ scrollToNote, scrollToHeading })
       </template>
       <template v-else>
         <h2>开始你的学习与写作</h2>
-        <p>从左侧章节目录选择一篇文章阅读，或者直接新建自己的第一个章节。</p>
-        <button type="button" class="btn-primary" @click="emit('new-chapter')">
-          <AppIcon name="plus" :size="15" />
-          <span>新增章节</span>
-        </button>
+        <p>新建空白章节开始撰写，或直接将本地文档批量导入为当前资料源的章节。</p>
+        <div class="empty-stage-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="importingChapter"
+            @click="emit('new-chapter')"
+          >
+            <AppIcon name="plus" :size="15" />
+            <span>新建空白章节</span>
+          </button>
+          <button
+            type="button"
+            class="btn"
+            :disabled="importingChapter"
+            @click="emit('import-chapter')"
+          >
+            <AppIcon name="upload" :size="15" />
+            <span>{{ importingChapter ? (chapterImportStatus || '正在导入文档…') : '导入本地文档' }}</span>
+          </button>
+        </div>
       </template>
     </div>
   </div>

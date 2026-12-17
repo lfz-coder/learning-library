@@ -317,7 +317,8 @@ class AssetCollector:
     """Content-addressed copies of inline images and files shipped beside the HTML."""
 
     def __init__(self, folder: Path, store: TaskStore, task_id: str, source_id: str, filename: str,
-                 resources: dict[str, bytes], *, staging: Path | None = None):
+                 resources: dict[str, bytes], *, staging: Path | None = None,
+                 asset_url_prefix: str = "../"):
         self.folder = folder
         self.store = store
         self.task_id = task_id
@@ -325,6 +326,7 @@ class AssetCollector:
         self.filename = filename
         self.resources = resources
         self.staging = Path(staging).resolve() if staging is not None else None
+        self.asset_url_prefix = asset_url_prefix
         self._records: dict[str, dict[str, Any]] = {}
         self._refs: list[str] = []
 
@@ -341,8 +343,9 @@ class AssetCollector:
                 self.store.add_diagnostic(self.task_id, "warning", "file_asset_missing",
                                           f"无法解析图片引用：{value[:200]}", {"src": value[:200]})
             return value
-        # Pages live in ``pages/``, so the attribute has to climb one level like the crawler's.
-        return f"../{self._register(data, mime, origin)}"
+        # Pages live in ``pages/`` by default (``../assets/...``), while chapter
+        # edits use app-absolute ``/content/<sourceId>/assets/...`` URLs.
+        return f"{self.asset_url_prefix}{self._register(data, mime, origin)}"
 
     def markdown_url(self, value: str) -> str | None:
         """Resolve one Markdown image reference to an app-absolute URL, or None to keep it."""
@@ -506,6 +509,10 @@ class DocumentPublisher:
             if src and (src.startswith(("data:", "http:", "https:", "//", "#")) or urlsplit(src).scheme):
                 continue
             if src:
+                if src.startswith("/content/"):
+                    content_rel = unquote(src.removeprefix("/content/").lstrip("/"))
+                    if (self.root / content_rel).is_file():
+                        continue
                 relative = src.removeprefix("../")
                 if (folder / "pages" / src).is_file() or (folder / relative).is_file():
                     continue
@@ -575,6 +582,156 @@ class FileImportService:
                 return False
             time.sleep(0.01)
         return True
+
+    def import_chapter(self, source_id: str, payload: dict, chapters) -> dict[str, Any]:
+        """Convert one local document and persist it as a new chapter inside ``source_id``."""
+        if not self.store.get_source(source_id) or self.store.is_archived(source_id):
+            raise LookupError("资料源不存在或已移入回收站")
+        if not isinstance(payload, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        filename = self._filename(payload.get("filename"))
+        ext = extension_of(filename)
+        if payload.get("target") is not None:
+            target = self._target(payload.get("target"), ext)
+        else:
+            target = "md" if ext in ("md", "markdown", "docx") else "html"
+        data = self._decode(payload.get("data"))
+        if not data:
+            raise ValueError("文件内容为空")
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise ValueError(f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限")
+
+        explicit_title = payload.get("title")
+        if explicit_title is not None and not isinstance(explicit_title, str):
+            raise ValueError("章节标题应为文本")
+        parent_id = payload.get("parentId")
+        if parent_id == "":
+            parent_id = None
+        if parent_id is not None and not isinstance(parent_id, str):
+            raise ValueError("上级目录 ID 应为文本")
+        after_id = payload.get("afterId")
+        if after_id == "":
+            after_id = None
+        if after_id is not None and not isinstance(after_id, str):
+            raise ValueError("排序锚点 ID 应为文本")
+
+        with self.store.db() as conn:
+            existing_pages = chapters.catalog(source_id, conn)
+        if parent_id is not None and (parent_id not in existing_pages or existing_pages[parent_id].get("deleted")):
+            raise ValueError("上级目录不存在")
+
+        staged = self._stage(filename, data)
+        md_staging: Path | None = None
+        try:
+            document, markdown, md_staging = self._convert_chapter_document(filename, staged, ext, target)
+            raw_html = document.html.decode("utf-8", "replace") if isinstance(document.html, bytes) else str(document.html)
+            soup = BeautifulSoup(raw_html, "html.parser")
+            chapter_title = self._extract_chapter_title(explicit_title, filename, markdown=markdown, soup=soup)
+            for tag in soup.select(_REMOVED_TAGS):
+                tag.decompose()
+            body = soup.body if soup.body is not None else soup
+
+            folder = self.root / source_id
+            import_id = f"chapter-import-{uuid.uuid4()}"
+            assets = AssetCollector(
+                folder, self.store, import_id, source_id, filename,
+                dict(document.resources or {}), staging=md_staging,
+                asset_url_prefix=f"/content/{source_id}/",
+            )
+            rewrite_attributes(list(asset_attributes(body)), assets.localize)
+            self.publisher._drop_unusable_images(body, folder, import_id)
+            fragment = body.decode_contents().strip()
+            if not fragment:
+                raise ValueError("转换结果没有正文内容")
+            body_markdown = assets.rewrite_markdown(markdown) if markdown is not None else None
+            refs = assets.commit()
+            chapter_body = markdown_wrapper(body_markdown, fragment) if body_markdown is not None else fragment
+
+            effective_after_id = after_id
+            if effective_after_id is None:
+                visible = chapters.list(source_id)["pages"]
+                siblings = [page for page in visible if page.get("parentId") == parent_id]
+                if siblings:
+                    effective_after_id = siblings[-1]["id"]
+
+            created = chapters.change(source_id, None, "create", {
+                "title": chapter_title,
+                "parentId": parent_id,
+                "afterId": effective_after_id,
+                "body": chapter_body,
+            })
+            return {
+                "pageId": created["id"],
+                "id": created["id"],
+                "sourceId": source_id,
+                "title": chapter_title,
+                "parentId": parent_id,
+                "format": "md" if body_markdown is not None else "html",
+                "assetCount": len(refs),
+            }
+        finally:
+            if md_staging is not None:
+                shutil.rmtree(md_staging, ignore_errors=True)
+            self._discard(staged)
+
+    def _convert_chapter_document(self, filename: str, staged: Path, ext: str, target: str
+                                  ) -> tuple[ConvertedDocument, str | None, Path | None]:
+        if ext in _HTML_EXTENSIONS and target == "html":
+            return ConvertedDocument(staged.read_bytes(), {}, {}), None, None
+        if target == "md":
+            if ext in _MARKDOWN_EXTENSIONS:
+                markdown = staged.read_text(encoding="utf-8", errors="replace")
+                resources: dict[str, bytes] = {}
+            else:
+                converted = self.converter_class().convert(staged, "md")
+                markdown = converted.html.decode("utf-8", "replace")
+                resources = converted.resources
+            if not markdown.strip():
+                raise ValueError("转换结果没有正文内容")
+            self.uploads.mkdir(parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(prefix="mdstage-", dir=str(self.uploads)))
+            try:
+                stem = Path(filename).stem or "document"
+                source = staging / f"{stem}.md"
+                source.write_text(markdown, encoding="utf-8")
+                for name, blob in resources.items():
+                    path = staging / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(blob)
+                rendered = self.converter_class().convert(source, "html")
+            except Exception:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
+            return rendered, markdown, staging
+        return self.converter_class().convert(staged, target), None, None
+
+    @staticmethod
+    def _extract_chapter_title(explicit_title: str | None, filename: str, *,
+                               markdown: str | None = None, soup: BeautifulSoup | None = None) -> str:
+        if explicit_title and explicit_title.strip():
+            return explicit_title.strip()[:120]
+        if markdown:
+            in_fence = False
+            for raw_line in markdown.replace("\r\n", "\n").splitlines():
+                line = raw_line.strip()
+                if line.startswith(("```", "~~~")):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                match = re.match(r"^#\s+(.+?)\s*#*$", line)
+                if match:
+                    cleaned = re.sub(r"[`*_~]+", "", match.group(1)).strip()
+                    if cleaned:
+                        return cleaned[:120]
+        if soup is not None:
+            for selector in ("h1", "title"):
+                node = soup.find(selector)
+                if node is not None:
+                    text = re.sub(r"\s+", " ", node.get_text(" ", strip=True)).strip()
+                    if text:
+                        return text[:120]
+        return (Path(filename).stem or filename).strip()[:120]
 
     @staticmethod
     def _filename(value: Any) -> str:

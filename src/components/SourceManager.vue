@@ -234,7 +234,7 @@ const addMenuItems = computed<ActionMenuItem[]>(() => [
   {
     id: 'upload-local',
     label: uploading.value ? '上传中…' : '上传本地文档',
-    description: '支持 PDF / DOCX / EPUB / MD / HTML 等格式',
+    description: '将文档导入为独立新资料源（支持 PDF / DOCX / EPUB / MD / HTML）',
     icon: 'upload',
     disabled: uploading.value,
     onSelect: () => uploadInput.value?.click(),

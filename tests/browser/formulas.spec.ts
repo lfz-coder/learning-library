@@ -1,8 +1,16 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
+
+async function openNewChapterEditor(page: Page) {
+  const btn = page.locator('.rail-search-row').getByRole('button', { name: '新增章节' })
+  await btn.click()
+  if ((await btn.getAttribute('aria-haspopup')) === 'menu') {
+    await page.getByRole('menuitem', { name: /新建空白章节/ }).click()
+  }
+}
 
 test('formula palette inserts at the caret, markdown preserves LaTeX underscores, and theme/size preferences persist', async ({ page }) => {
   await page.goto('/')
-  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  await openNewChapterEditor(page)
   await page.getByLabel('章节标题').fill('公式草稿')
   const body = page.getByLabel('章节正文', { exact: true })
   await body.click()
@@ -120,7 +128,7 @@ test('an imported formula can be replaced and the HTML source editor round-trips
 
 test('smart editor auto-pairs $, upgrades $$, completes \\LaTeX with live preview, and supports /slash commands', async ({ page }) => {
   await page.goto('/')
-  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  await openNewChapterEditor(page)
   const body = page.getByLabel('章节正文', { exact: true })
   await body.click()
 
@@ -174,7 +182,7 @@ test('smart editor auto-pairs $, upgrades $$, completes \\LaTeX with live previe
 
 test('multiline pasted Markdown math renders after blur and keeps following text and code literal', async ({ page }) => {
   await page.goto('/')
-  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  await openNewChapterEditor(page)
   const body = page.getByLabel('章节正文', { exact: true })
   const source = [
     String.raw`多行公式：\(\mathrm{SE}(\epsilon_{\mathcal D}(f))`,
@@ -197,7 +205,7 @@ test('multiline pasted Markdown math renders after blur and keeps following text
 
 test('inline code with math delimiters stays literal while multiline math renders', async ({ page }) => {
   await page.goto('/')
-  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  await openNewChapterEditor(page)
   const body = page.getByLabel('章节正文', { exact: true })
   const source = [
     '行内命令：`echo $a + $b`、环境变量 `$HOME` 和 `$PATH`、字面量 `\\(x\\)`。',
@@ -223,7 +231,7 @@ test('long display math stays intact in a narrow reading pane and scrolls locall
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
   await page.getByRole('button', { name: '章节目录' }).click()
-  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  await openNewChapterEditor(page)
   await page.getByLabel('章节标题').fill('长公式显示')
   const body = page.getByLabel('章节正文', { exact: true })
   const formula = String.raw`$$\mathrm{SE}(\epsilon_{\mathcal D}(f)) = \sqrt{2\log(2/\delta)} \le \sqrt{2\log(2/\delta)} = \frac{\sum_{i=1}^{n} \left(x_i - \bar{x}\right)^2}{\sqrt{n}} \le \sqrt{\frac{2\log(2/\delta)}{n}}$$`

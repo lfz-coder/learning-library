@@ -965,8 +965,17 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 }
 .rail-top { padding: 12px 12px 10px; display: grid; gap: 10px; border-bottom: 1px solid var(--line); }
 .rail-search-row { display: flex; align-items: center; gap: 8px; }
-.rail-search-row > button { height: 34px; width: 34px; padding: 0; flex: none; }
+.rail-search-row > button,
+.rail-search-row > .action-menu > button { height: 34px; width: 34px; padding: 0; flex: none; }
 .rail-search-row .search-box { flex: 1; }
+.chapter-import-status {
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .search-box { position: relative; flex: none; display: flex; align-items: center; }
 .search-box .app-icon { position: absolute; left: 10px; color: var(--subtle); pointer-events: none; }
 .search-box input { width: 100%; height: 34px; padding: 6px 10px 6px 32px; font-size: 13px; border-radius: 7px; }
@@ -1668,6 +1677,15 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   padding: 24px;
 }
 .empty-stage h2 { margin: 0; color: var(--ink-strong); font: 600 20px var(--serif); }
+.empty-stage p { margin: 0; line-height: 1.65; }
+.empty-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 6px;
+}
 
 /* =========================================================
    Right Study Companion Panel (TOC / Notes / Annotations)
@@ -3248,7 +3266,8 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 .btn-danger,
 .btn-icon,
 .formula-trigger,
-.rail-search-row > button {
+.rail-search-row > button,
+.rail-search-row > .action-menu > button {
   transform: translate3d(var(--mag-x, 0px), var(--mag-y, 0px), 0);
   transition:
     transform 0.26s cubic-bezier(0.22, 1.28, 0.36, 1),
@@ -3262,7 +3281,8 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 .btn-danger.is-mag-pull,
 .btn-icon.is-mag-pull,
 .formula-trigger.is-mag-pull,
-.rail-search-row > button.is-mag-pull {
+.rail-search-row > button.is-mag-pull,
+.rail-search-row > .action-menu > button.is-mag-pull {
   transition:
     transform 0.1s cubic-bezier(0.22, 1, 0.36, 1),
     background 0.15s ease,

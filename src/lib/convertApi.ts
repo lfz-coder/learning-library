@@ -115,6 +115,36 @@ export function startExportConvert(input: ExportConvertInput): Promise<ConvertJo
   return postJson<ConvertJob>('/api/export/convert', input, '提交导出失败')
 }
 
+export interface ImportedChapterResult {
+  pageId: string
+  id: string
+  sourceId: string
+  title: string
+  parentId: string | null
+  format: 'md' | 'html'
+  assetCount: number
+}
+
+/** Import one local document directly as a new chapter inside an existing source. */
+export async function importChapterFile(
+  sourceId: string,
+  file: File,
+  options?: { parentId?: string | null; afterId?: string | null; title?: string },
+): Promise<ImportedChapterResult> {
+  const data = await fileToDataUrl(file)
+  return postJson<ImportedChapterResult>(
+    `/api/sources/${encodeURIComponent(sourceId)}/chapters/import-file`,
+    {
+      filename: file.name,
+      data,
+      ...(options?.title ? { title: options.title } : {}),
+      ...(options?.parentId !== undefined ? { parentId: options.parentId } : {}),
+      ...(options?.afterId !== undefined ? { afterId: options.afterId } : {}),
+    },
+    '导入本地文档失败',
+  )
+}
+
 export async function fetchFrameworks(sourceId: string): Promise<string[]> {
   const response = await fetch('/api/sources/' + encodeURIComponent(sourceId) + '/frameworks', {
     cache: 'no-store', signal: AbortSignal.timeout(30_000),

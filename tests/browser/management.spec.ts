@@ -10,6 +10,14 @@ async function confirmDialog(page: Page, accept = true) {
   }
 }
 
+async function openNewChapterEditor(page: Page) {
+  const btn = page.locator('.rail-search-row').getByRole('button', { name: '新增章节' })
+  await btn.click()
+  if ((await btn.getAttribute('aria-haspopup')) === 'menu') {
+    await page.getByRole('menuitem', { name: /新建空白章节/ }).click()
+  }
+}
+
 async function openNewSourceForm(page: Page) {
   const addBtn = page.getByRole('button', { name: '添加资料', exact: true })
   await addBtn.click()
@@ -36,7 +44,7 @@ test('manage local sources, quick source switching, chapter hierarchy, dirty gua
   await button('返回阅读').click()
 
   async function create(title: string, body: string, parent?: string) {
-    await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+    await openNewChapterEditor(page)
     await page.getByLabel('章节标题').fill(title)
     await page.getByLabel('章节正文', { exact: true }).fill(body)
     if (parent) {

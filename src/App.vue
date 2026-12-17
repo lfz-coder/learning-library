@@ -7,7 +7,7 @@ import { api } from './lib/request'
 import { catalogUpdate } from './lib/importStatus'
 import { chapterUrl } from './lib/catalog'
 import { downloadExport, exportChapterUrl, exportSourceUrl } from './lib/exportDownload'
-import { fetchFormats } from './lib/convertApi'
+import { fetchFormats, importChapterFile, type ImportedChapterResult } from './lib/convertApi'
 import { acceptFromSources, defaultUploadTarget, emptyCapabilities, extFromMime, type ConvertCapabilities } from './lib/convertFormats'
 import { useExportPopover } from './composables/useExportPopover'
 import { useFileDropConvert } from './composables/useFileDropConvert'
@@ -29,6 +29,7 @@ import ConfirmDialog from './components/ConfirmDialog.vue'
 import FileDropCard from './components/FileDropCard.vue'
 import ToastStack from './components/ToastStack.vue'
 import AppIcon from './components/AppIcon.vue'
+import AppActionMenu, { type ActionMenuItem } from './components/AppActionMenu.vue'
 import OutlineList, { type OutlineItem } from './components/OutlineList.vue'
 
 const ChapterEditor = defineAsyncComponent(() => import('./components/ChapterEditor.vue'))
@@ -286,6 +287,86 @@ const showExportEntry = computed(() => !!activeId.value || convertEnabled.value)
 const convertSources = computed(() => convertCapabilities.value?.sources ?? [])
 const uploadInput = ref<HTMLInputElement>()
 const uploadAccept = computed(() => acceptFromSources(convertSources.value))
+const chapterImportInput = ref<HTMLInputElement>()
+const importingChapters = ref(false)
+const chapterImportStatus = ref('')
+const chapterImportAccept = computed(() =>
+  acceptFromSources(
+    convertSources.value.length
+      ? convertSources.value
+      : ['docx', 'pdf', 'epub', 'hwpx', 'md', 'markdown', 'html', 'htm'],
+  ),
+)
+
+const chapterAddMenuItems = computed<ActionMenuItem[]>(() => [
+  {
+    id: 'create-blank-chapter',
+    label: '新建空白章节',
+    description: '手写或粘贴 Markdown 创建新章节',
+    icon: 'edit',
+    disabled: importingChapters.value,
+    onSelect: () => openCreateChapter(),
+  },
+  {
+    id: 'import-local-chapter',
+    label: importingChapters.value ? (chapterImportStatus.value || '正在导入文档…') : '导入本地文档为章节',
+    description: '支持 PDF / DOCX / EPUB / MD / HTML 等，可多选',
+    icon: 'upload',
+    disabled: importingChapters.value,
+    onSelect: () => { void triggerChapterImport() },
+  },
+])
+
+async function triggerChapterImport() {
+  if (importingChapters.value || !activeId.value) return
+  if (!(await guardDirty())) return
+  chapterImportInput.value?.click()
+}
+
+async function onChapterFilesPicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  const targetSourceId = activeId.value
+  if (!files.length || !targetSourceId || importingChapters.value) return
+  importingChapters.value = true
+  const imported: ImportedChapterResult[] = []
+  const errors: string[] = []
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i]
+      chapterImportStatus.value = files.length > 1
+        ? `正在导入 ${i + 1}/${files.length}…`
+        : '正在导入文档…'
+      try {
+        imported.push(await importChapterFile(targetSourceId, file))
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : '导入失败'
+        errors.push(`${file.name}：${msg}`)
+      }
+    }
+    if (imported.length) {
+      authoring.value = null
+      noteExpanded.value = false
+      editorDirty.value = false
+      exportPopover.invalidateFrameworks(targetSourceId)
+      if (activeId.value === targetSourceId) {
+        await library.load(targetSourceId, imported[0].pageId)
+        centerStage.value?.scrollTo({ top: 0, behavior: 'auto' })
+      }
+      if (errors.length) {
+        showToast(`已导入 ${imported.length} 篇章节，${errors.length} 篇失败（${errors[0]}）`, 'error')
+      } else {
+        showToast(`已导入 ${imported.length} 篇章节`, 'success')
+      }
+    } else if (errors.length) {
+      showToast(errors[0], 'error')
+    }
+  } finally {
+    importingChapters.value = false
+    chapterImportStatus.value = ''
+  }
+}
 
 async function onUploaded(sourceId: string) {
   await refreshSources()
@@ -653,19 +734,21 @@ watch(tasks, (next, previous) => {
                   <AppIcon name="search" :size="13" />
                   <input v-model="query" type="search" aria-label="搜索章节" placeholder="搜索章节…" />
                 </div>
-                <button
-                  type="button"
-                  class="btn-primary btn-sm"
+                <AppActionMenu
+                  :items="chapterAddMenuItems"
+                  icon="plus"
+                  variant="primary"
+                  size="sm"
+                  align="left"
+                  :menu-width="244"
                   aria-label="新增章节"
-                  title="新增章节"
-                  :disabled="!activeId || loading"
-                  @click="openCreateChapter()"
-                >
-                  <AppIcon name="plus" :size="14" />
-                </button>
+                  title="新增章节或导入本地文档"
+                  :disabled="!activeId || loading || importingChapters"
+                />
               </div>
               <div class="rail-meta">
-                <span>{{ filtered.length }} 个条目</span>
+                <span v-if="importingChapters" class="chapter-import-status" role="status">{{ chapterImportStatus || '正在导入文档…' }}</span>
+                <span v-else>{{ filtered.length }} 个条目</span>
                 <button
                   v-if="chapterTrash.length"
                   type="button"
@@ -744,6 +827,8 @@ watch(tasks, (next, previous) => {
               :progress="pageState?.progress || 0"
               :notes="pageNotes"
               :active-note-id="annotationDraft?.note?.id ?? null"
+              :importing-chapter="importingChapters"
+              :chapter-import-status="chapterImportStatus"
               :follow-link="library.followLink"
               @annotate="handleAnnotate"
               @open-note="handleOpenNote($event, false)"
@@ -752,6 +837,7 @@ watch(tasks, (next, previous) => {
               @select-page="choosePage"
               @mark-done="updateState({ progress: 100 }); showToast('已标记为完成学习', 'success')"
               @new-chapter="openCreateChapter()"
+              @import-chapter="triggerChapterImport()"
               @start-import="activeId && runImport(activeId)"
               @reupload="uploadInput?.click()"
               @retry-import="retryTask"
@@ -831,6 +917,18 @@ watch(tasks, (next, previous) => {
       aria-hidden="true"
       tabindex="-1"
       @change="onUploadPicked"
+    />
+
+    <input
+      ref="chapterImportInput"
+      type="file"
+      multiple
+      :accept="chapterImportAccept"
+      style="display: none"
+      aria-label="导入本地文档为章节"
+      aria-hidden="true"
+      tabindex="-1"
+      @change="onChapterFilesPicked"
     />
 
     <ConfirmDialog />

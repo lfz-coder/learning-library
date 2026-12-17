@@ -24,7 +24,7 @@ from .exporter import (
     source_frameworks,
 )
 from .framework_scope import FrameworkSelectionRequired
-from .file_import import FileImportService
+from .file_import import FileImportService, FileeError
 from .management import manage
 from .live_preview import live_preview
 from .import_control import BrowserSessionError
@@ -236,10 +236,36 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(413, {"error": str(exc)})
         return True
 
+    def handle_chapter_import(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if method != "POST" or not path.startswith("/api/sources/") or not path.endswith("/chapters/import-file"):
+            return False
+        parts = [unquote(part) for part in path.strip("/").split("/") if part]
+        if len(parts) != 5 or parts[:2] != ["api", "sources"] or parts[3:] != ["chapters", "import-file"]:
+            return False
+        source_id = parts[2]
+        try:
+            result = FILE_IMPORTS.import_chapter(source_id, self.read_json(), CHAPTERS)
+            invalidate_source_frameworks_cache(source_id)
+            self.send_json(201, result)
+        except PayloadTooLarge as exc:
+            self.send_json(413, {"error": str(exc)})
+        except LookupError as exc:
+            self.send_json(404, {"error": str(exc)})
+        except ChapterConflict as exc:
+            self.send_json(409, {"error": str(exc)})
+        except FileeError as exc:
+            self.send_json(422, {"error": str(exc)})
+        except (KeyError, TypeError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+        return True
+
     def do_POST(self) -> None:
         if self.handle_import("POST"):
             return
         if self.handle_convert("POST"):
+            return
+        if self.handle_chapter_import("POST"):
             return
         if manage(self, "POST", STORE, CHAPTERS, IMPORTS):
             return

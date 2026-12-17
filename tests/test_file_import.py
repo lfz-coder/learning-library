@@ -111,7 +111,10 @@ if source.suffix.lower() in (".md", ".markdown"):
     body = source.read_text(encoding="utf-8")
 
     def to_img(match):
-        return '<img src="file://' + str(source.parent / match.group(1)) + '">'
+        dest = match.group(1)
+        if dest.startswith(("data:", "http:", "https:", "/")):
+            return '<img src="' + dest + '">'
+        return '<img src="file://' + str(source.parent / dest) + '">'
 
     parts = [re.sub(r"!\\[[^\\]]*\\]\\(([^)]+)\\)", to_img, body)]
 else:
@@ -545,6 +548,172 @@ class FileImportRouteTests(unittest.TestCase):
             status, payload = self.call({"filename": "a.txt", "data": "AA=="})
         self.assertEqual(status, 400)
         self.assertIn(".docx", payload["error"])
+
+    def test_chapter_import_route_returns_201_and_invalidates_frameworks_cache(self):
+        created = {"pageId": "page-1", "id": "page-1", "sourceId": "s1", "title": "章节一", "parentId": None, "format": "md", "assetCount": 0}
+        handler = _Handler("/api/sources/s1/chapters/import-file", {"filename": "note.md", "data": "IyDkuK3mloc="})
+        with patch.object(self.server, "FILE_IMPORTS") as service, \
+             patch.object(self.server, "invalidate_source_frameworks_cache") as invalidate:
+            service.import_chapter.return_value = created
+            self.assertTrue(self.server.Handler.handle_chapter_import(handler, "POST"))
+        self.assertEqual(handler.response, (201, created))
+        service.import_chapter.assert_called_once_with("s1", {"filename": "note.md", "data": "IyDkuK3mloc="}, self.server.CHAPTERS)
+        invalidate.assert_called_once_with("s1")
+
+    def test_chapter_import_route_maps_errors_to_4xx(self):
+        for exc, expected in [
+            (LookupError("资料源不存在"), 404),
+            (ValueError("不支持的格式"), 400),
+            (file_import.FileeError("转换失败"), 422),
+        ]:
+            handler = _Handler("/api/sources/missing/chapters/import-file", {"filename": "a.md", "data": "AA=="})
+            with patch.object(self.server, "FILE_IMPORTS") as service:
+                service.import_chapter.side_effect = exc
+                self.assertTrue(self.server.Handler.handle_chapter_import(handler, "POST"))
+            status, body = handler.response
+            self.assertEqual(status, expected)
+            self.assertIn("error", body)
+
+
+class ChapterFileImportTests(unittest.TestCase):
+    """End-to-end chapter-level local document import into an existing source."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "content"
+        self.store = TaskStore(Path(self.tmp.name) / "data" / "tasks.sqlite")
+        self.chapters = Chapters(self.store, self.root)
+        self.imports = ImportQueue(self.store, self.root, workers=1, manual_login=True)
+        self.cli = Path(self.tmp.name) / "fake-filee"
+        self.cli.write_text(FAKE_CLI.replace("__PYTHON__", sys.executable).replace("__MODE__", "ok"))
+        self.cli.chmod(0o755)
+        self.env = patch.dict(os.environ, {"FILEE_CLI": str(self.cli)})
+        self.env.start()
+        convert_formats.reset_cache()
+        self.service = FileImportService(self.store, self.root, self.imports)
+        from server.models import SourceConfig
+        self.source = SourceConfig("local-notes", "个人学习笔记", "", description="本地资料源", kind="book")
+        self.store.save_source(self.source)
+
+    def tearDown(self):
+        self.env.stop()
+        convert_formats.reset_cache()
+        self.tmp.cleanup()
+
+    def test_import_markdown_chapter_with_inline_image_and_heading_title(self):
+        png_bytes = b"\x89PNG\r\n\x1a\nfake-md-png"
+        png_b64 = base64.b64encode(png_bytes).decode()
+        md = f"# 反向传播笔记\n\n正文段落。\n\n![示意图](data:image/png;base64,{png_b64})\n"
+        result = self.service.import_chapter(
+            self.source.id,
+            {"filename": "backprop.md", "data": base64.b64encode(md.encode("utf-8")).decode()},
+            self.chapters,
+        )
+        self.assertEqual(result["title"], "反向传播笔记")
+        self.assertEqual(result["sourceId"], self.source.id)
+        self.assertEqual(result["format"], "md")
+        self.assertEqual(result["assetCount"], 1)
+
+        catalog = self.chapters.list(self.source.id)["pages"]
+        self.assertEqual(len(catalog), 1)
+        self.assertEqual(catalog[0]["id"], result["pageId"])
+
+        digest = hashlib.sha256(png_bytes).hexdigest()
+        asset_path = self.root / self.source.id / "assets" / f"{digest}.png"
+        self.assertTrue(asset_path.is_file())
+        self.assertEqual(asset_path.read_bytes(), png_bytes)
+
+        body = self.chapters.body(self.source.id, result["pageId"])["body"]
+        self.assertIn('class="personal-markdown"', body)
+        self.assertIn(f"/content/{self.source.id}/assets/{digest}.png", body)
+        self.assertNotIn("data:image/png", body)
+
+    def test_import_html_chapter_strips_scripts_and_localizes_assets(self):
+        png_bytes = b"\x89PNG\r\n\x1a\nfake-html-png"
+        png_b64 = base64.b64encode(png_bytes).decode()
+        html = (
+            "<!doctype html><html><head><title>网页标题</title><script>alert(1)</script></head>"
+            f"<body><h1>HTML 导入章节</h1><p>核心正文</p><img src=\"data:image/png;base64,{png_b64}\"></body></html>"
+        )
+        result = self.service.import_chapter(
+            self.source.id,
+            {"filename": "sample.html", "data": base64.b64encode(html.encode("utf-8")).decode()},
+            self.chapters,
+        )
+        self.assertEqual(result["title"], "HTML 导入章节")
+        self.assertEqual(result["format"], "html")
+        self.assertEqual(result["assetCount"], 1)
+
+        digest = hashlib.sha256(png_bytes).hexdigest()
+        asset_path = self.root / self.source.id / "assets" / f"{digest}.png"
+        self.assertTrue(asset_path.is_file())
+
+        body = self.chapters.body(self.source.id, result["pageId"])["body"]
+        self.assertIn("核心正文", body)
+        self.assertNotIn("alert(1)", body)
+        self.assertIn(f"/content/{self.source.id}/assets/{digest}.png", body)
+
+    def test_import_docx_chapter_converts_to_markdown_with_sidecar_image_and_parent(self):
+        parent = self.chapters.change(self.source.id, None, "create", {"title": "父章节", "body": "<p>父</p>"})
+        result = self.service.import_chapter(
+            self.source.id,
+            {
+                "filename": "lecture.docx",
+                "data": base64.b64encode(b"PK\x03\x04fake-docx").decode(),
+                "parentId": parent["id"],
+            },
+            self.chapters,
+        )
+        self.assertEqual(result["title"], "文档标题")
+        self.assertEqual(result["parentId"], parent["id"])
+        self.assertEqual(result["format"], "md")
+        self.assertGreaterEqual(result["assetCount"], 1)
+
+        assets = list((self.root / self.source.id / "assets").iterdir())
+        self.assertEqual(len(assets), 1)
+        body = self.chapters.body(self.source.id, result["pageId"])["body"]
+        self.assertIn('class="personal-markdown"', body)
+        self.assertIn(f"/content/{self.source.id}/assets/{assets[0].name}", body)
+        self.assertNotIn("_files/img0001.png", body)
+
+        pages = self.chapters.list(self.source.id)["pages"]
+        self.assertEqual([p["id"] for p in pages], [parent["id"], result["pageId"]])
+
+    def test_import_chapter_validation_errors(self):
+        # Missing source
+        with self.assertRaises(LookupError):
+            self.service.import_chapter("nonexistent", {"filename": "a.md", "data": "IyBh"}, self.chapters)
+
+        # Archived source
+        self.store.set_archived(self.source.id, True)
+        with self.assertRaises(LookupError):
+            self.service.import_chapter(self.source.id, {"filename": "a.md", "data": "IyBh"}, self.chapters)
+        self.store.set_archived(self.source.id, False)
+
+        # Unsupported format
+        with self.assertRaises(ValueError):
+            self.service.import_chapter(self.source.id, {"filename": "notes.txt", "data": "aGVsbG8="}, self.chapters)
+
+        # Empty file
+        with self.assertRaises(ValueError):
+            self.service.import_chapter(self.source.id, {"filename": "empty.md", "data": ""}, self.chapters)
+
+        # Oversized file
+        with patch.object(file_import, "MAX_UPLOAD_BYTES", 8):
+            with self.assertRaises(ValueError):
+                self.service.import_chapter(
+                    self.source.id,
+                    {"filename": "big.md", "data": base64.b64encode(b"0123456789").decode()},
+                    self.chapters,
+                )
+
+        # Missing parentId
+        with self.assertRaises(ValueError):
+            self.service.import_chapter(
+                self.source.id,
+                {"filename": "a.md", "data": base64.b64encode(b"# Hi\n\nBody").decode(), "parentId": "missing-parent"},
+                self.chapters,
+            )
 
 
 if __name__ == "__main__":
