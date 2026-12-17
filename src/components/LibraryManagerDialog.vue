@@ -52,9 +52,27 @@ const visibleTasks = computed(() =>
 )
 const totalTrash = computed(() => props.sourceTrash.length + props.chapterTrash.length)
 
+const TAB_ORDER: ManagerTab[] = ['sources', 'tasks', 'trash', 'diagnostics']
+const tabListRef = ref<HTMLElement>()
+
 function selectTab(next: ManagerTab) {
   tab.value = next
   emit('diagnostics-visible', next === 'diagnostics')
+}
+
+function onTabKeydown(event: KeyboardEvent) {
+  const idx = TAB_ORDER.indexOf(tab.value)
+  if (idx < 0) return
+  let nextIdx = -1
+  if (event.key === 'ArrowRight') nextIdx = (idx + 1) % TAB_ORDER.length
+  else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length
+  else if (event.key === 'Home') nextIdx = 0
+  else if (event.key === 'End') nextIdx = TAB_ORDER.length - 1
+  if (nextIdx < 0) return
+  event.preventDefault()
+  selectTab(TAB_ORDER[nextIdx])
+  const buttons = tabListRef.value?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+  buttons?.[nextIdx]?.focus()
 }
 
 function startImportAndTrack(sourceId: string) {
@@ -110,16 +128,18 @@ defineExpose({ open, close })
         </button>
       </header>
 
-      <div class="dialog-tabs" role="tablist" aria-label="管理分类">
+      <div ref="tabListRef" class="dialog-tabs" role="tablist" aria-label="管理分类" @keydown="onTabKeydown">
         <button
           type="button"
           role="tab"
           class="dialog-tab"
           :class="{ active: tab === 'sources' }"
           :aria-selected="tab === 'sources'"
+          :tabindex="tab === 'sources' ? 0 : -1"
           @click="selectTab('sources')"
         >
-          资料源（{{ sources.length }}）
+          <span class="dialog-tab-label">资料源</span>
+          <span class="dialog-tab-badge">{{ sources.length }}</span>
         </button>
         <button
           type="button"
@@ -127,10 +147,12 @@ defineExpose({ open, close })
           class="dialog-tab"
           :class="{ active: tab === 'tasks' }"
           :aria-selected="tab === 'tasks'"
+          :tabindex="tab === 'tasks' ? 0 : -1"
           @click="selectTab('tasks')"
         >
-          <span>导入任务（{{ tasks.length }}）</span>
-          <span v-if="hasActiveTasks" class="live-dot" />
+          <span class="dialog-tab-label">导入任务</span>
+          <span class="dialog-tab-badge">{{ tasks.length }}</span>
+          <span v-if="hasActiveTasks" class="live-dot" aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -138,9 +160,11 @@ defineExpose({ open, close })
           class="dialog-tab"
           :class="{ active: tab === 'trash' }"
           :aria-selected="tab === 'trash'"
+          :tabindex="tab === 'trash' ? 0 : -1"
           @click="selectTab('trash')"
         >
-          回收站<template v-if="totalTrash">（{{ totalTrash }}）</template>
+          <span class="dialog-tab-label">回收站</span>
+          <span v-if="totalTrash" class="dialog-tab-badge">{{ totalTrash }}</span>
         </button>
         <button
           type="button"
@@ -148,9 +172,10 @@ defineExpose({ open, close })
           class="dialog-tab"
           :class="{ active: tab === 'diagnostics' }"
           :aria-selected="tab === 'diagnostics'"
+          :tabindex="tab === 'diagnostics' ? 0 : -1"
           @click="selectTab('diagnostics')"
         >
-          运行诊断
+          <span class="dialog-tab-label">运行诊断</span>
         </button>
       </div>
 

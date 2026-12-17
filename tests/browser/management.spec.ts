@@ -242,3 +242,63 @@ test('single desktop manager entry, unified naming, backup menu restore warning/
   await alertDlg.getByRole('button', { name: '确认恢复' }).click()
   await expect(page.locator('.toast-item')).toContainText('恢复成功：2 个资料源、1 篇章节、3 条笔记与进度、4 条便利贴')
 })
+
+test('library manager dialog and tab bar keep identical height and top position across all four tabs', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料管理' }).click()
+
+  const dialog = page.getByRole('dialog', { name: '资料管理' })
+  await expect(dialog).toBeVisible()
+  const tabBar = dialog.locator('.dialog-tabs')
+
+  const tabPatterns = [/资料源/, /导入任务/, /回收站/, /运行诊断/]
+  const measurements: Array<{
+    dialogHeight: number
+    dialogTop: number
+    tabBarHeight: number
+    tabBarTop: number
+    tabHeights: number[]
+    tabTops: number[]
+  }> = []
+
+  for (const pattern of tabPatterns) {
+    const tabBtn = dialog.getByRole('tab', { name: pattern })
+    await tabBtn.click()
+    await expect(tabBtn).toHaveAttribute('aria-selected', 'true')
+
+    const rect = await dialog.evaluate(el => {
+      const dlg = el.getBoundingClientRect()
+      const bar = el.querySelector('.dialog-tabs')!.getBoundingClientRect()
+      const tabs = Array.from(el.querySelectorAll<HTMLElement>('.dialog-tab')).map(t => t.getBoundingClientRect())
+      return {
+        dialogHeight: Math.round(dlg.height * 100) / 100,
+        dialogTop: Math.round(dlg.top * 100) / 100,
+        tabBarHeight: Math.round(bar.height * 100) / 100,
+        tabBarTop: Math.round(bar.top * 100) / 100,
+        tabHeights: tabs.map(r => Math.round(r.height * 100) / 100),
+        tabTops: tabs.map(r => Math.round(r.top * 100) / 100),
+      }
+    })
+    measurements.push(rect)
+  }
+
+  const baseline = measurements[0]
+  expect(baseline.tabBarHeight).toBeGreaterThan(0)
+  expect(baseline.dialogHeight).toBeGreaterThan(0)
+  for (const m of measurements) {
+    expect(m.dialogHeight).toBe(baseline.dialogHeight)
+    expect(m.dialogTop).toBe(baseline.dialogTop)
+    expect(m.tabBarHeight).toBe(baseline.tabBarHeight)
+    expect(m.tabBarTop).toBe(baseline.tabBarTop)
+    for (const h of m.tabHeights) expect(h).toBe(m.tabHeights[0])
+    for (const t of m.tabTops) expect(t).toBe(m.tabTops[0])
+  }
+
+  // Verify keyboard navigation across tabs
+  const firstTab = dialog.getByRole('tab', { name: /资料源/ })
+  await firstTab.click()
+  await firstTab.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(dialog.getByRole('tab', { name: /导入任务/ })).toHaveAttribute('aria-selected', 'true')
+})

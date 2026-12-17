@@ -2410,19 +2410,29 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
    ========================================================= */
 .library-dialog {
   width: min(880px, calc(100% - 28px));
-  max-height: 88dvh;
+  height: min(720px, 86dvh);
+  max-height: 86dvh;
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 0;
   background: var(--bg-elevated);
   color: var(--ink);
   box-shadow: var(--shadow-lg);
+  overflow: hidden;
 }
 .library-dialog::backdrop, .confirm-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(2px); }
-.dialog-shell { display: flex; flex-direction: column; max-height: 88dvh; }
+.dialog-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
 .dialog-header {
+  flex-shrink: 0;
   padding: 16px 22px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  background: var(--bg-elevated);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2431,27 +2441,123 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 .dialog-header > div { display: grid; gap: 4px; }
 .dialog-header h2 { margin: 0; font: 600 18px var(--serif); color: var(--ink-strong); }
 .dialog-tabs {
+  flex-shrink: 0;
+  height: 50px;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 8px 22px 0;
+  gap: 6px;
+  padding: 0 22px;
   border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 68%, var(--bg-elevated));
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+.dialog-tabs::-webkit-scrollbar { display: none; }
 .dialog-tab {
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 6px 6px 0 0;
+  position: relative;
+  flex-shrink: 0;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  padding: 8px 14px;
+  padding: 0 13px;
   font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
+  transition:
+    background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.dialog-tab:hover { background: var(--surface-hover); color: var(--ink); }
-.dialog-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; background: var(--bg-elevated); }
-.dialog-body { padding: 20px 22px; overflow-y: auto; flex: 1; display: grid; gap: 16px; }
+.dialog-tab::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleX(0.5);
+  transition:
+    opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+.dialog-tab:hover:not(:disabled):not(.active) {
+  background: color-mix(in srgb, var(--surface-hover) 76%, transparent);
+  border-color: transparent;
+  color: var(--ink);
+}
+.dialog-tab.active,
+.dialog-tab.active:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  color: var(--ink-strong);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--line));
+  box-shadow:
+    var(--shadow-sm),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 12%, transparent);
+}
+.dialog-tab.active::after {
+  opacity: 0.85;
+  transform: scaleX(1);
+}
+.dialog-tab-label {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+.dialog-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--muted);
+  transition:
+    background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    color 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dialog-tab:hover:not(:disabled):not(.active) .dialog-tab-badge {
+  background: color-mix(in srgb, var(--ink) 11%, transparent);
+  color: var(--ink);
+}
+.dialog-tab.active .dialog-tab-badge {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.dialog-tabs .mag-capsule {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-hover) 72%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.dialog-body {
+  padding: 20px 22px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  display: grid;
+  align-content: start;
+  gap: 16px;
+}
 
 /* Source Manager Cards */
 .source-manager { display: grid; gap: 14px; }
@@ -3353,6 +3459,11 @@ button:active:not(:disabled) {
   .snapshot { font-size: calc(var(--text-size) - 0.5px); line-height: 1.8; }
   .snapshot .d2l-hero { display: block; }
   .snapshot .d2l-hero-cover { max-width: 176px; margin: 16px auto; }
+  .library-dialog { width: calc(100% - 20px); height: min(680px, 90dvh); max-height: 90dvh; }
+  .dialog-header { padding: 14px 16px; }
+  .dialog-tabs { padding: 0 16px; gap: 4px; }
+  .dialog-tab { padding: 0 11px; }
+  .dialog-body { padding: 16px; }
 }
 
 .import-status-actions { flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: none; }
@@ -3894,6 +4005,9 @@ button:active:not(:disabled) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .dialog-tab,
+  .dialog-tab::after,
+  .dialog-tab-badge,
   .export-panel,
   .export-progress-fill,
   .drop-card-fade-enter-active,
