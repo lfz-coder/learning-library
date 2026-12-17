@@ -43,6 +43,7 @@ from .document_analysis import analyse_layout
 from .convert_formats import (DEFAULT_CLI, MAX_UPLOAD_BYTES, SOURCES, extension_of,
                               ingest_targets_for, is_source_ext)
 from .models import FILE_SOURCE_KIND, ImportProgress, SourceConfig
+from .pdf_import import PdfImportError, convert_pdf_to_markdown
 from .snapshot_files import identifier, publish
 from .task_store import TaskStore, utc_now
 
@@ -683,27 +684,76 @@ class FileImportService:
                 markdown = staged.read_text(encoding="utf-8", errors="replace")
                 resources: dict[str, bytes] = {}
             else:
-                converted = self.converter_class().convert(staged, "md")
-                markdown = converted.html.decode("utf-8", "replace")
-                resources = converted.resources
+                pdf_result = self._try_convert_pdf_markdown(staged) if ext == "pdf" else None
+                if pdf_result is not None:
+                    markdown, resources = pdf_result
+                else:
+                    converted = self.converter_class().convert(staged, "md")
+                    markdown = converted.html.decode("utf-8", "replace")
+                    resources = converted.resources
             if not markdown.strip():
                 raise ValueError("转换结果没有正文内容")
-            self.uploads.mkdir(parents=True, exist_ok=True)
-            staging = Path(tempfile.mkdtemp(prefix="mdstage-", dir=str(self.uploads)))
-            try:
-                stem = Path(filename).stem or "document"
-                source = staging / f"{stem}.md"
-                source.write_text(markdown, encoding="utf-8")
-                for name, blob in resources.items():
-                    path = staging / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(blob)
-                rendered = self.converter_class().convert(source, "html")
-            except Exception:
-                shutil.rmtree(staging, ignore_errors=True)
-                raise
+            rendered, staging = self._render_markdown_stage(filename, markdown, resources)
             return rendered, markdown, staging
+        if ext == "pdf":
+            pdf_result = self._try_convert_pdf_markdown(staged)
+            if pdf_result is not None:
+                markdown, resources = pdf_result
+                rendered, staging = self._render_markdown_stage(filename, markdown, resources)
+                return rendered, None, staging
         return self.converter_class().convert(staged, target), None, None
+
+    def _try_convert_pdf_markdown(
+        self,
+        staged: Path,
+        *,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> tuple[str, dict[str, bytes]] | None:
+        try:
+            result = convert_pdf_to_markdown(staged, on_progress=on_progress)
+        except PdfImportError as exc:
+            logging.warning("PyMuPDF PDF 转换不可用或失败，自动回退到 Filee：%s", exc)
+            return None
+        if not result.markdown.strip():
+            logging.warning("PyMuPDF PDF 转换结果为空，自动回退到 Filee")
+            return None
+        return result.markdown, result.resources
+
+    def _render_markdown_stage(
+        self,
+        filename: str,
+        markdown: str,
+        resources: dict[str, bytes],
+        *,
+        staged: Path | None = None,
+        ext: str | None = None,
+        task: ImportProgress | None = None,
+    ) -> tuple[ConvertedDocument, Path]:
+        self.uploads.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix="mdstage-", dir=str(self.uploads)))
+        try:
+            stem = Path(filename).stem or "document"
+            source = staging / f"{stem}.md"
+            source.write_text(markdown, encoding="utf-8")
+            for name, blob in resources.items():
+                path = staging / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(blob)
+            if task is not None:
+                rendered = self.converter_class().convert_with_progress(
+                    source, "html", on_progress=self._reporter(task))
+            else:
+                rendered = self.converter_class().convert(source, "html")
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        merged_resources = {**resources, **rendered.resources}
+        metadata = (
+            analyse_layout(staged, ext)
+            if (staged is not None and ext is not None)
+            else rendered.metadata
+        )
+        return replace(rendered, resources=merged_resources, metadata=metadata), staging
 
     @staticmethod
     def _extract_chapter_title(explicit_title: str | None, filename: str, *,
@@ -847,6 +897,14 @@ class FileImportService:
             return ConvertedDocument(staged.read_bytes(), {}, analyse_layout(staged.read_bytes(), ext)), None, None
         if target == "md":
             return self._markdown_document(task, filename, staged, ext)
+        if ext == "pdf":
+            pdf_result = self._try_convert_pdf_markdown(staged, on_progress=self._reporter(task))
+            if pdf_result is not None:
+                markdown, resources = pdf_result
+                rendered, staging = self._render_markdown_stage(
+                    filename, markdown, resources, staged=staged, ext=ext, task=task,
+                )
+                return rendered, None, staging
         document = self.converter_class().convert_with_progress(
             staged, target, on_progress=self._reporter(task))
         return document, None, None
@@ -857,27 +915,23 @@ class FileImportService:
             markdown = staged.read_text(encoding="utf-8", errors="replace")
             resources: dict[str, bytes] = {}
         else:
-            converted = self.converter_class().convert_with_progress(
-                staged, "md", on_progress=self._reporter(task))
-            markdown = converted.html.decode("utf-8", "replace")
-            resources = converted.resources
-        staging = Path(tempfile.mkdtemp(prefix="mdstage-", dir=str(self.uploads)))
-        try:
-            stem = Path(filename).stem or "document"
-            source = staging / f"{stem}.md"
-            source.write_text(markdown, encoding="utf-8")
-            for name, data in resources.items():
-                path = staging / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-            rendered = self.converter_class().convert_with_progress(
-                source, "html", on_progress=self._reporter(task))
-        except Exception:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
+            pdf_result = (
+                self._try_convert_pdf_markdown(staged, on_progress=self._reporter(task))
+                if ext == "pdf"
+                else None
+            )
+            if pdf_result is not None:
+                markdown, resources = pdf_result
+            else:
+                converted = self.converter_class().convert_with_progress(
+                    staged, "md", on_progress=self._reporter(task))
+                markdown = converted.html.decode("utf-8", "replace")
+                resources = converted.resources
         # Preserve complexity classification from the uploaded source, not the
         # flattened HTML intermediate produced for the reader.
-        rendered = replace(rendered, metadata=analyse_layout(staged, ext))
+        rendered, staging = self._render_markdown_stage(
+            filename, markdown, resources, staged=staged, ext=ext, task=task,
+        )
         return rendered, markdown, staging
 
     def _reporter(self, task: ImportProgress) -> Callable[[float], None]:
