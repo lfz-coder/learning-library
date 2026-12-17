@@ -4,7 +4,7 @@ import { renderMarkdownToHtml } from '../lib/markdown'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
 
-const props = defineProps<{ content: string }>()
+const props = defineProps<{ content: string; compact?: boolean }>()
 const root = ref<HTMLElement>()
 
 watchPostEffect(() => {
@@ -15,6 +15,21 @@ watchPostEffect(() => {
     return
   }
   el.innerHTML = renderMarkdownToHtml(props.content)
+  if (props.compact) {
+    for (const btn of el.querySelectorAll('button')) {
+      btn.remove()
+    }
+    for (const link of el.querySelectorAll<HTMLAnchorElement>('a')) {
+      link.removeAttribute('href')
+      link.removeAttribute('target')
+      link.setAttribute('tabindex', '-1')
+    }
+    for (const img of el.querySelectorAll('img')) {
+      img.classList.add('note-image', 'note-image-compact')
+    }
+    typesetSnapshot(el)
+    return
+  }
   for (const img of el.querySelectorAll('img')) {
     img.classList.add('note-image')
   }
@@ -27,5 +42,5 @@ watchPostEffect(() => {
 })
 </script>
 <template>
-  <div ref="root" class="note-content" />
+  <div ref="root" class="note-content" :class="{ 'note-content-compact': compact }" />
 </template>

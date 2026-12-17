@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import type { ContentPage, PageState, SelectionNote } from '../types/library'
-import type { Passage } from '../lib/selectionAnchor'
 import type { TocItem } from '../lib/chapterTree'
 import { useConfirm } from '../composables/useConfirm'
 import FormulaTools from './FormulaTools.vue'
 import NoteBody from './NoteBody.vue'
-import NoteEditor from './NoteEditor.vue'
 import QuoteText from './QuoteText.vue'
 import SmartTextarea from './SmartTextarea.vue'
 import AppIcon from './AppIcon.vue'
@@ -21,18 +19,21 @@ const props = defineProps<{
   state?: PageState | null
   stateError: string
   notes: SelectionNote[]
+  filteredNotes: SelectionNote[]
+  annotationQuery: string
+  filterCurrentVariant: boolean
+  activeNoteId?: string | null
   activeVariant?: string
   variantOptions?: string[]
   noteVariants?: Record<string, string>
   activeTab: CompanionTab
   noteExpanded?: boolean
-  draft: { key: number; passage: Passage | null; note?: SelectionNote } | null
-  saveSelection: (passage: Passage | null, content: string, existing?: SelectionNote) => Promise<void>
-  removeSelection: (id: string) => Promise<void>
 }>()
 
 const emit = defineEmits<{
   'update:activeTab': [tab: CompanionTab]
+  'update:annotationQuery': [value: string]
+  'update:filterCurrentVariant': [value: boolean]
   'jump-heading': [id: string]
   progress: [value: number]
   note: [value: string]
@@ -40,18 +41,19 @@ const emit = defineEmits<{
   'retry-state': []
   'download-notes': []
   'select-note': [note: SelectionNote]
-  'close-draft': []
 }>()
 
 const { confirm } = useConfirm()
-const query = ref('')
-const filterCurrentVariant = ref(false)
 const bodyEl = ref<HTMLElement>()
 
 watch(
-  () => props.draft?.key,
-  key => {
-    if (key) void nextTick(() => bodyEl.value?.scrollTo({ top: 0, behavior: 'smooth' }))
+  () => props.activeNoteId,
+  id => {
+    if (!id || props.activeTab !== 'annotations') return
+    void nextTick(() => {
+      const active = bodyEl.value?.querySelector<HTMLElement>('.annotation-card.active')
+      active?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
   },
 )
 
@@ -66,29 +68,6 @@ watch(
   },
 )
 
-const matchingNotes = computed(() => {
-  const term = query.value.trim().toLocaleLowerCase()
-  const onlyActive = filterCurrentVariant.value && !!props.activeVariant && (props.variantOptions?.length ?? 0) > 1
-  return props.notes.filter(n => {
-    if (onlyActive) {
-      const owner = props.noteVariants?.[n.id]
-      if (owner && owner !== props.activeVariant) return false
-    }
-    if (!term) return true
-    return (n.quote + ' ' + n.content).toLocaleLowerCase().includes(term)
-  })
-})
-
-function plainSnippet(md: string): string {
-  return md
-    .replace(/```[\s\S]*?```/g, ' [代码] ')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '[$1]')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[#>*_`~]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
 async function clearNote() {
   const ok = await confirm({
     title: '清空本页笔记',
@@ -97,15 +76,6 @@ async function clearNote() {
     danger: true,
   })
   if (ok) emit('note', '')
-}
-
-function saveDraft(content: string) {
-  const active = props.draft!
-  return props.saveSelection(active.passage, content, active.note)
-}
-
-function removeDraft() {
-  return props.removeSelection(props.draft!.note!.id)
 }
 </script>
 <template>
@@ -236,24 +206,13 @@ function removeDraft() {
           </button>
         </div>
 
-        <NoteEditor
-          v-if="draft"
-          :key="draft.key"
-          :quote="draft.passage?.quote ?? draft.note!.quote"
-          :edit="!!draft.passage"
-          :note="draft.note"
-          :save="saveDraft"
-          :remove="removeDraft"
-          @close="emit('close-draft')"
-        />
-
         <div v-if="notes.length && (variantOptions?.length ?? 0) > 1 && activeVariant" class="annotation-filter-row">
           <div class="segmented" role="group" aria-label="按版本筛选便利贴" style="grid-template-columns: repeat(2, 1fr); width: 100%">
             <button
               type="button"
               :class="{ active: !filterCurrentVariant }"
               :aria-pressed="!filterCurrentVariant"
-              @click="filterCurrentVariant = false"
+              @click="emit('update:filterCurrentVariant', false)"
             >
               全部 ({{ notes.length }})
             </button>
@@ -261,7 +220,7 @@ function removeDraft() {
               type="button"
               :class="{ active: filterCurrentVariant }"
               :aria-pressed="filterCurrentVariant"
-              @click="filterCurrentVariant = true"
+              @click="emit('update:filterCurrentVariant', true)"
             >
               仅 {{ activeVariant }}
             </button>
@@ -270,30 +229,39 @@ function removeDraft() {
 
         <div v-if="notes.length" class="search-box">
           <AppIcon name="search" :size="13" />
-          <input v-model="query" type="search" aria-label="搜索本页便利贴" placeholder="搜索选文或笔记内容" />
+          <input
+            :value="annotationQuery"
+            type="search"
+            aria-label="搜索本页便利贴"
+            placeholder="搜索选文或笔记内容"
+            @input="emit('update:annotationQuery', ($event.target as HTMLInputElement).value)"
+          />
         </div>
 
-        <p v-if="!notes.length && !draft" class="companion-empty">
+        <p v-if="!notes.length" class="companion-empty">
           划选正文文字后点击「写便利贴」，或悬停图片/公式点击右上角「批注」，即可在此边读边记。
         </p>
-        <p v-else-if="notes.length && !matchingNotes.length" class="companion-empty">
+        <p v-else-if="notes.length && !filteredNotes.length" class="companion-empty">
           {{ filterCurrentVariant ? `当前「${activeVariant}」版本下暂无匹配的便利贴` : '没有匹配的便利贴' }}
         </p>
 
-        <div v-if="matchingNotes.length" class="annotation-list">
+        <div v-if="filteredNotes.length" class="annotation-list">
           <button
-            v-for="n in matchingNotes"
+            v-for="n in filteredNotes"
             :key="n.id"
             type="button"
             class="annotation-card"
-            :class="{ active: draft?.note?.id === n.id }"
+            :class="{ active: activeNoteId === n.id }"
+            :aria-current="activeNoteId === n.id ? 'true' : undefined"
             @click="emit('select-note', n)"
           >
             <div v-if="noteVariants?.[n.id]" class="annotation-card-meta">
               <span class="annotation-variant-badge">{{ noteVariants[n.id] }}</span>
             </div>
             <span class="annotation-quote"><QuoteText :quote="n.quote" /></span>
-            <span class="annotation-snippet">{{ plainSnippet(n.content) }}</span>
+            <div class="annotation-snippet">
+              <NoteBody :content="n.content" compact />
+            </div>
           </button>
         </div>
       </template>

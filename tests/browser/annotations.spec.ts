@@ -138,6 +138,100 @@ test('source controls, drawers and reader fit a phone viewport without horizonta
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 })
 
+test('floating paper sheet supports rendered right-panel math, safe drag clamping, prev/next preserving position, reset and edit', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+
+  const sheet = page.getByRole('region', { name: '原文便利贴' })
+  const field = page.getByRole('textbox', { name: '便利贴内容' })
+
+  // Create two notes with LaTeX formulas (\( ... \) and $ ... $)
+  await selectAndAnnotate(page, '#first', 0, 4)
+  await expect(field).toBeVisible()
+  await field.fill('浮窗测试 第一条公式：\\(\\hat{y} = \\mathrm{softmax}(\\mathbf{o})\\) 说明概率分布。')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+
+  await selectAndAnnotate(page, '#second', 0, 4)
+  await expect(field).toBeVisible()
+  await field.fill('浮窗测试 第二条公式：$E = mc^2$ 能量关系。')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+
+  // Right-panel light preview cards render KaTeX and do NOT expose raw \(...\) delimiters
+  await page.getByRole('tab', { name: /便利贴/ }).click()
+  await page.getByRole('searchbox', { name: '搜索本页便利贴' }).fill('浮窗测试')
+  const cards = page.locator('.annotation-card')
+  await expect(cards).toHaveCount(2)
+  const formulaCard = cards.filter({ hasText: '说明概率分布' })
+  const firstSnippet = formulaCard.locator('.annotation-snippet')
+  await expect(firstSnippet.locator('.katex')).toBeVisible()
+  await expect(firstSnippet).not.toContainText('\\(')
+  await expect(firstSnippet).not.toContainText('\\)')
+
+  // Clicking a card opens the centered floating paper sheet in reading mode
+  await cards.nth(0).click()
+  await expect(cards.nth(0)).toHaveClass(/active/)
+  await expect(sheet).toBeVisible()
+  await expect(field).toHaveCount(0)
+  await expect(sheet.locator('.katex')).toBeVisible()
+  await expect(sheet.locator('.sticky-sheet-counter')).toHaveText('1 / 2')
+
+  const initialBox = (await sheet.boundingBox())!
+  expect(initialBox.y).toBeGreaterThanOrEqual(64)
+  expect(Math.abs((initialBox.x + initialBox.width / 2) - 640)).toBeLessThan(24)
+
+  // Drag header far above top bar -> clamped at top >= 64px
+  const header = sheet.locator('.sticky-sheet-header')
+  const hBox = (await header.boundingBox())!
+  await page.mouse.move(hBox.x + 80, hBox.y + hBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(hBox.x + 80, -180, { steps: 6 })
+  await page.mouse.up()
+  const clampedTopBox = (await sheet.boundingBox())!
+  expect(clampedTopBox.y).toBeGreaterThanOrEqual(64)
+
+  // Drag to a convenient side position, then flip Next/Prev -> position must be preserved
+  const hBox2 = (await header.boundingBox())!
+  await page.mouse.move(hBox2.x + 120, hBox2.y + hBox2.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(hBox2.x - 80, hBox2.y + 70, { steps: 6 })
+  await page.mouse.up()
+  const draggedBox = (await sheet.boundingBox())!
+  expect(draggedBox.x).toBeLessThan(initialBox.x - 100)
+
+  await sheet.getByRole('button', { name: '下一条便利贴' }).click()
+  await expect(sheet.locator('.sticky-sheet-counter')).toHaveText('2 / 2')
+  await expect(sheet).toContainText('说明概率分布')
+  const afterNextBox = (await sheet.boundingBox())!
+  expect(Math.abs(afterNextBox.x - draggedBox.x)).toBeLessThan(2)
+  expect(Math.abs(afterNextBox.y - draggedBox.y)).toBeLessThan(2)
+
+  // Double-click header -> resets smoothly back to center
+  const hBox3 = (await header.boundingBox())!
+  await page.mouse.dblclick(hBox3.x + 120, hBox3.y + hBox3.height / 2)
+  await page.waitForTimeout(300)
+  const resetBox = (await sheet.boundingBox())!
+  expect(Math.abs((resetBox.x + resetBox.width / 2) - 640)).toBeLessThan(24)
+
+  // Drag header far left -> at least 120px remains visible inside viewport
+  const hBox4 = (await header.boundingBox())!
+  await page.mouse.move(hBox4.x + 120, hBox4.y + hBox4.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(-900, hBox4.y + 20, { steps: 6 })
+  await page.mouse.up()
+  const clampedLeftBox = (await sheet.boundingBox())!
+  expect(clampedLeftBox.x + clampedLeftBox.width).toBeGreaterThanOrEqual(118)
+
+  // Switch to edit mode, update content, save
+  await sheet.getByRole('button', { name: '编辑', exact: true }).click()
+  await expect(field).toBeVisible()
+  await field.fill('浮窗测试 已更新：\\(\\hat{y} = \\mathrm{softmax}(\\mathbf{o})\\) 验证通过。')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(cards.first().locator('.annotation-snippet')).toContainText('验证通过')
+})
+
 test('chapter references, TOC jump and prev/next navigation work smoothly', async ({ page }) => {
   await page.goto('/')
   // Prev/Next navigation

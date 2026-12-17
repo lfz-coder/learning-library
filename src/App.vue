@@ -25,6 +25,7 @@ import SourceSwitcher from './components/SourceSwitcher.vue'
 import PageTree from './components/PageTree.vue'
 import ReaderPane from './components/ReaderPane.vue'
 import CompanionPanel, { type CompanionTab } from './components/CompanionPanel.vue'
+import StickyNoteSheet from './components/StickyNoteSheet.vue'
 import LibraryManagerDialog, { type ManagerTab } from './components/LibraryManagerDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import FileDropCard from './components/FileDropCard.vue'
@@ -159,6 +160,21 @@ const activeHeadingId = ref('')
 const activeVariant = ref('')
 const variantOptions = ref<string[]>([])
 const noteVariants = ref<Record<string, string>>({})
+const annotationQuery = ref('')
+const filterCurrentVariant = ref(false)
+
+const filteredPageNotes = computed(() => {
+  const term = annotationQuery.value.trim().toLocaleLowerCase()
+  const onlyActive = filterCurrentVariant.value && !!activeVariant.value && variantOptions.value.length > 1
+  return pageNotes.value.filter(n => {
+    if (onlyActive) {
+      const owner = noteVariants.value[n.id]
+      if (owner && owner !== activeVariant.value) return false
+    }
+    if (!term) return true
+    return (n.quote + ' ' + n.content).toLocaleLowerCase().includes(term)
+  })
+})
 
 function onVariantChange(payload: { active: string; options: string[]; noteVariants: Record<string, string> }) {
   activeVariant.value = payload.active
@@ -571,8 +587,11 @@ function handleAnnotate(payload: { passage: Passage; existing?: SelectionNote })
     passage: payload.passage,
     note: payload.existing,
   }
-  companionTab.value = 'annotations'
-  rightOpen.value = true
+  if (isMobile()) {
+    rightOpen.value = false
+  } else if (rightOpen.value) {
+    companionTab.value = 'annotations'
+  }
 }
 
 function handleOpenNote(note: SelectionNote, scrollToArticle = false) {
@@ -581,12 +600,18 @@ function handleOpenNote(note: SelectionNote, scrollToArticle = false) {
     passage: null,
     note,
   }
-  companionTab.value = 'annotations'
-  rightOpen.value = true
+  if (isMobile()) {
+    rightOpen.value = false
+  } else if (rightOpen.value) {
+    companionTab.value = 'annotations'
+  }
   if (scrollToArticle) {
-    if (isMobile()) rightOpen.value = false
     void nextTick(() => readerRef.value?.scrollToNote(note))
   }
+}
+
+function handleLocateNote(note: SelectionNote) {
+  void nextTick(() => readerRef.value?.scrollToNote(note))
 }
 
 async function saveSelection(passage: Passage | null, content: string, existing?: SelectionNote) {
@@ -664,11 +689,15 @@ watch(activeId, id => {
   activeVariant.value = ''
   variantOptions.value = []
   noteVariants.value = {}
+  annotationQuery.value = ''
+  filterCurrentVariant.value = false
   annotationDraft.value = null
   void library.load(id)
 })
 watch(selected, page => {
   annotationDraft.value = null
+  annotationQuery.value = ''
+  filterCurrentVariant.value = false
   tocItems.value = []
   activeHeadingId.value = ''
   activeVariant.value = ''
@@ -916,19 +945,20 @@ watch(tasks, (next, previous) => {
       <CompanionPanel
         v-show="rightOpen"
         v-model:active-tab="companionTab"
+        v-model:annotation-query="annotationQuery"
+        v-model:filter-current-variant="filterCurrentVariant"
         :page="selected"
         :toc="tocItems"
         :active-heading-id="activeHeadingId"
         :state="pageState"
         :state-error="stateError || ''"
         :notes="pageNotes"
+        :filtered-notes="filteredPageNotes"
+        :active-note-id="annotationDraft?.note?.id ?? null"
         :active-variant="activeVariant"
         :variant-options="variantOptions"
         :note-variants="noteVariants"
         :note-expanded="noteExpanded"
-        :draft="annotationDraft"
-        :save-selection="saveSelection"
-        :remove-selection="removeSelection"
         @jump-heading="jumpHeading"
         @progress="updateState({ progress: $event })"
         @note="updateState({ note: $event })"
@@ -936,9 +966,19 @@ watch(tasks, (next, previous) => {
         @retry-state="retryState"
         @download-notes="noteStore.download(pageNotes, selected?.title)"
         @select-note="handleOpenNote($event, true)"
-        @close-draft="annotationDraft = null"
       />
     </div>
+
+    <StickyNoteSheet
+      :draft="annotationDraft"
+      :notes="filteredPageNotes"
+      :note-variants="noteVariants"
+      :save-selection="saveSelection"
+      :remove-selection="removeSelection"
+      @close="annotationDraft = null"
+      @navigate="handleOpenNote($event, true)"
+      @locate="handleLocateNote"
+    />
 
     <LibraryManagerDialog
       ref="managerRef"
