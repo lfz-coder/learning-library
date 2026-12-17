@@ -89,7 +89,13 @@ const selectionOverlappingNotes = computed(() => {
   const idSet = new Set(ids)
   return props.notes.filter(n => idSet.has(n.id))
 })
-const notePopover = shallowRef<{ noteId: string; left: number; top: number; below: boolean } | null>(null)
+const notePopover = shallowRef<{
+  noteId: string
+  left: number
+  top: number
+  below: boolean
+  anchor: { left: number; top: number; right: number; bottom: number }
+} | null>(null)
 const popoverShowTags = ref(false)
 const popoverTagInput = ref('')
 const preferredStyle = ref<NoteStyle>(
@@ -116,6 +122,100 @@ let hideHoverTimer: number | undefined
 let linkShowTimer: number | undefined
 let linkHideTimer: number | undefined
 let linkSeq = 0
+let activeSelectionRange: Range | null = null
+let scrollContainer: HTMLElement | null = null
+
+const VIEWPORT_PAD = 12
+const TOP_SAFE = 64
+const TOOLBAR_GAP = 10
+
+type ViewportRect = { left: number; top: number; right: number; bottom: number; width: number; height: number }
+
+function computeFixedToolbarPos(anchorRect: ViewportRect, barWidth: number, barHeight: number) {
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const effectiveWidth = Math.min(barWidth, Math.max(120, vw - VIEWPORT_PAD * 2))
+  const effectiveHeight = Math.max(32, barHeight)
+  const centerX = anchorRect.left + anchorRect.width / 2
+  const maxLeft = Math.max(VIEWPORT_PAD, vw - effectiveWidth - VIEWPORT_PAD)
+  const left = Math.round(Math.min(Math.max(VIEWPORT_PAD, centerX - effectiveWidth / 2), maxLeft))
+
+  const topAbove = anchorRect.top - TOOLBAR_GAP - effectiveHeight
+  const topBelow = anchorRect.bottom + TOOLBAR_GAP
+  let below = false
+  let top = topAbove
+  if (topAbove < TOP_SAFE) {
+    below = true
+    top = topBelow
+  }
+  const maxTop = Math.max(TOP_SAFE, vh - effectiveHeight - VIEWPORT_PAD)
+  if (below && top > maxTop) {
+    top = topAbove >= TOP_SAFE ? topAbove : maxTop
+    if (top === topAbove) below = false
+  }
+  top = Math.round(Math.min(Math.max(TOP_SAFE, top), maxTop))
+  return { left, top, below }
+}
+
+function hostBoxToViewportRect(box: { left: number; top: number; right: number; bottom: number }): ViewportRect | null {
+  const el = host.value
+  if (!el) return null
+  const origin = el.getBoundingClientRect()
+  const scaleX = el.offsetWidth ? origin.width / el.offsetWidth : 1
+  const scaleY = el.offsetHeight ? origin.height / el.offsetHeight : 1
+  const left = origin.left + box.left * (scaleX || 1)
+  const top = origin.top + box.top * (scaleY || 1)
+  const right = origin.left + box.right * (scaleX || 1)
+  const bottom = origin.top + box.bottom * (scaleY || 1)
+  return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }
+}
+
+function isRectOutOfView(rect: ViewportRect): boolean {
+  return (rect.width === 0 && rect.height === 0) || rect.bottom < 52 || rect.top > window.innerHeight
+}
+
+function repositionSelectionBar(closeIfHidden = false) {
+  const bar = selectionBar.value
+  const el = selectionToolbarEl.value
+  if (!bar || !activeSelectionRange) return
+  const rect = activeSelectionRange.getBoundingClientRect()
+  if (closeIfHidden && isRectOutOfView(rect)) {
+    selectionBar.value = null
+    activeSelectionRange = null
+    return
+  }
+  const width = el?.offsetWidth || (bar.overlappingIds.length ? 520 : 420)
+  const height = el?.offsetHeight || 40
+  const pos = computeFixedToolbarPos(rect, width, height)
+  if (pos.left !== bar.left || pos.top !== bar.top || pos.below !== bar.below) {
+    selectionBar.value = { ...bar, left: pos.left, top: pos.top, below: pos.below }
+  }
+}
+
+function repositionNotePopover(closeIfHidden = false) {
+  const pop = notePopover.value
+  const el = notePopoverEl.value
+  if (!pop) return
+  const rect = hostBoxToViewportRect(pop.anchor)
+  if (!rect) return
+  if (closeIfHidden && isRectOutOfView(rect)) {
+    notePopover.value = null
+    popoverShowTags.value = false
+    popoverTagInput.value = ''
+    return
+  }
+  const width = el?.offsetWidth || 460
+  const height = el?.offsetHeight || 40
+  const pos = computeFixedToolbarPos(rect, width, height)
+  if (pos.left !== pop.left || pos.top !== pop.top || pos.below !== pop.below) {
+    notePopover.value = { ...pop, left: pos.left, top: pos.top, below: pos.below }
+  }
+}
+
+function onViewportScrollOrResize() {
+  if (selectionBar.value) repositionSelectionBar(true)
+  if (notePopover.value) repositionNotePopover(true)
+}
 
 function relativeBox(rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }) {
   const el = host.value!
@@ -233,6 +333,7 @@ function prepare() {
   showLocalTabs.value = false
   index = new PassageIndex(body.value)
   selectionBar.value = null
+  activeSelectionRange = null
   notePopover.value = null
   popoverShowTags.value = false
   hoveredObject.value = null
@@ -252,6 +353,7 @@ function onDocumentPointerDown(event: MouseEvent) {
   }
   if (selectionBar.value && !event.target.closest('.selection-toolbar')) {
     selectionBar.value = null
+    activeSelectionRange = null
   }
   if (notePopover.value && !event.target.closest('.annotation-popover, .passage-marker-dot')) {
     notePopover.value = null
@@ -286,6 +388,14 @@ onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerDown)
   document.addEventListener('pointerup', onDocumentPointerUp)
   document.addEventListener('selectionchange', onDocumentSelectionChange)
+  scrollContainer = host.value?.closest<HTMLElement>('.center-stage') ?? null
+  scrollContainer?.addEventListener('scroll', onViewportScrollOrResize, { passive: true })
+  window.addEventListener('scroll', onViewportScrollOrResize, { passive: true })
+  window.addEventListener('resize', onViewportScrollOrResize, { passive: true })
+})
+
+watch([popoverShowTags, () => activePopoverNote.value?.tags.length], () => {
+  if (notePopover.value) void nextTick(() => repositionNotePopover(false))
 })
 
 let previewObserver: { disconnect(): void } | undefined
@@ -302,6 +412,9 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown)
   document.removeEventListener('pointerup', onDocumentPointerUp)
   document.removeEventListener('selectionchange', onDocumentSelectionChange)
+  scrollContainer?.removeEventListener('scroll', onViewportScrollOrResize)
+  window.removeEventListener('scroll', onViewportScrollOrResize)
+  window.removeEventListener('resize', onViewportScrollOrResize)
 })
 
 function isNodeInHiddenVariant(node: Node | undefined): boolean {
@@ -377,6 +490,7 @@ function captureSelection(event: PointerEvent | KeyboardEvent) {
   const selection = window.getSelection()
   if (!selection?.rangeCount || selection.isCollapsed) {
     selectionBar.value = null
+    activeSelectionRange = null
     return
   }
   const rawRange = selection.getRangeAt(0)
@@ -384,6 +498,7 @@ function captureSelection(event: PointerEvent | KeyboardEvent) {
   if (!body.value.contains(rawRange.commonAncestorContainer)) {
     if (!rawRange.intersectsNode(body.value)) {
       selectionBar.value = null
+      activeSelectionRange = null
       return
     }
     const clamped = rawRange.cloneRange()
@@ -397,6 +512,7 @@ function captureSelection(event: PointerEvent | KeyboardEvent) {
     }
     if (clamped.collapsed || !body.value.contains(clamped.commonAncestorContainer)) {
       selectionBar.value = null
+      activeSelectionRange = null
       return
     }
     range = clamped
@@ -404,43 +520,29 @@ function captureSelection(event: PointerEvent | KeyboardEvent) {
   const passage = index.capture(range)
   if (!passage) {
     selectionBar.value = null
+    activeSelectionRange = null
     return
   }
   const existing = findExistingNote(passage)
   const overlapping = findOverlappingNotes(passage)
   const rect = range.getBoundingClientRect()
-  const box = relativeBox(rect)
-  const desiredHalf = overlapping.length ? 268 : 215
-  const halfBar = Math.min(desiredHalf, Math.max(96, box.hostWidth / 2 - 8))
-  const center = Math.min(Math.max(halfBar, box.left + box.width / 2), Math.max(halfBar, box.hostWidth - halfBar))
-  const below = box.top < 84 || rect.top < 128
-  const top = below ? box.bottom + 8 : box.top - 8
+  activeSelectionRange = range.cloneRange()
+  const estWidth = overlapping.length ? 520 : 420
+  const pos = computeFixedToolbarPos(rect, estWidth, 40)
   const markdown = serializeRangeToMarkdown(range) || passage.quote
   window.clearTimeout(hideHoverTimer)
   hoveredObject.value = null
   notePopover.value = null
   selectionBar.value = {
-    left: center,
-    top,
-    below,
+    left: pos.left,
+    top: pos.top,
+    below: pos.below,
     passage,
     markdown,
     existingId: existing?.id,
     overlappingIds: overlapping.map(n => n.id),
   }
-  void nextTick(() => {
-    const bar = selectionBar.value
-    const el = selectionToolbarEl.value
-    if (!bar || !el || !host.value) return
-    const hostWidth = host.value.offsetWidth || host.value.getBoundingClientRect().width
-    const half = el.offsetWidth / 2
-    const minLeft = Math.min(half + 6, hostWidth / 2)
-    const maxLeft = Math.max(minLeft, hostWidth - half - 6)
-    const clamped = Math.min(Math.max(minLeft, bar.left), maxLeft)
-    if (Math.abs(clamped - bar.left) > 1) {
-      selectionBar.value = { ...bar, left: clamped }
-    }
-  })
+  void nextTick(() => repositionSelectionBar(false))
 }
 
 function setPreferredStyle(style: NoteStyle) {
@@ -461,6 +563,7 @@ function triggerQuickHighlight(color: NoteColor) {
   const existing = selectionExistingNote.value
   const style = existing ? existing.style : preferredStyle.value
   selectionBar.value = null
+  activeSelectionRange = null
   window.getSelection()?.removeAllRanges()
   emit('quick-highlight', { passage: bar.passage, existing, color, style })
 }
@@ -473,6 +576,7 @@ function triggerQuickCloze() {
   const style = existing?.style ?? preferredStyle.value
   const cloze = existing ? !existing.cloze : true
   selectionBar.value = null
+  activeSelectionRange = null
   window.getSelection()?.removeAllRanges()
   emit('quick-highlight', { passage: bar.passage, existing, color, style, cloze })
 }
@@ -481,6 +585,7 @@ function triggerClearSelectionNotes() {
   const targets = selectionOverlappingNotes.value
   if (!targets.length) return
   selectionBar.value = null
+  activeSelectionRange = null
   window.getSelection()?.removeAllRanges()
   emit('clear-notes', targets)
 }
@@ -490,6 +595,7 @@ function triggerTextAnnotate() {
   if (!bar) return
   const existing = selectionExistingNote.value
   selectionBar.value = null
+  activeSelectionRange = null
   window.getSelection()?.removeAllRanges()
   emit('annotate', { passage: bar.passage, existing })
 }
@@ -499,6 +605,7 @@ function triggerQuoteToNote() {
   if (!bar) return
   const md = bar.markdown || bar.passage.quote
   selectionBar.value = null
+  activeSelectionRange = null
   window.getSelection()?.removeAllRanges()
   emit('quote-to-note', md)
 }
@@ -512,41 +619,34 @@ function copySelectedMarkdown() {
     () => showToast('复制失败', 'error'),
   )
   selectionBar.value = null
+  activeSelectionRange = null
 }
 
-function openNotePopover(note: SelectionNote, rawLeft: number, rawTop: number, rawBottom?: number) {
-  if (!host.value) return
-  const hostWidth = host.value.offsetWidth || host.value.getBoundingClientRect().width || 600
-  const halfBar = Math.min(230, Math.max(96, hostWidth / 2 - 8))
-  const left = Math.min(Math.max(halfBar, rawLeft), Math.max(halfBar, hostWidth - halfBar))
-  const hostRect = host.value.getBoundingClientRect()
-  const viewportTop = hostRect.top + rawTop
-  const below = rawTop < 84 || viewportTop < 128
-  const top = below ? (rawBottom ?? rawTop + 20) + 8 : rawTop - 8
+function openNotePopover(
+  note: SelectionNote,
+  anchor: { left: number; top: number; right: number; bottom: number },
+) {
+  const rect = hostBoxToViewportRect(anchor)
+  if (!rect) return
+  const pos = computeFixedToolbarPos(rect, 460, 40)
   window.clearTimeout(hideHoverTimer)
   hoveredObject.value = null
   selectionBar.value = null
+  activeSelectionRange = null
   popoverShowTags.value = false
   popoverTagInput.value = ''
-  notePopover.value = { noteId: note.id, left, top, below }
-  void nextTick(() => {
-    const pop = notePopover.value
-    const el = notePopoverEl.value
-    if (!pop || !el || !host.value) return
-    const w = host.value.offsetWidth || host.value.getBoundingClientRect().width
-    const half = el.offsetWidth / 2
-    const minLeft = Math.min(half + 6, w / 2)
-    const maxLeft = Math.max(minLeft, w - half - 6)
-    const clamped = Math.min(Math.max(minLeft, pop.left), maxLeft)
-    if (Math.abs(clamped - pop.left) > 1) {
-      notePopover.value = { ...pop, left: clamped }
-    }
-  })
+  notePopover.value = { noteId: note.id, left: pos.left, top: pos.top, below: pos.below, anchor }
+  void nextTick(() => repositionNotePopover(false))
 }
 
 function updatePopoverNote(patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>>) {
   const note = activePopoverNote.value
   if (!note) return
+  if (patch.cloze === true) {
+    notePopover.value = null
+    popoverShowTags.value = false
+    popoverTagInput.value = ''
+  }
   emit('update-note', { note, patch })
 }
 
@@ -808,7 +908,12 @@ function follow(event: MouseEvent) {
     if (hit) {
       const note = props.notes.find(n => n.id === hit.noteId)
       if (note) {
-        openNotePopover(note, hit.left + hit.width / 2, hit.top, hit.top + hit.height)
+        openNotePopover(note, {
+          left: hit.left,
+          top: hit.top,
+          right: hit.left + hit.width,
+          bottom: hit.top + hit.height,
+        })
       }
     }
   }
@@ -953,20 +1058,21 @@ defineExpose({ scrollToNote, scrollToHeading })
         :aria-pressed="activePopoverNote?.id === m.id"
         aria-label="编辑标注"
         title="编辑高亮标注"
-        @click.stop="openNotePopover(notes.find(n => n.id === m.id)!, m.left, m.top)"
+        @click.stop="openNotePopover(notes.find(n => n.id === m.id)!, { left: m.left, top: Math.max(0, m.top - 14), right: m.left + 12, bottom: m.top })"
       />
     </template>
 
-    <div
-      v-if="selectionBar"
-      ref="selectionToolbarEl"
-      class="selection-toolbar"
-      :data-below="selectionBar.below"
-      role="toolbar"
-      aria-label="选区操作"
-      :style="{ left: selectionBar.left + 'px', top: selectionBar.top + 'px' }"
-      @mousedown.prevent
-    >
+    <Teleport to="body">
+      <div
+        v-if="selectionBar"
+        ref="selectionToolbarEl"
+        class="selection-toolbar"
+        :data-below="selectionBar.below"
+        role="toolbar"
+        aria-label="选区操作"
+        :style="{ left: selectionBar.left + 'px', top: selectionBar.top + 'px' }"
+        @mousedown.prevent
+      >
       <div class="toolbar-swatches" role="group" aria-label="高亮颜色">
         <button
           v-for="c in NOTE_COLORS"
@@ -1156,6 +1262,7 @@ defineExpose({ scrollToNote, scrollToHeading })
         />
       </div>
     </div>
+    </Teleport>
 
     <button
       v-if="hoveredObject && !selectionBar && !notePopover"

@@ -750,6 +750,9 @@ async function handleUpdateNote(payload: {
     if (annotationDraft.value?.note?.id === updated.id) {
       annotationDraft.value = { ...annotationDraft.value, note: updated }
     }
+    if (payload.patch.cloze !== undefined) {
+      showToast(payload.patch.cloze ? '已设为挖空自测' : '已取消挖空自测', 'success')
+    }
   } catch (e) {
     showToast(e instanceof Error ? e.message : '标注更新失败', 'error')
   }

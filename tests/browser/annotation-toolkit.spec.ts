@@ -168,13 +168,20 @@ test('bookmarks, review queue filtering, and cloze self-test mode masking & reve
   await statusFilters.getByRole('button', { name: '全部' }).click()
   await expect(page.locator('#chapter-nav .tree-row')).toHaveCount(2)
 
-  // 2. Create 2 cloze annotations on chapter 1: one text via toolbar "挖空自测", one formula via StickyNoteSheet
+  // 2. Create 1st cloze annotation via toolbar "挖空自测" -> IMMEDIATELY enters self-test mode & masks it!
   await selectRange(page, '#first', 0, 4)
   const toolbar = page.getByRole('toolbar', { name: '选区操作' })
   await expect(toolbar).toBeVisible()
   await toolbar.getByRole('button', { name: '挖空自测' }).click()
   await expect(page.locator('.toast-item')).toContainText('已设为挖空自测')
 
+  const clozeControls = page.getByRole('group', { name: '挖空自测控制' })
+  await expect(clozeControls).toBeVisible()
+  await expect(clozeControls).toContainText('已揭晓 0 / 1')
+  const hiddenMasks = page.locator('.cloze-mask[data-revealed="false"]')
+  await expect(hiddenMasks).toHaveCount(1)
+
+  // Create 2nd cloze annotation (formula) via StickyNoteSheet -> stays in self-test mode & masks immediately
   await selectRange(page, '#mixed', 0, 4, true)
   await expect(toolbar).toBeVisible()
   await toolbar.getByRole('button', { name: '写便利贴' }).click()
@@ -185,14 +192,7 @@ test('bookmarks, review queue filtering, and cloze self-test mode masking & reve
   await sheet.getByRole('button', { name: '保存', exact: true }).click()
   await expect(sheet).toHaveCount(0)
 
-  // Enable Self-Test Mode
-  const clozeControls = page.getByRole('group', { name: '挖空自测控制' })
-  await expect(clozeControls).toBeVisible()
-  await clozeControls.getByRole('button', { name: /自测模式 \(2\)/ }).click()
   await expect(clozeControls).toContainText('已揭晓 0 / 2')
-
-  // Verify masks rendered and hidden
-  const hiddenMasks = page.locator('.cloze-mask[data-revealed="false"]')
   await expect(hiddenMasks).toHaveCount(2)
 
   // Click first mask to reveal -> progress 1 / 2
@@ -205,20 +205,46 @@ test('bookmarks, review queue filtering, and cloze self-test mode masking & reve
   await page.locator(`.cloze-mask[data-cloze-id="${firstClozeId}"]`).first().click()
   await expect(clozeControls).toContainText('已揭晓 0 / 2')
 
-  // Reveal all -> 2 / 2
+  // Scroll down deep into the reading stage -> sticky self-test bar remains visible in viewport & interactive
+  await page.evaluate(() => {
+    const reader = document.querySelector('.reader') as HTMLElement | null
+    if (reader) {
+      const spacer = document.createElement('div')
+      spacer.id = 'test-scroll-spacer'
+      spacer.style.height = '1800px'
+      reader.appendChild(spacer)
+    }
+    const stage = document.querySelector('.center-stage') as HTMLElement | null
+    if (stage) stage.scrollTop = 900
+  })
+  await expect(clozeControls).toBeVisible()
+  const stickyBox = await clozeControls.boundingBox()
+  expect(stickyBox).not.toBeNull()
+  expect(stickyBox!.y).toBeGreaterThanOrEqual(52)
+  expect(stickyBox!.y + stickyBox!.height).toBeLessThanOrEqual(800)
+
+  // Reveal all while scrolled -> 2 / 2
   await clozeControls.getByRole('button', { name: '全部揭晓' }).click()
   await expect(clozeControls).toContainText('已揭晓 2 / 2')
   await expect(page.locator('.cloze-mask[data-revealed="true"]')).toHaveCount(2)
 
-  // Hide all -> 0 / 2
+  // Hide all while scrolled -> 0 / 2
   await clozeControls.getByRole('button', { name: '全部隐藏' }).click()
   await expect(clozeControls).toContainText('已揭晓 0 / 2')
   await expect(page.locator('.cloze-mask[data-revealed="false"]')).toHaveCount(2)
 
-  // Exit self-test mode -> masks removed, normal highlights remain
+  // Exit self-test mode while scrolled -> masks removed, sticky bar collapses to "自测模式 (2)" pill
   await clozeControls.getByRole('button', { name: '退出自测' }).click()
   await expect(page.locator('.cloze-mask')).toHaveCount(0)
   await expect(page.locator('.highlight-rect.is-cloze')).toHaveCount(2)
+  await expect(clozeControls.getByRole('button', { name: /自测模式 \(2\)/ })).toBeVisible()
+
+  // Remove test spacer and scroll back to top
+  await page.evaluate(() => {
+    document.getElementById('test-scroll-spacer')?.remove()
+    const stage = document.querySelector('.center-stage') as HTMLElement | null
+    if (stage) stage.scrollTop = 0
+  })
 
   // Clean up created notes & reading states
   const allNotes = await (await page.request.get('/api/sources/d2l-zh/notes')).json()
@@ -331,6 +357,107 @@ test('single selection toolbar without overlap, in-place restyle without stackin
   await expect(page.locator('.highlight-rect')).toHaveCount(0)
 
   // Clean up any leftover notes
+  const leftover = await (await page.request.get('/api/sources/d2l-zh/notes')).json()
+  for (const n of leftover) {
+    await page.request.delete(`/api/notes/${encodeURIComponent(n.id)}`)
+  }
+})
+
+test('teleported selection toolbar and annotation popover never clip at viewport or sidebar edges', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+  await expect(page.locator('#first')).toBeVisible()
+
+  const toolbar = page.getByRole('toolbar', { name: '选区操作' })
+
+  // 1. Select leftmost text in reading column -> toolbar is teleported to body (position: fixed) & unclipped
+  await selectRange(page, '#first', 0, 2)
+  await expect(toolbar).toBeVisible()
+  const leftEdgeCheck = await toolbar.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const style = getComputedStyle(el)
+    return {
+      inBody: el.parentElement === document.body,
+      position: style.position,
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+    }
+  })
+  expect(leftEdgeCheck.inBody).toBe(true)
+  expect(leftEdgeCheck.position).toBe('fixed')
+  expect(leftEdgeCheck.left).toBeGreaterThanOrEqual(12)
+  expect(leftEdgeCheck.right).toBeLessThanOrEqual(leftEdgeCheck.vw - 12)
+  expect(leftEdgeCheck.top).toBeGreaterThanOrEqual(56)
+  expect(leftEdgeCheck.bottom).toBeLessThanOrEqual(leftEdgeCheck.vh - 12)
+
+  // 2. Inject a right-aligned span near the right edge of the reading column and select it -> also unclipped
+  await page.evaluate(() => {
+    const p = document.querySelector('#second')
+    if (p) {
+      p.innerHTML = '<span style="display:block;text-align:right">右边缘文本测试</span>'
+    }
+  })
+  await page.locator('#second span').evaluate(el => {
+    const range = document.createRange()
+    range.setStart(el.firstChild!, 5)
+    range.setEnd(el.firstChild!, 7)
+    const sel = getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+  })
+  await expect(toolbar).toBeVisible()
+  const rightEdgeCheck = await toolbar.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return {
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+    }
+  })
+  expect(rightEdgeCheck.left).toBeGreaterThanOrEqual(12)
+  expect(rightEdgeCheck.right).toBeLessThanOrEqual(rightEdgeCheck.vw - 12)
+  expect(rightEdgeCheck.top).toBeGreaterThanOrEqual(56)
+  expect(rightEdgeCheck.bottom).toBeLessThanOrEqual(rightEdgeCheck.vh - 12)
+
+  // 3. Create highlight at leftmost edge -> click dot -> popover is also teleported & unclipped, and toggling cloze activates self-test immediately
+  await selectRange(page, '#first', 0, 2)
+  await toolbar.getByRole('button', { name: /标注暖黄/ }).click()
+  const dot = page.locator('.passage-marker-dot').first()
+  await expect(dot).toBeVisible()
+  await dot.click()
+  const popover = page.getByRole('toolbar', { name: '标注操作' })
+  await expect(popover).toBeVisible()
+  const popCheck = await popover.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return {
+      inBody: el.parentElement === document.body,
+      position: getComputedStyle(el).position,
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      vw: window.innerWidth,
+    }
+  })
+  expect(popCheck.inBody).toBe(true)
+  expect(popCheck.position).toBe('fixed')
+  expect(popCheck.left).toBeGreaterThanOrEqual(12)
+  expect(popCheck.right).toBeLessThanOrEqual(popCheck.vw - 12)
+  expect(popCheck.top).toBeGreaterThanOrEqual(56)
+
+  // Toggle cloze ON from popover -> immediately activates self-test mode & masks it
+  await popover.getByRole('button', { name: '挖空自测' }).click()
+  await expect(page.locator('.cloze-mask[data-revealed="false"]')).toHaveCount(1)
+  await expect(page.getByRole('group', { name: '挖空自测控制' })).toContainText('已揭晓 0 / 1')
+
+  // Clean up
   const leftover = await (await page.request.get('/api/sources/d2l-zh/notes')).json()
   for (const n of leftover) {
     await page.request.delete(`/api/notes/${encodeURIComponent(n.id)}`)

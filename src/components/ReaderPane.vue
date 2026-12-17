@@ -100,6 +100,39 @@ function hideAllCloze() {
   revealedClozeIds.value = new Set()
 }
 
+function handleQuickHighlight(payload: {
+  passage: Passage
+  existing?: SelectionNote
+  color: NoteColor
+  style: NoteStyle
+  cloze?: boolean
+}) {
+  if (payload.cloze === true) {
+    selfTestMode.value = true
+    if (payload.existing?.id && revealedClozeIds.value.has(payload.existing.id)) {
+      const next = new Set(revealedClozeIds.value)
+      next.delete(payload.existing.id)
+      revealedClozeIds.value = next
+    }
+  }
+  emit('quick-highlight', payload)
+}
+
+function handleUpdateNote(payload: {
+  note: SelectionNote
+  patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>>
+}) {
+  if (payload.patch.cloze === true) {
+    selfTestMode.value = true
+    if (revealedClozeIds.value.has(payload.note.id)) {
+      const next = new Set(revealedClozeIds.value)
+      next.delete(payload.note.id)
+      revealedClozeIds.value = next
+    }
+  }
+  emit('update-note', payload)
+}
+
 const neighbors = computed(() => adjacentChapters(props.pages, props.page?.id))
 const activeTask = computed(() => props.task && isActiveImport(props.task) ? props.task : undefined)
 const taskError = computed(() => props.importError || props.task?.error)
@@ -184,8 +217,15 @@ defineExpose({ scrollToNote, scrollToHeading })
             <span>{{ reviewFlag ? '待复习' : '标记复习' }}</span>
           </button>
         </div>
+      </div>
 
-        <div v-if="clozeCount > 0 || selfTestMode" class="cloze-control-bar" role="group" aria-label="挖空自测控制">
+      <div v-if="clozeCount > 0" class="cloze-sticky-dock">
+        <div
+          class="cloze-control-bar"
+          :class="{ 'is-active': selfTestMode }"
+          role="group"
+          aria-label="挖空自测控制"
+        >
           <button
             type="button"
             class="chapter-pill-btn is-cloze-toggle"
@@ -237,8 +277,8 @@ defineExpose({ scrollToNote, scrollToHeading })
         :revealed-cloze-ids="revealedClozeIds"
         :follow-link="followLink"
         @annotate="emit('annotate', $event)"
-        @quick-highlight="emit('quick-highlight', $event)"
-        @update-note="emit('update-note', $event)"
+        @quick-highlight="handleQuickHighlight"
+        @update-note="handleUpdateNote"
         @delete-note="emit('delete-note', $event)"
         @clear-notes="emit('clear-notes', $event)"
         @quote-to-note="emit('quote-to-note', $event)"

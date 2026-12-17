@@ -1323,11 +1323,11 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--hl-dot) 28%, transparent);
 }
 
-/* Soft Paper Floating Selection Toolbar & Existing Annotation Popover */
+/* Soft Paper Floating Selection Toolbar & Existing Annotation Popover (Teleported to body, position: fixed) */
 .selection-toolbar,
 .annotation-popover {
-  position: absolute;
-  z-index: 14;
+  position: fixed;
+  z-index: 46;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -1337,11 +1337,10 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   color: var(--ink);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-md);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  transform: translate(-50%, -100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   width: max-content;
-  max-width: min(calc(100% - 8px), calc(100vw - 16px));
+  max-width: calc(100vw - 24px);
   flex-wrap: wrap;
   justify-content: center;
 }
@@ -1356,10 +1355,6 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   flex-wrap: wrap;
   justify-content: center;
   gap: 3px;
-}
-.selection-toolbar[data-below="true"],
-.annotation-popover[data-below="true"] {
-  transform: translate(-50%, 0);
 }
 .toolbar-swatches {
   display: inline-flex;
@@ -3915,8 +3910,12 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes toolbar-in {
-  from { opacity: 0; transform: translate(-50%, calc(-100% + 5px)) scale(0.96); }
-  to { opacity: 1; transform: translate(-50%, -100%) scale(1); }
+  from { opacity: 0; transform: translateY(4px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes toolbar-in-below {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(10px) scale(0.96); }
@@ -3924,7 +3923,10 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 }
 
 .settings-panel, .source-dropdown, .object-annotate-btn, .formula-panel { animation: pop-in 0.14s cubic-bezier(0.16, 1, 0.3, 1); }
-.selection-toolbar { animation: toolbar-in 0.14s cubic-bezier(0.16, 1, 0.3, 1); }
+.selection-toolbar,
+.annotation-popover { animation: toolbar-in 0.14s cubic-bezier(0.16, 1, 0.3, 1); }
+.selection-toolbar[data-below="true"],
+.annotation-popover[data-below="true"] { animation: toolbar-in-below 0.14s cubic-bezier(0.16, 1, 0.3, 1); }
 .toast-item { animation: toast-in 0.18s cubic-bezier(0.16, 1, 0.3, 1); }
 
 /* Smooth Center-Stage Transitions (Reader <-> ChapterEditor <-> Expanded Page Note) */
@@ -5305,12 +5307,44 @@ button:active:not(:disabled) {
   gap: 8px;
   margin-bottom: 10px;
 }
-.chapter-flag-group,
-.cloze-control-bar {
+.chapter-flag-group {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+.cloze-sticky-dock {
+  position: sticky;
+  top: 12px;
+  z-index: 20;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+  margin: 0 0 10px;
+}
+.cloze-control-bar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.cloze-control-bar.is-active {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  box-shadow: var(--shadow-md);
+}
+@media (max-width: 900px) {
+  .cloze-sticky-dock {
+    top: calc(var(--top-h) + 8px);
+  }
 }
 .chapter-pill-btn {
   display: inline-flex;
