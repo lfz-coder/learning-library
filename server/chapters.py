@@ -120,6 +120,25 @@ class Chapters:
                 }
             }
 
+    def list_reading_states(self, source_id):
+        with self.store.db() as conn:
+            rows = conn.execute(
+                "SELECT page_id, note, progress, bookmarked, review_flag FROM reading_states WHERE source_id=?",
+                (source_id,),
+            ).fetchall()
+        return {
+            "states": [
+                {
+                    "pageId": row["page_id"],
+                    "note": row["note"],
+                    "progress": row["progress"],
+                    "bookmarked": bool(row["bookmarked"]),
+                    "review_flag": bool(row["review_flag"]),
+                }
+                for row in rows
+            ]
+        }
+
     def body(self, source_id, page_id):
         with self.store.db() as conn:
             row = conn.execute("SELECT body FROM chapter_edits WHERE source_id=? AND id=? AND deleted=0",

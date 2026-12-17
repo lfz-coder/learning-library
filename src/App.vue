@@ -73,7 +73,58 @@ const {
 const { pages, trash: chapterTrash, reading, filtered, selected, localHtml, query, loading, error } = library
 const pageNotes = computed(() => noteStore.forPage(selected.value))
 const sourceNotes = computed(() => noteStore.forSource(activeId.value))
-const { state: pageState, error: stateError, saving: stateSaving, update: updateState, retry: retryState } = useReadingState(selected)
+const {
+  state: pageState,
+  bookmarkedIds,
+  reviewIds,
+  error: stateError,
+  saving: stateSaving,
+  update: updateState,
+  retry: retryState,
+  loadSourceStates,
+} = useReadingState(selected, activeId)
+
+type CatalogFilter = 'all' | 'bookmarked' | 'review'
+const catalogFilter = ref<CatalogFilter>('all')
+
+const visiblePageIds = computed(() => new Set(pages.value.map(p => p.id)))
+const bookmarkedCount = computed(() => {
+  let count = 0
+  for (const id of bookmarkedIds.value) {
+    if (visiblePageIds.value.has(id)) count++
+  }
+  return count
+})
+const reviewCount = computed(() => {
+  let count = 0
+  for (const id of reviewIds.value) {
+    if (visiblePageIds.value.has(id)) count++
+  }
+  return count
+})
+const catalogPages = computed(() => {
+  if (catalogFilter.value === 'bookmarked') {
+    return filtered.value.filter(p => bookmarkedIds.value.has(p.id))
+  }
+  if (catalogFilter.value === 'review') {
+    return filtered.value.filter(p => reviewIds.value.has(p.id))
+  }
+  return filtered.value
+})
+
+function toggleBookmark() {
+  if (!selected.value) return
+  const next = !pageState.value?.bookmarked
+  updateState({ bookmarked: next })
+  showToast(next ? '已收藏到书签' : '已取消书签收藏', next ? 'success' : 'info')
+}
+
+function toggleReviewFlag() {
+  if (!selected.value) return
+  const next = !pageState.value?.review_flag
+  updateState({ review_flag: next })
+  showToast(next ? '已加入待复习清单' : '已移出待复习清单', next ? 'success' : 'info')
+}
 
 const { metrics, diagnostics, monitorError, diagnosticsError, onDiagnosticsVisible, refreshMonitor } =
   useImportMonitor(hasRunningImport, refreshTasks, () => {
@@ -610,6 +661,7 @@ async function onBackupRestored() {
   await refreshSources()
   await library.load(activeId.value, selected.value?.id)
   void noteStore.loadRemote(selected.value)
+  void loadSourceStates(activeId.value)
   retryState()
 }
 
@@ -665,14 +717,23 @@ async function handleQuickHighlight(payload: {
   existing?: SelectionNote
   color: NoteColor
   style: NoteStyle
+  cloze?: boolean
 }) {
   if (!selected.value) return
   try {
     await noteStore.save(selected.value, payload.passage, payload.existing?.content ?? '', payload.existing, {
       color: payload.color,
       style: payload.style,
+      ...(payload.cloze !== undefined ? { cloze: payload.cloze } : {}),
     })
-    showToast(payload.existing ? '已更新标注样式' : '已添加高亮标注', 'success')
+    showToast(
+      payload.cloze
+        ? '已设为挖空自测'
+        : payload.existing
+          ? '已更新标注样式'
+          : '已添加高亮标注',
+      'success',
+    )
   } catch (e) {
     showToast(e instanceof Error ? e.message : '标注保存失败', 'error')
   }
@@ -792,6 +853,7 @@ onMounted(() => {
 
 watch(activeId, id => {
   query.value = ''
+  catalogFilter.value = 'all'
   tocItems.value = []
   activeVariant.value = ''
   variantOptions.value = []
@@ -964,9 +1026,42 @@ watch(tasks, (next, previous) => {
                   :disabled="!activeId || loading || importingChapters"
                 />
               </div>
+              <div class="rail-filter-pills" role="group" aria-label="章节状态筛选">
+                <button
+                  type="button"
+                  class="rail-filter-pill"
+                  :class="{ active: catalogFilter === 'all' }"
+                  :aria-pressed="catalogFilter === 'all'"
+                  @click="catalogFilter = 'all'"
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  class="rail-filter-pill"
+                  :class="{ active: catalogFilter === 'bookmarked' }"
+                  :aria-pressed="catalogFilter === 'bookmarked'"
+                  @click="catalogFilter = 'bookmarked'"
+                >
+                  <AppIcon name="bookmark" :size="11" />
+                  <span>书签</span>
+                  <span v-if="bookmarkedCount" class="rail-filter-count">{{ bookmarkedCount }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="rail-filter-pill"
+                  :class="{ active: catalogFilter === 'review' }"
+                  :aria-pressed="catalogFilter === 'review'"
+                  @click="catalogFilter = 'review'"
+                >
+                  <AppIcon name="flag" :size="11" />
+                  <span>待复习</span>
+                  <span v-if="reviewCount" class="rail-filter-count">{{ reviewCount }}</span>
+                </button>
+              </div>
               <div class="rail-meta">
                 <span v-if="importingChapters" class="chapter-import-status" role="status">{{ chapterImportStatus || '正在导入文档…' }}</span>
-                <span v-else>{{ filtered.length }} 个条目</span>
+                <span v-else>{{ catalogPages.length }} 个条目</span>
                 <button
                   v-if="chapterTrash.length"
                   type="button"
@@ -980,8 +1075,11 @@ watch(tasks, (next, previous) => {
             </div>
 
             <PageTree
-              :searching="!!query.trim()"
-              :pages="filtered"
+              :searching="!!query.trim() || catalogFilter !== 'all'"
+              :filter-mode="catalogFilter"
+              :bookmarked-ids="bookmarkedIds"
+              :review-ids="reviewIds"
+              :pages="catalogPages"
               :selected="selected"
               :loading="loading"
               :error="error"
@@ -1033,6 +1131,8 @@ watch(tasks, (next, previous) => {
               :loading="loading"
               :reading="reading"
               :progress="pageState?.progress || 0"
+              :bookmarked="!!pageState?.bookmarked"
+              :review-flag="!!pageState?.review_flag"
               :notes="pageNotes"
               :active-note-id="annotationDraft?.note?.id ?? null"
               :importing-chapter="importingChapters"
@@ -1047,6 +1147,8 @@ watch(tasks, (next, previous) => {
               @toc-change="tocItems = $event"
               @variant-change="onVariantChange"
               @select-page="choosePage"
+              @toggle-bookmark="toggleBookmark"
+              @toggle-review="toggleReviewFlag"
               @mark-done="updateState({ progress: 100 }); showToast('已标记为完成学习', 'success')"
               @new-chapter="openCreateChapter()"
               @import-chapter="triggerChapterImport()"

@@ -10,6 +10,9 @@ const props = defineProps<{
   loading: boolean
   error: string
   searching?: boolean
+  filterMode?: 'all' | 'bookmarked' | 'review'
+  bookmarkedIds?: Set<string>
+  reviewIds?: Set<string>
 }>()
 
 const emit = defineEmits<{
@@ -68,7 +71,15 @@ watch(
       <span>{{ error }}</span>
     </div>
     <p v-else-if="!rows.length" class="tree-empty">
-      {{ searching ? '没有匹配的章节' : '当前还没有章节，点击上方 + 新建' }}
+      {{
+        searching
+          ? '没有匹配的章节'
+          : filterMode === 'bookmarked'
+            ? '暂无已收藏的书签章节'
+            : filterMode === 'review'
+              ? '暂无标记为待复习的章节'
+              : '当前还没有章节，点击上方 + 新建'
+      }}
     </p>
     <template v-else>
       <div
@@ -100,6 +111,25 @@ watch(
         >
           {{ row.page.title }}
         </button>
+
+        <span
+          v-if="bookmarkedIds?.has(row.page.id) || reviewIds?.has(row.page.id)"
+          class="tree-status-icons"
+          aria-hidden="true"
+        >
+          <AppIcon
+            v-if="bookmarkedIds?.has(row.page.id)"
+            name="bookmark"
+            :size="11"
+            class="tree-status-icon is-bookmark"
+          />
+          <AppIcon
+            v-if="reviewIds?.has(row.page.id)"
+            name="flag"
+            :size="11"
+            class="tree-status-icon is-review"
+          />
+        </span>
 
         <div class="tree-actions">
           <button

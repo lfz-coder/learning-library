@@ -366,6 +366,7 @@ async function clearNote() {
                 {{ n.pageTitle }}
               </span>
               <span class="annotation-meta-right">
+                <span v-if="n.cloze" class="annotation-cloze-badge">挖空</span>
                 <span v-if="!n.content.trim()" class="annotation-kind-badge">{{ noteStyleLabel(n.style) }}</span>
                 <span v-if="annotationScope === 'page' && noteVariants?.[n.id]" class="annotation-variant-badge">{{ noteVariants[n.id] }}</span>
                 <span class="annotation-color-dot" :data-color="n.color || 'amber'" aria-hidden="true" />

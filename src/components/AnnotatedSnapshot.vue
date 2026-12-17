@@ -19,16 +19,19 @@ const props = defineProps<{
   html: string
   notes: SelectionNote[]
   activeNoteId?: string | null
+  selfTestMode?: boolean
+  revealedClozeIds?: Set<string>
   followLink: (url: URL) => boolean
 }>()
 
 const emit = defineEmits<{
   annotate: [payload: { passage: Passage; existing?: SelectionNote }]
-  'quick-highlight': [payload: { passage: Passage; existing?: SelectionNote; color: NoteColor; style: NoteStyle }]
+  'quick-highlight': [payload: { passage: Passage; existing?: SelectionNote; color: NoteColor; style: NoteStyle; cloze?: boolean }]
   'update-note': [payload: { note: SelectionNote; patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>> }]
   'delete-note': [note: SelectionNote]
   'quote-to-note': [markdown: string]
   'open-note': [note: SelectionNote]
+  'toggle-cloze-reveal': [noteId: string]
   'toc-change': [items: TocItem[]]
   'variant-change': [payload: { active: string; options: string[]; noteVariants: Record<string, string> }]
 }>()
@@ -37,7 +40,7 @@ const { showToast } = useToast()
 const host = ref<HTMLElement>()
 const body = ref<HTMLElement>()
 
-const markers = ref<Array<{ id: string; left: number; top: number; color: NoteColor; hasNote: boolean }>>([])
+const markers = ref<Array<{ id: string; left: number; top: number; color: NoteColor; hasNote: boolean; cloze: boolean }>>([])
 const highlights = ref<Array<{
   key: string
   noteId: string
@@ -47,8 +50,22 @@ const highlights = ref<Array<{
   height: number
   color: NoteColor
   style: NoteStyle
+  cloze: boolean
+  showClozeHint: boolean
   isObject?: boolean
 }>>([])
+const hoveredClozeId = ref<string | null>(null)
+const clozeRects = computed(() => highlights.value.filter(r => r.cloze))
+
+function isClozeRevealed(noteId: string): boolean {
+  return !!props.revealedClozeIds?.has(noteId)
+}
+
+function isHiddenCloze(noteId: string): boolean {
+  if (!props.selfTestMode) return false
+  const note = props.notes.find(n => n.id === noteId)
+  return !!note?.cloze && !isClozeRevealed(noteId)
+}
 const selectionBar = shallowRef<{
   left: number
   top: number
@@ -114,10 +131,19 @@ function layout() {
     const color = note.color || 'amber'
     const style = note.style || 'highlight'
     const hasNote = !!note.content.trim()
+    const cloze = Boolean(note.cloze)
+    let widestIdx = 0
+    let widestWidth = -1
+    rects.forEach((r, idx) => {
+      if (r.width > widestWidth) {
+        widestWidth = r.width
+        widestIdx = idx
+      }
+    })
     rects.forEach((r, idx) => {
       const box = relativeBox(r)
-      const padX = r.isObject ? 3 : 2
-      const padY = r.isObject ? 3 : 1
+      const padX = r.isObject ? 4 : 2
+      const padY = r.isObject ? 4 : 1
       placedRects.push({
         key: `${note.id}-${idx}`,
         noteId: note.id,
@@ -127,6 +153,8 @@ function layout() {
         height: box.height + padY * 2,
         color,
         style,
+        cloze,
+        showClozeHint: idx === widestIdx,
         isObject: r.isObject,
       })
     })
@@ -146,7 +174,7 @@ function layout() {
     while (placedMarkers.some(m => Math.abs(m.top - pos.top) < 17 && Math.abs(m.left - pos.left) < 17)) {
       pos.top += 18
     }
-    placedMarkers.push({ id: note.id, color, hasNote, ...pos })
+    placedMarkers.push({ id: note.id, color, hasNote, cloze, ...pos })
   }
 
   markers.value = placedMarkers
@@ -313,6 +341,16 @@ function triggerQuickHighlight(color: NoteColor) {
   selectionBar.value = null
   window.getSelection()?.removeAllRanges()
   emit('quick-highlight', { passage: bar.passage, existing: bar.existing, color, style })
+}
+
+function triggerQuickCloze() {
+  const bar = selectionBar.value
+  if (!bar) return
+  const color = bar.existing?.color ?? 'amber'
+  const style = bar.existing?.style ?? preferredStyle.value
+  selectionBar.value = null
+  window.getSelection()?.removeAllRanges()
+  emit('quick-highlight', { passage: bar.passage, existing: bar.existing, color, style, cloze: true })
 }
 
 function triggerTextAnnotate() {
@@ -668,7 +706,11 @@ defineExpose({ scrollToNote, scrollToHeading })
         class="highlight-rect"
         :data-color="r.color"
         :data-style="r.style"
-        :class="{ active: activeNoteId === r.noteId || activePopoverNote?.id === r.noteId, 'is-object': r.isObject }"
+        :class="{
+          active: activeNoteId === r.noteId || activePopoverNote?.id === r.noteId,
+          'is-object': r.isObject,
+          'is-cloze': r.cloze,
+        }"
         :style="{ left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }"
       />
     </div>
@@ -685,9 +727,45 @@ defineExpose({ scrollToNote, scrollToHeading })
       @load.capture="schedule"
     />
 
+    <div v-if="selfTestMode && clozeRects.length" class="cloze-layer" role="group" aria-label="挖空遮罩">
+      <button
+        v-for="r in clozeRects"
+        :key="'cloze-' + r.key"
+        type="button"
+        class="cloze-mask"
+        :data-color="r.color"
+        :data-cloze-id="r.noteId"
+        :data-revealed="isClozeRevealed(r.noteId) ? 'true' : 'false'"
+        :class="{
+          'is-revealed': isClozeRevealed(r.noteId),
+          'is-hovered': hoveredClozeId === r.noteId,
+          'is-object': r.isObject,
+        }"
+        :aria-pressed="isClozeRevealed(r.noteId)"
+        :aria-label="isClozeRevealed(r.noteId) ? '已揭晓，点击重新遮盖' : '挖空遮罩，点击揭晓'"
+        :title="isClozeRevealed(r.noteId) ? '点击重新遮盖' : '点击揭晓答案'"
+        :style="{
+          left: Math.max(0, r.left - 2) + 'px',
+          top: Math.max(0, r.top - 2) + 'px',
+          width: r.width + 4 + 'px',
+          height: r.height + 4 + 'px',
+        }"
+        @mouseenter="hoveredClozeId = r.noteId"
+        @mouseleave="hoveredClozeId = hoveredClozeId === r.noteId ? null : hoveredClozeId"
+        @click.stop="emit('toggle-cloze-reveal', r.noteId)"
+      >
+        <span
+          v-if="!isClozeRevealed(r.noteId) && r.showClozeHint && r.width >= 52 && r.height >= 16"
+          class="cloze-mask-hint"
+        >
+          点击揭晓
+        </span>
+      </button>
+    </div>
+
     <template v-for="m in markers" :key="m.id">
       <button
-        v-if="m.hasNote"
+        v-if="m.hasNote && !isHiddenCloze(m.id)"
         type="button"
         class="passage-marker"
         :data-color="m.color"
@@ -701,7 +779,7 @@ defineExpose({ scrollToNote, scrollToHeading })
         <AppIcon name="sticky-note" :size="11" />
       </button>
       <button
-        v-else
+        v-else-if="!isHiddenCloze(m.id)"
         type="button"
         class="passage-marker-dot"
         :data-color="m.color"
@@ -755,6 +833,16 @@ defineExpose({ scrollToNote, scrollToHeading })
       <button type="button" class="toolbar-action-btn" @click="triggerTextAnnotate">
         <AppIcon name="sticky-note" :size="13" />
         <span>写便利贴</span>
+      </button>
+      <button
+        type="button"
+        class="toolbar-action-btn"
+        :class="{ active: !!selectionBar.existing?.cloze }"
+        title="将选区设为挖空自测遮罩"
+        @click="triggerQuickCloze"
+      >
+        <AppIcon name="eye-off" :size="13" />
+        <span>挖空自测</span>
       </button>
       <button type="button" class="toolbar-action-btn" @click="triggerQuoteToNote">
         <AppIcon name="quote" :size="13" />
@@ -811,6 +899,17 @@ defineExpose({ scrollToNote, scrollToHeading })
           </button>
         </div>
         <span class="toolbar-divider" aria-hidden="true" />
+        <button
+          type="button"
+          class="toolbar-action-btn"
+          :class="{ active: !!activePopoverNote.cloze }"
+          :aria-pressed="!!activePopoverNote.cloze"
+          :title="activePopoverNote.cloze ? '取消挖空自测' : '设为挖空自测'"
+          @click="updatePopoverNote({ cloze: !activePopoverNote.cloze })"
+        >
+          <AppIcon name="eye-off" :size="13" />
+          <span>挖空自测</span>
+        </button>
         <button
           type="button"
           class="toolbar-action-btn"

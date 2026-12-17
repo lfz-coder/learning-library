@@ -4,11 +4,13 @@ import { loadPageStates, savePageState } from '../lib/storage'
 import { chapterUrl } from '../lib/catalog'
 import { api } from '../lib/request'
 
-type Fields = Pick<PageState, 'note' | 'progress'>
+type Fields = Pick<PageState, 'note' | 'progress' | 'bookmarked' | 'review_flag'>
 type StateResponse = { state: Fields | null }
+type SourceStateItem = Fields & { pageId: string }
+type SourceStatesResponse = { states: SourceStateItem[] }
 const draftKey = 'learning-library:unsaved-reading'
 
-export function useReadingState(selected: Ref<ContentPage | null>) {
+export function useReadingState(selected: Ref<ContentPage | null>, activeSourceId?: Ref<string>) {
   const states = ref(loadPageStates())
   let drafts: Record<string, Partial<Fields>> = {}
   try {
@@ -22,20 +24,49 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
   const revisions = new Map<string, number>()
   const retryTimers = new Map<string, number>()
 
-  const key = (p: ContentPage) => p.sourceId + '/' + p.id
+  const keyFor = (sourceId: string, pageId: string) => sourceId + '/' + pageId
+  const key = (p: ContentPage) => keyFor(p.sourceId, p.id)
   const url = (p: ContentPage) => chapterUrl(p.sourceId, p.id) + '/state'
   const state = computed(() => selected.value && (states.value[key(selected.value)] ?? states.value[selected.value.id]))
   const error = computed(() => selected.value && errors.value[key(selected.value)])
   const saving = computed(() => !!(selected.value && savingIds.value[key(selected.value)]))
 
-  function cache(page: ContentPage, change: Partial<Fields>) {
-    const id = key(page)
-    const old = states.value[id] ?? states.value[page.id]
-    const value = {
+  const bookmarkedIds = computed(() => {
+    const src = activeSourceId?.value
+    const result = new Set<string>()
+    if (!src) return result
+    const prefix = src + '/'
+    for (const [k, item] of Object.entries(states.value)) {
+      if (k.startsWith(prefix) && item?.bookmarked) {
+        result.add(k.slice(prefix.length))
+      }
+    }
+    return result
+  })
+
+  const reviewIds = computed(() => {
+    const src = activeSourceId?.value
+    const result = new Set<string>()
+    if (!src) return result
+    const prefix = src + '/'
+    for (const [k, item] of Object.entries(states.value)) {
+      if (k.startsWith(prefix) && item?.review_flag) {
+        result.add(k.slice(prefix.length))
+      }
+    }
+    return result
+  })
+
+  function cacheEntry(sourceId: string, pageId: string, change: Partial<Fields>) {
+    const id = keyFor(sourceId, pageId)
+    const old = states.value[id] ?? states.value[pageId]
+    const value: PageState = {
       pageId: id,
       progress: old?.progress ?? 0,
       note: old?.note ?? '',
       favorite: old?.favorite ?? false,
+      bookmarked: old?.bookmarked ?? false,
+      review_flag: old?.review_flag ?? false,
       ...change,
       updatedAt: new Date().toISOString(),
     }
@@ -45,6 +76,10 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
     } catch {
       /* Database remains authoritative if browser storage is full. */
     }
+  }
+
+  function cache(page: ContentPage, change: Partial<Fields>) {
+    cacheEntry(page.sourceId, page.id, change)
   }
 
   function persistDrafts() {
@@ -118,7 +153,12 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
       else {
         const legacy = states.value[id] ?? states.value[page.id]
         if (legacy) {
-          drafts[id] = { note: legacy.note, progress: legacy.progress }
+          drafts[id] = {
+            note: legacy.note,
+            progress: legacy.progress,
+            bookmarked: !!legacy.bookmarked,
+            review_flag: !!legacy.review_flag,
+          }
           persistDrafts()
           await flush(page, allowRetry)
         }
@@ -129,7 +169,42 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
     }
   }
 
+  async function loadSourceStates(sourceId: string | null | undefined) {
+    if (!sourceId) return
+    try {
+      const { states: remote } = await api<SourceStatesResponse>(
+        `/api/sources/${encodeURIComponent(sourceId)}/states`,
+      )
+      if (!Array.isArray(remote)) return
+      const remotePageIds = new Set<string>()
+      for (const item of remote) {
+        if (!item?.pageId) continue
+        remotePageIds.add(item.pageId)
+        const id = keyFor(sourceId, item.pageId)
+        if (drafts[id]) continue
+        cacheEntry(sourceId, item.pageId, {
+          note: item.note ?? '',
+          progress: item.progress ?? 0,
+          bookmarked: Boolean(item.bookmarked),
+          review_flag: Boolean(item.review_flag),
+        })
+      }
+      // Clear stale local bookmark/review flags for pages that no longer exist in backend states
+      const prefix = sourceId + '/'
+      for (const [k, existing] of Object.entries(states.value)) {
+        if (!k.startsWith(prefix)) continue
+        const pid = k.slice(prefix.length)
+        if (!remotePageIds.has(pid) && !drafts[k] && (existing.bookmarked || existing.review_flag)) {
+          cacheEntry(sourceId, pid, { bookmarked: false, review_flag: false })
+        }
+      }
+    } catch {
+      /* Offline fallback keeps cached states. */
+    }
+  }
+
   function retry() {
+    if (activeSourceId?.value) void loadSourceStates(activeSourceId.value)
     if (!selected.value) return
     const id = key(selected.value)
     delete errors.value[id]
@@ -140,10 +215,20 @@ export function useReadingState(selected: Ref<ContentPage | null>) {
     if (p) void load(p)
   })
 
+  if (activeSourceId) {
+    watch(
+      activeSourceId,
+      id => {
+        if (id) void loadSourceStates(id)
+      },
+      { immediate: true },
+    )
+  }
+
   onBeforeUnmount(() => {
     for (const handle of retryTimers.values()) window.clearTimeout(handle)
     retryTimers.clear()
   })
 
-  return { state, error, saving, update, retry }
+  return { state, states, bookmarkedIds, reviewIds, error, saving, update, retry, loadSourceStates }
 }

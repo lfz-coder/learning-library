@@ -32,6 +32,7 @@ const draft = ref(props.note?.content ?? '')
 const color = ref<NoteColor>(props.note?.color ?? 'amber')
 const style = ref<NoteStyle>(props.note?.style ?? 'highlight')
 const tags = ref<string[]>([...(props.note?.tags ?? [])])
+const cloze = ref(Boolean(props.note?.cloze))
 const customTag = ref('')
 const editing = ref(props.edit || !props.note || !props.note.content.trim())
 const busy = ref(false)
@@ -51,10 +52,12 @@ const isDirty = computed(() => {
   const baseColor = props.note?.color ?? 'amber'
   const baseStyle = props.note?.style ?? 'highlight'
   const baseTags = props.note?.tags ?? []
+  const baseCloze = Boolean(props.note?.cloze)
   return (
     draft.value !== baseline ||
     color.value !== baseColor ||
     style.value !== baseStyle ||
+    cloze.value !== baseCloze ||
     !sameTags(tags.value, baseTags)
   )
 })
@@ -75,7 +78,10 @@ function addCustomTag() {
 }
 
 function submitSave() {
-  return action(() => props.save(draft.value, { color: color.value, style: style.value, tags: tags.value }), true)
+  return action(
+    () => props.save(draft.value, { color: color.value, style: style.value, tags: tags.value, cloze: cloze.value }),
+    true,
+  )
 }
 
 watch(editing, val => emit('editing-change', val), { immediate: true })
@@ -130,6 +136,7 @@ async function exitEdit(): Promise<boolean> {
   color.value = props.note.color ?? 'amber'
   style.value = props.note.style ?? 'highlight'
   tags.value = [...(props.note.tags ?? [])]
+  cloze.value = Boolean(props.note.cloze)
   editing.value = false
   return true
 }
@@ -263,6 +270,17 @@ defineExpose({
               <AppIcon :name="s.id === 'highlight' ? 'highlighter' : s.id === 'underline' ? 'underline' : 'wavy'" :size="13" />
             </button>
           </div>
+          <button
+            type="button"
+            class="toolbar-action-btn note-cloze-toggle"
+            :class="{ active: cloze }"
+            :aria-pressed="cloze"
+            title="开启自测模式时自动遮罩该选区"
+            @click="cloze = !cloze"
+          >
+            <AppIcon name="eye-off" :size="13" />
+            <span>挖空自测</span>
+          </button>
           <input
             v-model="customTag"
             type="text"
@@ -338,7 +356,8 @@ defineExpose({
     </template>
 
     <template v-else>
-      <div v-if="tags.length" class="note-view-tags">
+      <div v-if="tags.length || cloze" class="note-view-tags">
+        <span v-if="cloze" class="tag-pill is-cloze-badge">挖空自测</span>
         <span v-for="t in tags" :key="t" class="tag-pill">#{{ t }}</span>
       </div>
       <div class="passage-note-view" title="双击进入编辑" @dblclick="enterEdit">

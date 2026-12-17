@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { ContentPage, ImportTask, NoteColor, NoteStyle, SelectionNote, SourceConfig } from '../types/library'
 import { useLivePreview } from '../composables/useLivePreview'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
@@ -19,6 +19,8 @@ const props = defineProps<{
   loading: boolean
   reading: boolean
   progress: number
+  bookmarked?: boolean
+  reviewFlag?: boolean
   notes: SelectionNote[]
   activeNoteId?: string | null
   importingChapter?: boolean
@@ -28,7 +30,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   annotate: [payload: { passage: Passage; existing?: SelectionNote }]
-  'quick-highlight': [payload: { passage: Passage; existing?: SelectionNote; color: NoteColor; style: NoteStyle }]
+  'quick-highlight': [payload: { passage: Passage; existing?: SelectionNote; color: NoteColor; style: NoteStyle; cloze?: boolean }]
   'update-note': [payload: { note: SelectionNote; patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>> }]
   'delete-note': [note: SelectionNote]
   'quote-to-note': [markdown: string]
@@ -36,6 +38,8 @@ const emit = defineEmits<{
   'toc-change': [items: TocItem[]]
   'variant-change': [payload: { active: string; options: string[]; noteVariants: Record<string, string> }]
   'select-page': [page: ContentPage]
+  'toggle-bookmark': []
+  'toggle-review': []
   'mark-done': []
   'new-chapter': []
   'import-chapter': []
@@ -49,6 +53,52 @@ const emit = defineEmits<{
 }>()
 
 const snapshotRef = ref<InstanceType<typeof AnnotatedSnapshot>>()
+const selfTestMode = ref(false)
+const revealedClozeIds = ref<Set<string>>(new Set())
+
+const clozeNotes = computed(() => props.notes.filter(n => n.cloze))
+const clozeCount = computed(() => clozeNotes.value.length)
+const revealedCount = computed(() => clozeNotes.value.filter(n => revealedClozeIds.value.has(n.id)).length)
+
+watch(
+  () => props.page?.id,
+  () => {
+    selfTestMode.value = false
+    revealedClozeIds.value = new Set()
+  },
+)
+
+watch(clozeNotes, list => {
+  const valid = new Set(list.map(n => n.id))
+  const next = new Set(Array.from(revealedClozeIds.value).filter(id => valid.has(id)))
+  if (next.size !== revealedClozeIds.value.size) {
+    revealedClozeIds.value = next
+  }
+  if (!list.length && selfTestMode.value) {
+    selfTestMode.value = false
+  }
+})
+
+function toggleSelfTestMode() {
+  selfTestMode.value = !selfTestMode.value
+  revealedClozeIds.value = new Set()
+}
+
+function toggleClozeReveal(noteId: string) {
+  const next = new Set(revealedClozeIds.value)
+  if (next.has(noteId)) next.delete(noteId)
+  else next.add(noteId)
+  revealedClozeIds.value = next
+}
+
+function revealAllCloze() {
+  revealedClozeIds.value = new Set(clozeNotes.value.map(n => n.id))
+}
+
+function hideAllCloze() {
+  revealedClozeIds.value = new Set()
+}
+
 const neighbors = computed(() => adjacentChapters(props.pages, props.page?.id))
 const activeTask = computed(() => props.task && isActiveImport(props.task) ? props.task : undefined)
 const taskError = computed(() => props.importError || props.task?.error)
@@ -108,6 +158,68 @@ defineExpose({ scrollToNote, scrollToHeading })
       </div>
     </div>
     <article v-if="page" class="reader">
+      <div class="chapter-action-bar" role="region" aria-label="章节快捷操作">
+        <div class="chapter-flag-group">
+          <button
+            type="button"
+            class="chapter-pill-btn"
+            :class="{ active: !!bookmarked, 'is-bookmark': true }"
+            :aria-pressed="!!bookmarked"
+            :title="bookmarked ? '取消书签收藏' : '收藏本章书签'"
+            @click="emit('toggle-bookmark')"
+          >
+            <AppIcon name="bookmark" :size="13" />
+            <span>{{ bookmarked ? '已收藏' : '收藏书签' }}</span>
+          </button>
+          <button
+            type="button"
+            class="chapter-pill-btn"
+            :class="{ active: !!reviewFlag, 'is-review': true }"
+            :aria-pressed="!!reviewFlag"
+            :title="reviewFlag ? '取消待复习标记' : '将本章标记为待复习'"
+            @click="emit('toggle-review')"
+          >
+            <AppIcon name="flag" :size="13" />
+            <span>{{ reviewFlag ? '待复习' : '标记复习' }}</span>
+          </button>
+        </div>
+
+        <div v-if="clozeCount > 0 || selfTestMode" class="cloze-control-bar" role="group" aria-label="挖空自测控制">
+          <button
+            type="button"
+            class="chapter-pill-btn is-cloze-toggle"
+            :class="{ active: selfTestMode }"
+            :aria-pressed="selfTestMode"
+            :title="selfTestMode ? '退出挖空自测模式' : '开启挖空自测模式，遮罩关键结论与公式'"
+            @click="toggleSelfTestMode"
+          >
+            <AppIcon :name="selfTestMode ? 'eye' : 'eye-off'" :size="13" />
+            <span>{{ selfTestMode ? '退出自测' : `自测模式 (${clozeCount})` }}</span>
+          </button>
+          <template v-if="selfTestMode">
+            <span class="cloze-progress-pill" role="status">
+              已揭晓 {{ revealedCount }} / {{ clozeCount }}
+            </span>
+            <button
+              type="button"
+              class="cloze-sub-btn"
+              :disabled="revealedCount >= clozeCount"
+              @click="revealAllCloze"
+            >
+              全部揭晓
+            </button>
+            <button
+              type="button"
+              class="cloze-sub-btn"
+              :disabled="revealedCount === 0"
+              @click="hideAllCloze"
+            >
+              全部隐藏
+            </button>
+          </template>
+        </div>
+      </div>
+
       <h1>{{ page.title }}</h1>
 
       <p v-if="reading" class="companion-empty">正在加载章节内容…</p>
@@ -120,6 +232,8 @@ defineExpose({ scrollToNote, scrollToHeading })
         :html="html"
         :notes="notes"
         :active-note-id="activeNoteId"
+        :self-test-mode="selfTestMode"
+        :revealed-cloze-ids="revealedClozeIds"
         :follow-link="followLink"
         @annotate="emit('annotate', $event)"
         @quick-highlight="emit('quick-highlight', $event)"
@@ -127,6 +241,7 @@ defineExpose({ scrollToNote, scrollToHeading })
         @delete-note="emit('delete-note', $event)"
         @quote-to-note="emit('quote-to-note', $event)"
         @open-note="emit('open-note', $event)"
+        @toggle-cloze-reveal="toggleClozeReveal"
         @toc-change="emit('toc-change', $event)"
         @variant-change="emit('variant-change', $event)"
       />

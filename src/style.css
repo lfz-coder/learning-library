@@ -5180,3 +5180,273 @@ button:active:not(:disabled) {
 .modal-backdrop .confirm-dialog h3 { margin: 0 0 8px; font-size: 16px; color: var(--ink-strong); }
 .modal-backdrop .confirm-dialog p { margin: 0 0 14px; font-size: 13.5px; color: var(--muted); line-height: 1.6; }
 .modal-backdrop .manage-actions { justify-content: flex-end; flex-wrap: wrap; }
+
+/* =========================================================
+   Phase 2: Bookmarks, Review Queue & Cloze Self-Test Mode
+   ========================================================= */
+
+/* Left TOC Filter Pills */
+.rail-filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 2px;
+}
+.rail-filter-pill {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.rail-filter-pill:hover:not(.active) {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.rail-filter-pill.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.rail-filter-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+/* Subtle TOC Row Status Icons */
+.tree-status-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-right: 6px;
+  flex: none;
+  opacity: 0.82;
+}
+.tree-row:hover .tree-status-icons,
+.tree-row:focus-within .tree-status-icons {
+  display: none;
+}
+.tree-status-icon.is-bookmark {
+  color: var(--accent);
+}
+.tree-status-icon.is-bookmark path {
+  fill: currentColor;
+}
+.tree-status-icon.is-review {
+  color: var(--warn);
+}
+
+/* Chapter Header Quick Action Bar (Bookmark / Review / Cloze Self-Test) */
+.chapter-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.chapter-flag-group,
+.cloze-control-bar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chapter-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  background: color-mix(in srgb, var(--bg-elevated) 72%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.chapter-pill-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+.chapter-pill-btn.is-bookmark.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.chapter-pill-btn.is-bookmark.active svg path {
+  fill: currentColor;
+}
+.chapter-pill-btn.is-review.active {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 38%, transparent);
+  color: var(--warn);
+  font-weight: 600;
+}
+.chapter-pill-btn.is-cloze-toggle.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.cloze-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.cloze-sub-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.cloze-sub-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+.cloze-sub-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* Subtle Cloze Highlight Indicator when Self-Test Mode is OFF */
+.highlight-rect.is-cloze {
+  outline: 1px dashed color-mix(in srgb, var(--hl-line) 58%, transparent);
+  outline-offset: -1px;
+}
+
+/* Cloze Mask Overlay Layer (sits above .snapshot so text & KaTeX are fully covered without layout shift) */
+.cloze-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.cloze-mask {
+  --hl-bg: var(--hl-amber-bg);
+  --hl-line: var(--hl-amber-line);
+  position: absolute;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  margin: 0;
+  border-radius: 5px;
+  border: 1px dashed color-mix(in srgb, var(--hl-line) 56%, var(--line-strong));
+  background-color: color-mix(in srgb, var(--surface) 84%, var(--bg-elevated));
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent 0 5px,
+    color-mix(in srgb, var(--ink) 3.5%, transparent) 5px 10px
+  );
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    background-color 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.cloze-mask[data-color="amber"] { --hl-bg: var(--hl-amber-bg); --hl-line: var(--hl-amber-line); }
+.cloze-mask[data-color="sage"]  { --hl-bg: var(--hl-sage-bg);  --hl-line: var(--hl-sage-line); }
+.cloze-mask[data-color="sky"]   { --hl-bg: var(--hl-sky-bg);   --hl-line: var(--hl-sky-line); }
+.cloze-mask[data-color="rose"]  { --hl-bg: var(--hl-rose-bg);  --hl-line: var(--hl-rose-line); }
+.cloze-mask.is-object {
+  border-radius: 8px;
+}
+.cloze-mask:hover:not(.is-revealed),
+.cloze-mask.is-hovered:not(.is-revealed) {
+  background-color: color-mix(in srgb, var(--accent-soft) 58%, var(--bg-elevated));
+  border-color: var(--accent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.cloze-mask-hint {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0.78;
+  transition: opacity 0.16s ease, color 0.16s ease;
+}
+.cloze-mask:hover .cloze-mask-hint,
+.cloze-mask.is-hovered .cloze-mask-hint {
+  opacity: 1;
+  color: var(--accent);
+}
+.cloze-mask.is-revealed {
+  background-color: transparent;
+  background-image: none;
+  border-color: color-mix(in srgb, var(--hl-line) 42%, transparent);
+  box-shadow: none;
+}
+.cloze-mask.is-revealed:hover,
+.cloze-mask.is-revealed.is-hovered {
+  background-color: color-mix(in srgb, var(--hl-bg) 32%, transparent);
+  border-color: color-mix(in srgb, var(--hl-line) 76%, transparent);
+}
+.cloze-mask:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Cloze Badges in Companion Panel & Note Editor */
+.annotation-cloze-badge,
+.tag-pill.is-cloze-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.note-cloze-toggle {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 3px 8px;
+}
+.note-cloze-toggle.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  color: var(--accent);
+}

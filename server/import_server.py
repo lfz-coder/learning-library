@@ -478,6 +478,13 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 except ValueError as exc:
                     return self.send_json(400, {"error": str(exc)})
+        if path_only.startswith("/api/sources/") and path_only.endswith("/states"):
+            parts = [unquote(p) for p in path_only.strip("/").split("/")]
+            if len(parts) == 4 and parts[:2] == ["api", "sources"] and parts[3] == "states":
+                source_id = parts[2]
+                if not STORE.get_source(source_id) or STORE.is_archived(source_id):
+                    return self.send_json(404, {"error": "资料源不存在或已移入回收站"})
+                return self.send_json(200, CHAPTERS.list_reading_states(source_id))
         if path_only.startswith("/api/sources/") and path_only.endswith("/frameworks"):
             parts = [unquote(p) for p in path_only.strip("/").split("/")]
             if len(parts) == 4 and parts[:2] == ["api", "sources"] and parts[3] == "frameworks":

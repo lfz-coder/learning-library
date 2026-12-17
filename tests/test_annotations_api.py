@@ -271,6 +271,42 @@ class AnnotationBackendTests(unittest.TestCase):
         legacy_state = self.chapters.reading_state("book-1", self.ch2)["state"]
         self.assertEqual(legacy_state, {"note": "旧学习笔记", "progress": 25, "bookmarked": False, "review_flag": False})
 
+    def test_list_source_reading_states_endpoint(self):
+        # Initially empty
+        status, empty_res = self.request_json("GET", "/api/sources/book-1/states")
+        self.assertEqual(status, 200)
+        self.assertEqual(empty_res, {"states": []})
+
+        # Bookmark chapter 1 and flag chapter 2 for review
+        status, _ = self.request_json(
+            "PUT",
+            f"/api/library/book-1/chapters/{self.ch1}/state",
+            {"bookmarked": True},
+        )
+        self.assertEqual(status, 200)
+        status, _ = self.request_json(
+            "PUT",
+            f"/api/library/book-1/chapters/{self.ch2}/state",
+            {"review_flag": True, "progress": 60},
+        )
+        self.assertEqual(status, 200)
+
+        status, res = self.request_json("GET", "/api/sources/book-1/states")
+        self.assertEqual(status, 200)
+        by_page = {item["pageId"]: item for item in res["states"]}
+        self.assertEqual(
+            by_page[self.ch1],
+            {"pageId": self.ch1, "note": "", "progress": 0, "bookmarked": True, "review_flag": False},
+        )
+        self.assertEqual(
+            by_page[self.ch2],
+            {"pageId": self.ch2, "note": "", "progress": 60, "bookmarked": False, "review_flag": True},
+        )
+
+        # Unknown source returns 404
+        status, _ = self.request_json("GET", "/api/sources/nonexistent/states")
+        self.assertEqual(status, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
