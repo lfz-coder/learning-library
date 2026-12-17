@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 import zipfile
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -24,7 +25,8 @@ from urllib.parse import unquote, urlsplit
 
 from .convert_formats import (DOWNLOAD_TARGETS, EXPORT_TARGETS, MAX_UPLOAD_BYTES, content_type_for,
                               conversion_targets_for, extension_of, is_source_ext)
-from .exporter import materialize_chapter, materialize_source
+from .exporter import materialize_chapter, materialize_source, source_frameworks
+from .framework_scope import FrameworkSelectionRequired
 from .file_import import FileeConverter, FileeError, decode_upload
 
 JOB_TTL = 900.0
@@ -60,11 +62,13 @@ class ConvertJob:
     result_name: str | None = None
     result_type: str | None = None
     cancelled: threading.Event = field(default_factory=threading.Event)
+    visual: bool = False
 
     def summary(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "id": self.id, "kind": self.kind, "status": self.status, "progress": self.progress,
             "message": self.message, "target": self.target, "count": self.count,
+            "layoutTrack": "preserved_source" if self.visual else "semantic",
         }
         if self.error is not None:
             payload["error"] = self.error
@@ -148,14 +152,48 @@ class ConvertJobService:
             items.append((filename, data))
         return self._enqueue_files(target, items)
 
-    def submit_export(self, store, chapters, source_id: str, page_id: str | None, fmt: Any) -> dict:
+    def submit_export(self, store, chapters, source_id: str, page_id: str | None, fmt: Any, visual: bool = False, framework: str | None = None, variant: str | None = None) -> dict:
         target = str(fmt or "").strip().lower()
         if target not in EXPORT_TARGETS:
             raise ValueError(f"不支持的导出格式：{fmt}")
+        # Complex imports keep the original upload under source/. Export that file
+        # directly (or ask Filee to render it), never round-trip flattened Markdown.
+        manifest = chapters.root / source_id / "manifest.json"
+        normalized_framework = str(framework or "").strip()
+        visual_source = None
+        if (visual and not page_id and not variant
+                and (not normalized_framework or normalized_framework.lower() == "all")
+                and manifest.is_file()):
+            try:
+                info = json.loads(manifest.read_text(encoding="utf-8"))
+                preservation = info.get("layout_preservation") or {}
+                candidate = preservation.get("source")
+                if preservation.get("track") == "preserved_source" and candidate:
+                    visual_source = chapters.root / source_id / candidate
+            except (OSError, ValueError, TypeError):
+                visual_source = None
+        if visual_source is not None:
+            # Preserved source rendering is deliberately bypassing Markdown
+            # materialization, so enforce the same framework guard when no
+            # explicit scope (such as framework="all") was provided.
+            if not normalized_framework:
+                frameworks = source_frameworks(store, chapters, source_id)
+                if len(frameworks) >= 2:
+                    raise FrameworkSelectionRequired(frameworks)
+            if not visual_source.is_file():
+                raise ConvertJobError("layout_preservation_unavailable: preserved source is missing")
+            source_ext = visual_source.suffix.lstrip(".").lower()
+            if target != source_ext and target != "pdf":
+                raise ConvertJobError("layout_preservation_unavailable: visual export supports PDF only")
+            directory = Path(tempfile.mkdtemp(prefix="convert-"))
+            copied = directory / visual_source.name
+            shutil.copy2(visual_source, copied)
+            return self._register(kind="export", target=target, count=1, directory=directory,
+                                  inputs=[copied], stem=visual_source.stem, visual=True)
         if page_id:
-            stem, markdown, assets = materialize_chapter(store, chapters, source_id, page_id)
+            stem, markdown, assets = materialize_chapter(store, chapters, source_id, page_id, framework, variant)
         else:
-            stem, markdown, assets = materialize_source(store, chapters, source_id)
+            stem, markdown, assets = materialize_source(store, chapters, source_id, framework, variant)
         directory = Path(tempfile.mkdtemp(prefix="convert-"))
         try:
             source = directory / f"{stem}.md"
@@ -189,10 +227,10 @@ class ConvertJobService:
                               inputs=inputs, stem=stem)
 
     def _register(self, *, kind: str, target: str, count: int, directory: Path,
-                  inputs: list[Path], stem: str) -> dict:
+                  inputs: list[Path], stem: str, visual: bool = False) -> dict:
         self.sweep()
         job = ConvertJob(id=f"job-{uuid.uuid4()}", kind=kind, target=target, count=count,
-                         directory=directory, inputs=inputs, stem=stem)
+                         directory=directory, inputs=inputs, stem=stem, visual=visual)
         with self._lock:
             self._jobs[job.id] = job
         self._ensure_worker()
@@ -343,6 +381,15 @@ class ConvertJobService:
         for index, source in enumerate(job.inputs):
             if job.cancelled.is_set():
                 return
+            # A PDF already is the visual-preserving target; copying avoids an
+            # unnecessary PDF->PDF engine round-trip and preserves every image.
+            if job.visual and source.suffix.lower() == ".pdf" and job.target == "pdf":
+                outdir = job.directory / "out" / str(index)
+                outdir.mkdir(parents=True, exist_ok=True)
+                result = outdir / source.name
+                shutil.copy2(source, result)
+                outputs.append(result)
+                continue
             outdir = job.directory / "out" / str(index)
             produced = converter.convert_to_files(
                 source, job.target, outdir, on_progress=self._reporter(job, index, total))

@@ -1,7 +1,9 @@
 """Export individual chapters (.md) and full sources (.zip / combined .md) with notes and local assets."""
 from __future__ import annotations
 
+import base64
 import io
+import mimetypes
 import posixpath
 import re
 import time
@@ -12,6 +14,7 @@ from urllib.parse import unquote
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+from .framework_scope import FrameworkSelectionRequired, detect_frameworks, extract_framework_view
 from .chapters import Chapters
 from .task_store import TaskStore
 
@@ -22,6 +25,31 @@ def sanitize_filename(name: str, fallback: str = "untitled") -> str:
     cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "-", (name or "").strip())
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .-_")
     return (cleaned[:80] or fallback)
+
+
+def _strip_math_delimiters(tex: str) -> str:
+    """Remove one outer TeX delimiter pair without touching LaTeX content."""
+    value = tex.strip()
+    pairs = (("\\[", "\\]"), ("\\(", "\\)"), ("$$", "$$"), ("$", "$"))
+    for left, right in pairs:
+        if value.startswith(left) and value.endswith(right) and len(value) >= len(left) + len(right):
+            return value[len(left):-len(right)].strip()
+    return value
+
+
+def _normalize_math_text(text: str) -> str:
+    """Convert explicit TeX delimiters in text, while leaving ordinary dollars alone."""
+    # These delimiters are unambiguous; notably, this does not guess that $100 is math.
+    text = re.sub(r"\\\[(.*?)\\\]", lambda m: "$$\n" + m.group(1).strip() + "\n$$", text, flags=re.S)
+    text = re.sub(r"\\\((.*?)\\\)", lambda m: "$" + m.group(1).strip() + "$", text, flags=re.S)
+    return text
+
+
+def _math_markdown(tex: str, display: bool) -> str:
+    body = _strip_math_delimiters(tex)
+    if not body:
+        return ""
+    return f"$$\n{body}\n$$" if display else f"${body}$"
 
 
 def _extract_tex(tag: Tag) -> str | None:
@@ -79,14 +107,14 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
 
     def render_inline(node) -> str:
         if isinstance(node, NavigableString):
-            return re.sub(r"\s+", " ", str(node))
+            return _normalize_math_text(re.sub(r"\s+", " ", str(node)))
         if not isinstance(node, Tag):
             return ""
         tag = node.name.lower()
         classes = set(node.get("class") or [])
         if tag in ("script", "style"):
             if tag == "script" and "math/tex" in str(node.get("type", "")):
-                tex = node.get_text().strip()
+                tex = _strip_math_delimiters(node.get_text())
                 if "display" in str(node.get("type", "")):
                     return f"\n\n$$\n{tex}\n$$\n\n"
                 return f"${tex}$"
@@ -95,15 +123,12 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
             return ""
         if "katex-display" in classes or ("math" in classes and "display" in classes):
             tex = _extract_tex(node) or node.get_text().strip()
-            tex = re.sub(r"^(?:\$\$|\\\[)|(?:\$\$|\\\])$", "", tex).strip()
-            return f"\n\n$$\n{tex}\n$$\n\n" if tex else ""
+            return "\n\n" + _math_markdown(tex, True) + "\n\n" if tex.strip() else ""
         if "katex" in classes or "math" in classes or tag == "math":
             tex = _extract_tex(node) or node.get_text().strip()
             if not tex:
                 return ""
-            if re.match(r"^(\$\$|\\\[|\\\(|[$])", tex):
-                return tex
-            return f"${tex}$"
+            return _math_markdown(tex, False)
         if tag == "br":
             return "\n"
         if tag == "code":
@@ -179,14 +204,18 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
             return ""
         tag = node.name.lower()
         classes = set(node.get("class") or [])
+        if tag == "script" and "math/tex" in str(node.get("type", "")):
+            tex = _strip_math_delimiters(node.get_text())
+            if not tex:
+                return ""
+            return _math_markdown(tex, "display" in str(node.get("type", "")))
         if tag in ("script", "style", "nav"):
             return ""
         if tag == "button" and "code-copy-button" in classes:
             return ""
         if "katex-display" in classes or ("math" in classes and "display" in classes):
             tex = _extract_tex(node) or node.get_text().strip()
-            tex = re.sub(r"^(?:\$\$|\\\[)|(?:\$\$|\\\])$", "", tex).strip()
-            return f"$$\n{tex}\n$$" if tex else ""
+            return _math_markdown(tex, True) if tex.strip() else ""
         if re.fullmatch(r"h[1-6]", tag):
             level = min(4, max(1, int(tag[1])))
             text = inline_children(node).strip()
@@ -340,7 +369,19 @@ def _build_frontmatter(title: str, source_name: str, progress: int = 0) -> str:
     return "\n".join(lines)
 
 
-def export_chapter_markdown(store: TaskStore, chapters: Chapters, source_id: str, page_id: str) -> tuple[str, str]:
+def source_frameworks(store: TaskStore, chapters: Chapters, source_id: str) -> list[str]:
+    """Return detected variant labels across a source, preserving first-seen order."""
+    pages = chapters.list(source_id)["pages"]
+    found: list[str] = []
+    for page in pages:
+        detection = detect_frameworks(_load_page_html(store, chapters, source_id, page))
+        for name in detection.frameworks:
+            if name not in found:
+                found.append(name)
+    return found
+
+
+def export_chapter_markdown(store: TaskStore, chapters: Chapters, source_id: str, page_id: str, framework: str | None = None, variant: str | None = None) -> tuple[str, str]:
     source = store.get_source(source_id)
     if not source:
         raise KeyError("资料源不存在")
@@ -350,7 +391,9 @@ def export_chapter_markdown(store: TaskStore, chapters: Chapters, source_id: str
         raise KeyError("章节不存在")
 
     raw_html = _load_page_html(store, chapters, source_id, page)
-    body_md = html_to_markdown(raw_html)
+    raw_html = extract_framework_view(raw_html, framework, variant)
+    stage = _AssetStage(chapters, source_id, inline=True)
+    body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
     state = (chapters.reading_state(source_id, page_id) or {}).get("state") or {}
     sticky_notes = store.list_notes(source_id, page_id)
 
@@ -431,7 +474,7 @@ def _order_tree(pages: list[dict]) -> list[tuple[dict, int, list[dict]]]:
     return ordered
 
 
-def export_source_markdown(store: TaskStore, chapters: Chapters, source_id: str) -> tuple[str, str]:
+def export_source_markdown(store: TaskStore, chapters: Chapters, source_id: str, framework: str | None = None, variant: str | None = None) -> tuple[str, str]:
     source = store.get_source(source_id)
     if not source:
         raise KeyError("资料源不存在")
@@ -439,13 +482,16 @@ def export_source_markdown(store: TaskStore, chapters: Chapters, source_id: str)
     pages = chapters.list(source_id)["pages"]
     ordered = _order_tree(pages)
 
+    stage = _AssetStage(chapters, source_id, inline=True)
     toc_lines = []
     chapter_blocks = []
     for idx, (page, depth, _children) in enumerate(ordered, 1):
         title = page.get("title") or f"章节 {idx}"
         toc_lines.append(f"{'  ' * depth}- {title}")
         raw_html = _load_page_html(store, chapters, source_id, page)
-        body_md = html_to_markdown(raw_html)
+        raw_html = extract_framework_view(raw_html, framework, variant)
+        # Inline local images so the default single-file download is self-contained.
+        body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
         state = (chapters.reading_state(source_id, page["id"]) or {}).get("state") or {}
         sticky_notes = store.list_notes(source_id, page["id"])
         notes_md = _format_notes_section(state, sticky_notes)
@@ -552,6 +598,14 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
         for src_path, zip_path in bundled_assets.items():
             zf.write(src_path, arcname=zip_path)
 
+        # Complex imports carry the original source alongside semantic Markdown.
+        # Never silently flatten it away when producing the offline export.
+        layout_source = chapters.root / source_id / "source"
+        if layout_source.is_dir():
+            for original in sorted(layout_source.iterdir()):
+                if original.is_file():
+                    zf.write(original, arcname=f"source/{original.name}")
+
         exported_at = time.strftime("%Y-%m-%d %H:%M:%S")
         desc = (source.get("description") or "").strip()
         readme_parts = [
@@ -577,18 +631,26 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
 class _AssetStage:
     """Collect the local files a materialized Markdown file links to."""
 
-    def __init__(self, chapters: Chapters, source_id: str):
+    def __init__(self, chapters: Chapters, source_id: str, inline: bool = False):
         self.chapters = chapters
         self.source_id = source_id
+        self.inline = inline
         self._bundled: dict[Path, str] = {}
         self._counts: dict[str, int] = {}
         self.assets: dict[str, bytes] = {}
 
     def rewriter(self, page: dict) -> Callable[[str], str]:
         def _rewrite(url: str) -> str:
+            # External and already embedded images must remain untouched.
+            if re.match(r"^(?:https?://|//|data:|mailto:|#)", url.strip(), re.I):
+                return url
             asset_file = resolve_local_asset(self.chapters, self.source_id, page, url)
             if not asset_file:
-                return url
+                raise ValueError(f"file_asset_missing: {url}")
+            if self.inline:
+                mime = mimetypes.guess_type(asset_file.name)[0] or "application/octet-stream"
+                encoded = base64.b64encode(asset_file.read_bytes()).decode("ascii")
+                return f"data:{mime};base64,{encoded}"
             relative = register_asset(asset_file, self._bundled, self._counts)
             if relative not in self.assets:
                 self.assets[relative] = asset_file.read_bytes()
@@ -597,7 +659,7 @@ class _AssetStage:
         return _rewrite
 
 
-def materialize_chapter(store: TaskStore, chapters: Chapters, source_id: str, page_id: str
+def materialize_chapter(store: TaskStore, chapters: Chapters, source_id: str, page_id: str, framework: str | None = None, variant: str | None = None
                         ) -> tuple[str, str, dict[str, bytes]]:
     """Stage one chapter as ``<stem>.md`` plus the assets it links to.
 
@@ -614,6 +676,7 @@ def materialize_chapter(store: TaskStore, chapters: Chapters, source_id: str, pa
 
     stage = _AssetStage(chapters, source_id)
     raw_html = _load_page_html(store, chapters, source_id, page)
+    raw_html = extract_framework_view(raw_html, framework, variant)
     body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
     state = (chapters.reading_state(source_id, page_id) or {}).get("state") or {}
     sticky_notes = store.list_notes(source_id, page_id)
@@ -626,7 +689,7 @@ def materialize_chapter(store: TaskStore, chapters: Chapters, source_id: str, pa
     return sanitize_filename(title, "chapter"), full_md, stage.assets
 
 
-def materialize_source(store: TaskStore, chapters: Chapters, source_id: str
+def materialize_source(store: TaskStore, chapters: Chapters, source_id: str, framework: str | None = None, variant: str | None = None
                        ) -> tuple[str, str, dict[str, bytes]]:
     """Stage a whole source as one ``<stem>.md`` plus the assets it links to."""
     source = store.get_source(source_id)
@@ -643,6 +706,7 @@ def materialize_source(store: TaskStore, chapters: Chapters, source_id: str
         title = page.get("title") or f"章节 {idx}"
         toc_lines.append(f"{'  ' * depth}- {title}")
         raw_html = _load_page_html(store, chapters, source_id, page)
+        raw_html = extract_framework_view(raw_html, framework, variant)
         body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
         state = (chapters.reading_state(source_id, page["id"]) or {}).get("state") or {}
         sticky_notes = store.list_notes(source_id, page["id"])

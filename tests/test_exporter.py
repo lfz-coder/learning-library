@@ -7,7 +7,7 @@ from pathlib import Path
 
 from server.chapters import Chapters
 from server.exporter import (export_chapter_markdown, export_source_markdown, export_source_zip,
-                              resolve_local_asset)
+                              html_to_markdown, resolve_local_asset)
 from server.models import SourceConfig
 from server.task_store import TaskStore
 
@@ -66,6 +66,20 @@ class ExporterTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def test_html_math_delimiters_and_embedded_math_sources(self) -> None:
+        self.assertEqual(html_to_markdown(r"<p>inline \(x+1\)</p>"), "inline $x+1$")
+        self.assertEqual(html_to_markdown(r"<p>display \[x^2\]</p>"), "display $$\nx^2\n$$")
+        self.assertEqual(html_to_markdown("<p>$$x^2$$</p>"), "$$x^2$$")
+        self.assertEqual(html_to_markdown(r'<span class="katex" data-tex="\frac{1}{2}"></span>'), r"$\frac{1}{2}$")
+        self.assertEqual(html_to_markdown(r'<math><annotation encoding="application/x-tex">\mathbb{R}</annotation></math>'), r"$\mathbb{R}$")
+        self.assertEqual(html_to_markdown(r'<script type="math/tex">\alpha</script>'), r"$\alpha$")
+        self.assertEqual(html_to_markdown(r'<script type="math/tex; mode=display">\tag{1} x=1</script>'), "$$\n" + r"\tag{1} x=1" + "\n$$")
+
+    def test_math_is_not_converted_in_code_or_plain_text(self) -> None:
+        source = r'<p>$100 and \$100 and C:\tmp</p><pre><code>\(x\) $100</code></pre>'
+        expected = r"$100 and \$100 and C:\tmp" + "\n\n```\n" + r"\(x\) $100" + "\n```"
+        self.assertEqual(html_to_markdown(source), expected)
+
     def test_export_chapter_markdown(self) -> None:
         filename, md = export_chapter_markdown(self.store, self.chapters, "ml-book", "ch1")
         self.assertTrue(filename.endswith(".md"))
@@ -96,6 +110,23 @@ class ExporterTests(unittest.TestCase):
         self.assertIn("## 目录", md)
         self.assertIn("第一章 导论", md)
         self.assertIn("1.1 梯度下降", md)
+
+    def test_single_file_markdown_inlines_local_images_and_preserves_remote(self) -> None:
+        filename, md = export_source_markdown(self.store, self.chapters, "ml-book")
+        self.assertTrue(filename.endswith(".md"))
+        self.assertIn("data:image/png;base64," + __import__("base64").b64encode(b"\x89PNG\r\n\x1a\nfake").decode(), md)
+        self.assertNotIn("/content/ml-book/", md)
+        self.assertNotIn("../assets/", md)
+        page = self.content / "ml-book" / "pages" / "ch1.html"
+        page.write_text('<p><img src="https://example.com/remote.svg"></p>', encoding="utf-8")
+        _, chapter_md = export_chapter_markdown(self.store, self.chapters, "ml-book", "ch1")
+        self.assertIn("https://example.com/remote.svg", chapter_md)
+
+    def test_single_file_markdown_reports_missing_local_image(self) -> None:
+        page = self.content / "ml-book" / "pages" / "ch1.html"
+        page.write_text('<p><img src="../assets/missing.svg"></p>', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "file_asset_missing: ../assets/missing.svg"):
+            export_chapter_markdown(self.store, self.chapters, "ml-book", "ch1")
 
     def test_markdown_chapter_images_are_bundled_and_relinked(self) -> None:
         body = ('<div class="personal-markdown" data-markdown="# 第一章 导论&#10;&#10;'

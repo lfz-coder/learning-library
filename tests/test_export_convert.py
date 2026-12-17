@@ -13,6 +13,7 @@ from unittest.mock import patch
 from server import convert_formats
 from server.chapters import Chapters
 from server.convert_jobs import ConvertJobService
+from server.framework_scope import FrameworkSelectionRequired
 from server.exporter import (export_chapter_markdown, export_source_markdown, export_source_zip,
                              materialize_chapter, materialize_source)
 from server.file_import import FileeConverter
@@ -171,6 +172,21 @@ class ExportConvertTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "不支持的导出格式"):
                     service.submit_export(self.store, self.chapters, "plain", None, fmt)
 
+    def test_framework_scope_is_forwarded_to_chapter_and_source_staging(self):
+        html = """<div class="panel-tabset"><div role="tablist">
+        <button role="tab" aria-controls="pt">PyTorch</button><button role="tab" aria-controls="tf">TensorFlow</button>
+        </div><div id="pt">PT_MARKER</div><div id="tf">TF_MARKER</div></div>"""
+        folder = self.content / "plain" / "pages"
+        (folder / "ch1.html").write_text(html, encoding="utf-8")
+        _, chapter, _ = materialize_chapter(self.store, self.chapters, "plain", "ch1", "PyTorch")
+        self.assertIn("PT_MARKER", chapter)
+        self.assertNotIn("TF_MARKER", chapter)
+        _, source, _ = materialize_source(self.store, self.chapters, "plain", "PyTorch")
+        self.assertIn("PT_MARKER", source)
+        self.assertNotIn("TF_MARKER", source)
+        with self.assertRaisesRegex(ValueError, "framework_selection_required"):
+            materialize_chapter(self.store, self.chapters, "plain", "ch1")
+
     def test_the_synchronous_exports_are_untouched(self):
         filename, md = export_chapter_markdown(self.store, self.chapters, "plain", "ch1")
         self.assertTrue(filename.endswith(".md"))
@@ -188,6 +204,55 @@ class ExportConvertTests(unittest.TestCase):
             materialize_chapter(self.store, self.chapters, "nope", "ch1")
         with self.assertRaises(KeyError):
             materialize_chapter(self.store, self.chapters, "plain", "nope")
+
+    def _preserved_source(self, source_id: str, *, multi_framework: bool = False) -> None:
+        self.store.save_source(SourceConfig(id=source_id, name="复杂版式文档", kind="file", homepage=""))
+        folder = self.content / source_id
+        (folder / "pages").mkdir(parents=True)
+        (folder / "source").mkdir(parents=True)
+        (folder / "source" / "layout.pdf").write_bytes(b"%PDF-1.4 preserved")
+        html = (
+            """<div class="panel-tabset"><div role="tablist">
+            <button role="tab" aria-controls="pt">PyTorch</button>
+            <button role="tab" aria-controls="tf">TensorFlow</button>
+            </div><div id="pt">PT</div><div id="tf">TF</div></div>"""
+            if multi_framework
+            else "<h1>复杂版式</h1><p>正文</p>"
+        )
+        (folder / "pages" / "p1.html").write_text(html, encoding="utf-8")
+        (folder / "manifest.json").write_text(json.dumps({
+            "pages": [{"id": "p1", "title": "复杂版式", "order": 0, "parentId": None, "localPath": "pages/p1.html"}],
+            "layout_preservation": {"track": "preserved_source", "source": "source/layout.pdf"},
+        }, ensure_ascii=False), encoding="utf-8")
+
+    def test_visual_export_uses_preserved_source_when_framework_is_empty_or_all(self):
+        self._preserved_source("preserved-single")
+        self._preserved_source("preserved-multi", multi_framework=True)
+        service = ConvertJobService(converter_class=FileeConverter)
+
+        # Empty framework without multi-framework conflict uses preserved source.
+        job_empty = service.submit_export(self.store, self.chapters, "preserved-single", None, "pdf", visual=True)
+        self.assertEqual(job_empty["layoutTrack"], "preserved_source")
+        self.assertTrue(service.join(30))
+        self.assertEqual(service.path(job_empty["id"]).read_bytes(), b"%PDF-1.4 preserved")
+
+        # Multi-framework preserved source still requires explicit scope when framework is omitted.
+        with self.assertRaises(FrameworkSelectionRequired):
+            service.submit_export(self.store, self.chapters, "preserved-multi", None, "pdf", visual=True)
+
+        # framework='all' bypasses the guard and keeps the preserved source export track.
+        job_all = service.submit_export(
+            self.store, self.chapters, "preserved-multi", None, "pdf", visual=True, framework="all")
+        self.assertEqual(job_all["layoutTrack"], "preserved_source")
+        self.assertTrue(service.join(30))
+        self.assertEqual(service.path(job_all["id"]).read_bytes(), b"%PDF-1.4 preserved")
+
+        # Specific framework falls back to semantic Markdown export.
+        job_pt = service.submit_export(
+            self.store, self.chapters, "preserved-multi", None, "pdf", visual=True, framework="PyTorch")
+        self.assertEqual(job_pt["layoutTrack"], "semantic")
+        self.assertTrue(service.join(30))
+        self.assertEqual(service.path(job_pt["id"]).read_bytes(), b"converted:pdf")
 
 
 class _Route:

@@ -15,8 +15,9 @@ from urllib.parse import quote, unquote, parse_qsl
 
 from .chapters import ChapterConflict, Chapters
 from .convert_formats import MAX_UPLOAD_BYTES, capabilities, formats_payload
-from .convert_jobs import ConvertJobService
-from .exporter import export_chapter_markdown, export_source_markdown, export_source_zip
+from .convert_jobs import ConvertJobError, ConvertJobService
+from .exporter import export_chapter_markdown, export_source_markdown, export_source_zip, source_frameworks
+from .framework_scope import FrameworkSelectionRequired
 from .file_import import FileImportService
 from .management import manage
 from .live_preview import live_preview
@@ -145,8 +146,21 @@ class Handler(BaseHTTPRequestHandler):
                 page_id = data.get("pageId")
                 if page_id is not None and not isinstance(page_id, str):
                     raise ValueError("章节 ID 应为文本")
-                self.send_json(202, CONVERT_JOBS.submit_export(STORE, CHAPTERS, source_id,
-                                                               page_id or None, data.get("format")))
+                if "visual" in data:
+                    visual = data["visual"]
+                    if not isinstance(visual, bool):
+                        raise ValueError("visual 参数应为布尔值")
+                    job = CONVERT_JOBS.submit_export(STORE, CHAPTERS, source_id,
+                                                     page_id or None, data.get("format"), visual, data.get("framework"), data.get("variant"))
+                else:
+                    if data.get("framework") is not None or data.get("variant") is not None:
+                        job = CONVERT_JOBS.submit_export(STORE, CHAPTERS, source_id,
+                                                         page_id or None, data.get("format"), False,
+                                                         data.get("framework"), data.get("variant"))
+                    else:
+                        job = CONVERT_JOBS.submit_export(STORE, CHAPTERS, source_id,
+                                                         page_id or None, data.get("format"))
+                self.send_json(202, job)
             elif method == "DELETE" and len(parts) == 3 and parts[:2] == ["api", "convert"]:
                 self.send_json(200, CONVERT_JOBS.cancel(parts[2]))
             else:
@@ -157,6 +171,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(404, {"error": str(exc.args[0] if exc.args else exc)})
         except LookupError as exc:
             self.send_json(404, {"error": str(exc)})
+        except ConvertJobError as exc:
+            self.send_json(422, {"error": str(exc)})
+        except FrameworkSelectionRequired as exc:
+            self.send_json(409, {"error": str(exc), "frameworks": exc.frameworks})
         except (TypeError, ValueError) as exc:
             self.send_json(400, {"error": str(exc)})
         return True
@@ -346,6 +364,14 @@ class Handler(BaseHTTPRequestHandler):
             parts = [unquote(p) for p in path_only.strip("/").split("/")]
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "live-preview":
                 return self.serve_preview(parts[2], query)
+        if path_only.startswith("/api/sources/") and path_only.endswith("/frameworks"):
+            parts = [unquote(p) for p in path_only.strip("/").split("/")]
+            if len(parts) == 4 and parts[:2] == ["api", "sources"] and parts[3] == "frameworks":
+                try:
+                    return self.send_json(200, {"frameworks": source_frameworks(STORE, CHAPTERS, parts[2])})
+                except KeyError as exc:
+                    return self.send_json(404, {"error": str(exc.args[0] if exc.args else exc)})
+
         if path_only.startswith("/api/sources/") and path_only.endswith("/export"):
             parts = [unquote(p) for p in path_only.strip("/").split("/")]
             params = dict(parse_qsl(query))
@@ -354,16 +380,20 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "export":
                     source_id = parts[2]
                     if fmt == "md":
-                        filename, md_text = export_source_markdown(STORE, CHAPTERS, source_id)
+                        filename, md_text = export_source_markdown(STORE, CHAPTERS, source_id, params.get("framework"), params.get("variant"))
                         return self.send_attachment(filename, "text/markdown; charset=utf-8", md_text.encode("utf-8"))
                     filename, zip_bytes = export_source_zip(STORE, CHAPTERS, source_id)
                     return self.send_attachment(filename, "application/zip", zip_bytes)
                 if len(parts) == 6 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "chapters" and parts[5] == "export":
                     source_id, page_id = parts[2], parts[4]
-                    filename, md_text = export_chapter_markdown(STORE, CHAPTERS, source_id, page_id)
+                    filename, md_text = export_chapter_markdown(STORE, CHAPTERS, source_id, page_id, params.get("framework"), params.get("variant"))
                     return self.send_attachment(filename, "text/markdown; charset=utf-8", md_text.encode("utf-8"))
             except KeyError as exc:
                 return self.send_json(404, {"error": str(exc.args[0] if exc.args else exc)})
+            except FrameworkSelectionRequired as exc:
+                return self.send_json(409, {"error": str(exc), "frameworks": exc.frameworks})
+            except ValueError as exc:
+                return self.send_json(422, {"error": str(exc)})
             except Exception as exc:
                 return self.send_json(500, {"error": f"导出失败：{exc}"})
         if manage(self, "GET", STORE, CHAPTERS, IMPORTS):

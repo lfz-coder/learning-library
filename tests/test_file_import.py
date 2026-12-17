@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ from server import convert_formats, file_import
 from server.chapters import Chapters
 from server.exporter import html_to_markdown
 from server.file_import import FileImportService
+from server.convert_jobs import ConvertJobService
 from server.import_queue import ImportConflict, ImportQueue
 from server.models import ImportProgress
 from server.task_store import TaskStore
@@ -122,6 +124,8 @@ else:
     if MODE == "resources":
         (outdir / "figure.png").write_bytes(b"side-car-image")
         parts.append('<img src="figure.png">')
+    if source.stem == "missing":
+        parts.append('<img src="missing-image.png">')
 
 html = (
     "<!DOCTYPE html><html><head><title>t</title><style>body{margin:0}</style></head>"
@@ -180,6 +184,78 @@ class FileImportTests(unittest.TestCase):
 
     def cli_calls(self) -> list[str]:
         return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    @staticmethod
+    def _synthetic_docx(*, missing_image: bool = False) -> bytes:
+        """A small real OOXML package exercising the layout analyser branches."""
+        document = b'''<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:cols w:num="2"/><w:p><w:r><w:t>Columns</w:t></w:r></w:p><w:txbxContent><w:p><w:r><w:t>Text box</w:t></w:r></w:p></w:txbxContent><w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr></w:tc></w:tr></w:tbl><w:p><w:r><w:drawing><wp:anchor><wp:wrapSquare/><a:blip r:embed="rId1"/></wp:anchor></w:drawing></w:r></w:p></w:body></w:document>'''
+        rels = b'''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/></Relationships>'''
+        import io
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, 'w') as archive:
+            archive.writestr('word/document.xml', document)
+            archive.writestr('word/_rels/document.xml.rels', rels)
+            if not missing_image:
+                archive.writestr('word/media/image.png', b'\x89PNG\r\n\x1a\nfixture')
+        return out.getvalue()
+
+    def test_real_complex_docx_import_preserves_layout_source_metadata_and_assets(self):
+        fixture = self._synthetic_docx()
+        task = self.submit(filename='complex.docx', data=base64.b64encode(fixture).decode())
+        done = self.finish(task)
+        self.assertEqual(done['status'], 'succeeded')
+        folder = self.root / done['sourceId']
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        page = manifest['pages'][0]
+        self.assertEqual(page['layout_complexity'], 'complex')
+        for feature in ('columns', 'text_boxes', 'floating_or_anchored', 'image_wrap', 'complex_tables'):
+            with self.subTest(feature=feature):
+                self.assertIn(feature, page['features'])
+        self.assertEqual(manifest['layout_preservation']['track'], 'preserved_source')
+        self.assertEqual(manifest['layout_preservation']['source'], 'source/complex.docx')
+        self.assertEqual((folder / 'source/complex.docx').read_bytes(), fixture)
+        self.assertTrue(any(path.suffix == '.png' for path in (folder / 'assets').iterdir()))
+        service = ConvertJobService(converter_class=file_import.FileeConverter)
+        job = service.submit_export(self.store, self.chapters, done['sourceId'], None, 'pdf', visual=True)
+        self.assertTrue(service.join(30))
+        result = service.get(job['id'])
+        if result['status'] == 'failed':
+            self.assertIn('layout_preservation_unavailable', result.get('error', ''))
+        else:
+            self.assertEqual(result['status'], 'succeeded')
+            self.assertTrue(service.path(job['id']).is_file())
+
+    def test_real_complex_docx_markdown_import_preserves_layout_source_metadata(self):
+        fixture = self._synthetic_docx()
+        task = self.submit(filename='complex-md.docx', target='md', data=base64.b64encode(fixture).decode())
+        done = self.finish(task)
+        self.assertEqual(done['status'], 'succeeded')
+        folder = self.root / done['sourceId']
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        page = manifest['pages'][0]
+        self.assertEqual(page['layout_complexity'], 'complex')
+        for feature in ('columns', 'text_boxes', 'floating_or_anchored', 'image_wrap', 'complex_tables'):
+            with self.subTest(feature=feature):
+                self.assertIn(feature, page['features'])
+        self.assertEqual(manifest['layout_preservation']['track'], 'preserved_source')
+        self.assertEqual(manifest['layout_preservation']['source'], 'source/complex-md.docx')
+        self.assertEqual((folder / 'source/complex-md.docx').read_bytes(), fixture)
+
+    def test_complex_docx_missing_image_records_file_asset_missing(self):
+        task = self.submit(filename='missing.docx', data=base64.b64encode(self._synthetic_docx(missing_image=True)).decode())
+        done = self.finish(task)
+        self.assertEqual(done['status'], 'succeeded')
+        codes = [item['code'] for item in self.store.list_diagnostics(done['id'])]
+        self.assertIn('file_asset_missing', codes)
+
+    def test_simple_document_semantic_export_remains_unchanged(self):
+        task = self.submit(filename='simple.docx')
+        done = self.finish(task)
+        self.assertEqual(done['status'], 'succeeded')
+        page = json.loads((self.root / done['sourceId'] / 'manifest.json').read_text())['pages'][0]
+        self.assertEqual(page['layout_complexity'], 'simple')
+        self.assertEqual(page['features'], [])
 
     def test_upload_publishes_page_manifest_asset_and_succeeded_task(self):
         task = self.submit()

@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, unquote, unquote_to_bytes, urlsplit
@@ -39,6 +39,7 @@ from urllib.parse import quote, unquote, unquote_to_bytes, urlsplit
 from bs4 import BeautifulSoup
 
 from .article_assets import asset_attributes, rewrite_attributes
+from .document_analysis import analyse_layout
 from .convert_formats import (DEFAULT_CLI, MAX_UPLOAD_BYTES, SOURCES, extension_of,
                               ingest_targets_for, is_source_ext)
 from .models import FILE_SOURCE_KIND, ImportProgress, SourceConfig
@@ -117,6 +118,7 @@ class ConvertedDocument:
 
     html: bytes
     resources: dict[str, bytes] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class FileeConverter:
@@ -141,7 +143,7 @@ class FileeConverter:
             outdir = Path(name)
             completed = self._invoke(self.command(source, target, outdir))
             output = self._output(completed, source)
-            return ConvertedDocument(output.read_bytes(), self._resources(outdir, output))
+            return ConvertedDocument(output.read_bytes(), self._resources(outdir, output), analyse_layout(source, source.suffix.lstrip(".")))
 
     def convert_with_progress(self, source: Path, target: str = "html", *,
                               on_progress: Callable[[float], None] | None = None) -> ConvertedDocument:
@@ -151,7 +153,7 @@ class FileeConverter:
             outdir = Path(name)
             outputs = self.convert_to_files(source, target, outdir, on_progress=on_progress)
             output = outputs[0]
-            return ConvertedDocument(output.read_bytes(), self._resources(outdir, output))
+            return ConvertedDocument(output.read_bytes(), self._resources(outdir, output), analyse_layout(source, source.suffix.lstrip(".")))
 
     def convert_to_files(self, source: Path, target: str, outdir: Path, *,
                          on_progress: Callable[[float], None] | None = None) -> list[Path]:
@@ -445,13 +447,17 @@ class DocumentPublisher:
     def publish(self, *, task_id: str, source: SourceConfig, filename: str, html: bytes | str,
                 resources: dict[str, bytes] | None = None, attempt: int = 0,
                 title: str | None = None, markdown: str | None = None,
-                staging: Path | None = None) -> dict[str, Any]:
+                staging: Path | None = None, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
         folder = self.root / source.id
         document = html.decode("utf-8", "replace") if isinstance(html, bytes) else html
+        resources = dict(resources or {})
+        layout_source_name = next((key.split("/", 1)[1] for key in resources if key.startswith("__layout_source__/")), None)
+        layout_source = resources.pop(f"__layout_source__/{layout_source_name}", None) if layout_source_name else None
         soup = BeautifulSoup(document, "html.parser")
         for tag in soup.select(_REMOVED_TAGS):
             tag.decompose()
         body = soup.body if soup.body is not None else soup
+        layout = metadata or analyse_layout(document, "html")
         assets = AssetCollector(folder, self.store, task_id, source.id, filename, resources or {},
                                 staging=staging)
         rewrite_attributes(list(asset_attributes(body)), assets.localize)
@@ -464,10 +470,15 @@ class DocumentPublisher:
         original_url = f"file:///{quote(filename)}"
         page_id = identifier(original_url)
         stem = Path(filename).stem or "document"
+        if layout_source is not None and layout_source_name:
+            source_rel = f"source/{layout_source_name}"
+            publish(folder / source_rel, layout_source)
+            layout = {**layout, "layout_track": "preserved_source", "layout_source": source_rel}
         record = {
             "id": page_id, "source_id": source.id, "parent_id": None,
             "title": title or stem, "slug": stem, "order": 0, "page_type": "article",
             "original_url": original_url, "local_path": f"pages/{page_id}.html", "checksum": checksum,
+            **layout,
         }
         version_path = f"versions/{page_id}/{checksum}.html"
         publish(folder / version_path, encoded)
@@ -481,6 +492,8 @@ class DocumentPublisher:
             "sourceId": source.id, "sourceUrl": source.homepage, "importTaskId": task_id,
             "importAttempt": attempt, "importedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "pages": [record],
+            "layout_preservation": {"track": layout.get("layout_track", "semantic"),
+                                    "source": layout.get("layout_source")},
         }
         # The manifest rename is the publication marker, exactly like the crawler.
         publish(folder / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode())
@@ -649,12 +662,20 @@ class FileImportService:
             self._fail(task, str(exc) or type(exc).__name__)
             return
         try:
+            # Complex imports retain the uploaded source for layout-preserving export.
+            if document.metadata.get("layout_complexity") == "complex":
+                document.resources[f"__layout_source__/{filename}"] = staged.read_bytes()
+                document = replace(
+                    document,
+                    metadata={**document.metadata, "layout_track": "preserved_source",
+                              "layout_source_name": filename},
+                )
             self._update(task, message="正在写入内容…", progress=60)
             source = SourceConfig.from_dict(task.source)
             self.publisher.publish(task_id=task.task_id, source=source, filename=filename,
                                    html=document.html, resources=document.resources,
                                    attempt=task.attempt, title=Path(filename).stem,
-                                   markdown=markdown, staging=staging)
+                                   markdown=markdown, staging=staging, metadata=document.metadata)
             self._update(task, message="正在写入内容…", progress=95)
         finally:
             if staging is not None:
@@ -666,7 +687,7 @@ class FileImportService:
         ext = extension_of(filename)
         if ext in _HTML_EXTENSIONS and target == "html":
             # html -> html has no engine, so the upload is parsed directly.
-            return ConvertedDocument(staged.read_bytes(), {}), None, None
+            return ConvertedDocument(staged.read_bytes(), {}, analyse_layout(staged.read_bytes(), ext)), None, None
         if target == "md":
             return self._markdown_document(task, filename, staged, ext)
         document = self.converter_class().convert_with_progress(
@@ -697,7 +718,10 @@ class FileImportService:
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
             raise
-        return ConvertedDocument(rendered.html, rendered.resources), markdown, staging
+        # Preserve complexity classification from the uploaded source, not the
+        # flattened HTML intermediate produced for the reader.
+        rendered = replace(rendered, metadata=analyse_layout(staged, ext))
+        return rendered, markdown, staging
 
     def _reporter(self, task: ImportProgress) -> Callable[[float], None]:
         state = {"progress": task.progress}
