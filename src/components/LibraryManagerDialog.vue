@@ -28,7 +28,10 @@ const emit = defineEmits<{
   select: [id: string]
   'remove-source': [id: string]
   'restore-source': [id: string]
+  'purge-source': [id: string]
   'restore-chapter': [id: string]
+  'purge-chapter': [id: string]
+  'empty-trash': []
   'import-source': [sourceId: string]
   'cancel-import': [sourceId: string]
   'retry-task': [taskId: string]
@@ -51,6 +54,68 @@ const visibleTasks = computed(() =>
   onlyActiveTasks.value ? props.tasks.filter(t => t.sourceId === props.activeId) : props.tasks,
 )
 const totalTrash = computed(() => props.sourceTrash.length + props.chapterTrash.length)
+const retentionDays = computed(() => props.sourceTrash[0]?.retentionDays || 30)
+const totalTrashBytes = computed(() => props.sourceTrash.reduce((sum, s) => sum + (s.diskBytes || 0), 0))
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+function remainingDays(timestamp?: string): number {
+  const days = retentionDays.value
+  if (!timestamp) return days
+  const ms = Date.parse(timestamp)
+  if (Number.isNaN(ms)) return days
+  const expiresAt = ms + days * 86_400_000
+  return Math.max(0, Math.ceil((expiresAt - Date.now()) / 86_400_000))
+}
+
+function countdownText(timestamp?: string): string {
+  const days = remainingDays(timestamp)
+  return days <= 0 ? '即将自动清理' : `剩余 ${days} 天自动清理`
+}
+
+async function confirmPurgeSource(source: SourceConfig) {
+  const sizeLabel = formatBytes(source.diskBytes)
+  const sizeHint = sizeLabel ? `（预计释放约 ${sizeLabel} 磁盘空间）` : ''
+  const ok = await confirm({
+    title: '彻底删除资料源',
+    message: `确定永久删除「${source.name}」${sizeHint}？将同时清除数据库记录、离线快照、图片与笔记，操作不可撤销。`,
+    confirmText: '彻底删除',
+    danger: true,
+  })
+  if (ok) emit('purge-source', source.id)
+}
+
+async function confirmPurgeChapter(page: ContentPage) {
+  const ok = await confirm({
+    title: '彻底删除章节',
+    message: `确定永久删除章节「${page.title}」？该章节的正文、快照、阅读记录与便利贴将被清除且无法恢复。`,
+    confirmText: '彻底删除',
+    danger: true,
+  })
+  if (ok) emit('purge-chapter', page.id)
+}
+
+async function confirmEmptyTrash() {
+  if (!totalTrash.value) return
+  const parts: string[] = []
+  if (props.sourceTrash.length) parts.push(`${props.sourceTrash.length} 个资料源`)
+  if (props.chapterTrash.length) parts.push(`${props.chapterTrash.length} 篇章节`)
+  const sizeLabel = formatBytes(totalTrashBytes.value)
+  const sizeHint = sizeLabel ? `，预计释放约 ${sizeLabel} 空间` : ''
+  const ok = await confirm({
+    title: '清空回收站',
+    message: `将永久删除 ${parts.join('和 ')}${sizeHint}，所有关联的离线快照、图片与笔记均不可恢复。`,
+    confirmText: '清空回收站',
+    danger: true,
+  })
+  if (ok) emit('empty-trash')
+}
 
 const TAB_ORDER: ManagerTab[] = ['sources', 'tasks', 'trash', 'diagnostics']
 const tabListRef = ref<HTMLElement>()
@@ -265,30 +330,89 @@ defineExpose({ open, close })
 
         <!-- Tab 3: Trash -->
         <section v-else-if="tab === 'trash'" class="task-list-panel">
+          <div class="trash-toolbar">
+            <div class="trash-summary">
+              <template v-if="totalTrash">
+                <span>共 {{ totalTrash }} 项</span>
+                <template v-if="totalTrashBytes > 0">
+                  <span class="trash-dot" aria-hidden="true">·</span>
+                  <span>约 {{ formatBytes(totalTrashBytes) }}</span>
+                </template>
+                <span class="trash-dot" aria-hidden="true">·</span>
+                <span>超过 {{ retentionDays }} 天自动清理</span>
+              </template>
+              <template v-else>
+                <span>回收站为空</span>
+                <span class="trash-dot" aria-hidden="true">·</span>
+                <span>超过 {{ retentionDays }} 天自动清理</span>
+              </template>
+            </div>
+            <button
+              v-if="totalTrash"
+              type="button"
+              class="btn-danger btn-sm trash-empty-btn"
+              @click="confirmEmptyTrash"
+            >
+              <AppIcon name="trash" :size="13" />
+              <span>清空回收站</span>
+            </button>
+          </div>
+
           <div class="trash-section">
             <h3>资料源回收站（{{ sourceTrash.length }}）</h3>
-            <p v-if="!sourceTrash.length" style="color: var(--muted); font-size: 13px; margin: 0">暂无已删除的资料源。</p>
+            <p v-if="!sourceTrash.length" class="trash-empty-hint">暂无已删除的资料源。</p>
             <div v-for="s in sourceTrash" :key="s.id" class="trash-row">
-              <div>
+              <div class="trash-row-info">
                 <strong>{{ s.name }}</strong>
-                <div v-if="s.description" style="font-size: 12px; color: var(--muted)">{{ s.description }}</div>
+                <div v-if="s.description" class="trash-row-desc">{{ s.description }}</div>
+                <div class="trash-row-meta">
+                  <span v-if="s.diskBytes" class="trash-meta-pill">{{ formatBytes(s.diskBytes) }}</span>
+                  <span
+                    class="trash-countdown"
+                    :class="{ 'is-urgent': remainingDays(s.archivedAt) <= 3 }"
+                  >
+                    {{ countdownText(s.archivedAt) }}
+                  </span>
+                </div>
               </div>
-              <button type="button" class="btn-sm" @click="emit('restore-source', s.id)">
-                <AppIcon name="rotate-ccw" :size="13" />
-                <span>恢复资料源</span>
-              </button>
+              <div class="trash-row-actions">
+                <button type="button" class="btn-sm" aria-label="恢复资料源" @click="emit('restore-source', s.id)">
+                  <AppIcon name="rotate-ccw" :size="13" />
+                  <span>恢复</span>
+                </button>
+                <button type="button" class="btn-danger btn-sm" @click="confirmPurgeSource(s)">
+                  <AppIcon name="trash" :size="13" />
+                  <span>彻底删除</span>
+                </button>
+              </div>
             </div>
           </div>
 
           <div class="trash-section">
             <h3>章节回收站（{{ chapterTrash.length }}）</h3>
-            <p v-if="!chapterTrash.length" style="color: var(--muted); font-size: 13px; margin: 0">当前资料源暂无已删除章节。</p>
+            <p v-if="!chapterTrash.length" class="trash-empty-hint">当前资料源暂无已删除章节。</p>
             <div v-for="p in chapterTrash" :key="p.id" class="trash-row">
-              <strong>{{ p.title }}</strong>
-              <button type="button" class="btn-sm" @click="emit('restore-chapter', p.id)">
-                <AppIcon name="rotate-ccw" :size="13" />
-                <span>恢复章节</span>
-              </button>
+              <div class="trash-row-info">
+                <strong>{{ p.title }}</strong>
+                <div class="trash-row-meta">
+                  <span
+                    class="trash-countdown"
+                    :class="{ 'is-urgent': remainingDays(p.deletedAt) <= 3 }"
+                  >
+                    {{ countdownText(p.deletedAt) }}
+                  </span>
+                </div>
+              </div>
+              <div class="trash-row-actions">
+                <button type="button" class="btn-sm" aria-label="恢复章节" @click="emit('restore-chapter', p.id)">
+                  <AppIcon name="rotate-ccw" :size="13" />
+                  <span>恢复</span>
+                </button>
+                <button type="button" class="btn-danger btn-sm" @click="confirmPurgeChapter(p)">
+                  <AppIcon name="trash" :size="13" />
+                  <span>彻底删除</span>
+                </button>
+              </div>
             </div>
           </div>
         </section>

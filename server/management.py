@@ -5,6 +5,7 @@ from .chapters import ChapterConflict
 from .exporter import invalidate_source_frameworks_cache
 from .import_queue import ImportConflict
 from .models import SourceConfig
+from .trash import empty_trash, list_source_trash
 
 
 def _chapter_request(method, tail, data, store, chapters):
@@ -32,11 +33,17 @@ def _chapter_request(method, tail, data, store, chapters):
         res = chapters.change(source_id, tail[2], "restore", {})
         invalidate_source_frameworks_cache(source_id)
         return 200, res
+    if len(tail) == 4 and tail[3] == "purge" and method == "DELETE":
+        return 200, chapters.purge(source_id, tail[2])
 
 
-def _source_request(method, tail, handler, store, imports):
+def _source_request(method, tail, handler, store, imports, trash_cleaner=None):
     if method == "GET" and tail == ["trash"]:
-        return 200, store.list_sources(archived=True)
+        if trash_cleaner is not None:
+            trash_cleaner.run_once(force=False, min_interval=3600.0)
+        return 200, list_source_trash(store, imports.root, store.path.parent)
+    if method == "DELETE" and len(tail) == 2 and tail[1] == "purge":
+        return 200, imports.purge_source(tail[0])
     if method == "PUT" and len(tail) == 2 and tail[1] == "restore":
         with imports.lock:
             store.set_archived(tail[0], False)
@@ -55,7 +62,16 @@ def _source_request(method, tail, handler, store, imports):
         return (200 if tail else 201), source.as_dict()
 
 
-def manage(handler, method, store, chapters, imports):
+def _trash_request(method, tail, handler, store, chapters, imports):
+    if (method == "DELETE" and not tail) or (method == "POST" and tail == ["empty"]):
+        data = handler.read_json()
+        source_id = data.get("sourceId")
+        if source_id is not None and not isinstance(source_id, str):
+            raise ValueError("资料源 ID 应为文本")
+        return 200, empty_trash(store, chapters, imports, source_id=(source_id or "").strip() or None)
+
+
+def manage(handler, method, store, chapters, imports, trash_cleaner=None):
     """Never hold the import lock while waiting for a client to send or receive a body."""
     parts = [unquote(p) for p in urlsplit(handler.path).path.strip("/").split("/")]
     domain, tail = parts[:2], parts[2:]
@@ -65,7 +81,9 @@ def manage(handler, method, store, chapters, imports):
             with store.lock:
                 response = _chapter_request(method, tail, data, store, chapters)
         elif domain == ["api", "sources"]:
-            response = _source_request(method, tail, handler, store, imports)
+            response = _source_request(method, tail, handler, store, imports, trash_cleaner=trash_cleaner)
+        elif domain == ["api", "trash"]:
+            response = _trash_request(method, tail, handler, store, chapters, imports)
         else:
             return False
     except (ChapterConflict, ImportConflict) as exc:

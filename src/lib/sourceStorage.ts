@@ -1,5 +1,5 @@
 import {api} from './request'
-import type { ImportTask, SourceConfig, SourceInput } from '../types/library';
+import type { EmptyTrashResult, ImportTask, PurgeResult, SourceConfig, SourceInput } from '../types/library';
 
 const SOURCES_KEY = 'learning-library:sources';
 const TASKS_KEY = 'learning-library:import-tasks';
@@ -20,6 +20,11 @@ export function syncSource(source:SourceConfig, edit:boolean) {
 }
 export const archiveSource = (id:string) => api(sourceUrl(id),'DELETE')
 export const restoreSource = (id:string) => api<SourceConfig>(sourceUrl(id)+'/restore','PUT')
+export const purgeSource = (id:string) => api<PurgeResult>(sourceUrl(id)+'/purge','DELETE')
+export const purgeChapter = (sourceId:string, pageId:string) =>
+  api<PurgeResult>('/api/library/' + encodeURIComponent(sourceId) + '/chapters/' + encodeURIComponent(pageId) + '/purge', 'DELETE')
+export const emptyTrash = (sourceId?:string) =>
+  api<EmptyTrashResult>('/api/trash/empty', 'POST', sourceId ? { sourceId } : {})
 export const loadRemoteSources = () => api<SourceConfig[]>('/api/sources')
 export const loadSourceTrash = () => api<SourceConfig[]>('/api/sources/trash')
 export function loadTasks():ImportTask[] { return read<ImportTask[]>(TASKS_KEY, []) }

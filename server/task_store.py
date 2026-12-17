@@ -40,20 +40,34 @@ class TaskStore:
                 CREATE INDEX IF NOT EXISTS idx_diagnostics_task ON diagnostics(task_id, created_at);
                 """
             )
-            if "archived" not in {r[1] for r in conn.execute("PRAGMA table_info(sources)")}:
+            source_cols = {r[1] for r in conn.execute("PRAGMA table_info(sources)")}
+            if "archived" not in source_cols:
                 conn.execute("ALTER TABLE sources ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            if "archived_at" not in source_cols:
+                conn.execute("ALTER TABLE sources ADD COLUMN archived_at TEXT")
+            conn.execute("""CREATE TABLE IF NOT EXISTS app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
             conn.execute("""CREATE TABLE IF NOT EXISTS chapter_edits(
                 source_id TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,parent_id TEXT,body TEXT,
                 deleted INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source_id,id))""")
-            default = SourceConfig("d2l-zh", "动手学深度学习", "https://zh.d2l.ai/",
-                                   description="李沐等人的开源深度学习教材，保留官方章节结构。", kind="book")
             now = utc_now()
-            conn.execute("INSERT OR IGNORE INTO sources(id,payload,created_at,updated_at) VALUES(?,?,?,?)",
-                         (default.id,json.dumps(default.as_dict(), ensure_ascii=False),now,now))
-            if "revision" not in {r[1] for r in conn.execute("PRAGMA table_info(chapter_edits)")}:
+            # Backfill legacy archived sources with current timestamp so they get a full grace period.
+            conn.execute("UPDATE sources SET archived_at=? WHERE archived=1 AND archived_at IS NULL", (now,))
+            seeded = conn.execute("SELECT value FROM app_meta WHERE key='seeded_default_source'").fetchone()
+            if not seeded:
+                default = SourceConfig("d2l-zh", "动手学深度学习", "https://zh.d2l.ai/",
+                                       description="李沐等人的开源深度学习教材，保留官方章节结构。", kind="book")
+                conn.execute("INSERT OR IGNORE INTO sources(id,payload,created_at,updated_at) VALUES(?,?,?,?)",
+                             (default.id, json.dumps(default.as_dict(), ensure_ascii=False), now, now))
+                conn.execute("INSERT OR REPLACE INTO app_meta(key,value) VALUES('seeded_default_source','1')")
+            edit_cols = {r[1] for r in conn.execute("PRAGMA table_info(chapter_edits)")}
+            if "revision" not in edit_cols:
                 conn.execute("ALTER TABLE chapter_edits ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
-            if "sort_order" not in {r[1] for r in conn.execute("PRAGMA table_info(chapter_edits)")}:
+            if "sort_order" not in edit_cols:
                 conn.execute("ALTER TABLE chapter_edits ADD COLUMN sort_order REAL")
+            if "deleted_at" not in edit_cols:
+                conn.execute("ALTER TABLE chapter_edits ADD COLUMN deleted_at TEXT")
+            # Backfill legacy soft-deleted chapters with current timestamp for a full grace period.
+            conn.execute("UPDATE chapter_edits SET deleted_at=? WHERE deleted=1 AND deleted_at IS NULL", (now,))
             conn.execute("""CREATE TABLE IF NOT EXISTS reading_states(
                 source_id TEXT NOT NULL,page_id TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',
                 progress INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source_id,page_id))""")
@@ -88,8 +102,17 @@ class TaskStore:
 
     def list_sources(self, archived=False) -> list[dict[str, Any]]:
         with self.db() as conn:
-            rows = conn.execute("SELECT payload FROM sources WHERE archived=? ORDER BY created_at", (int(archived),)).fetchall()
-        return [json.loads(row[0]) for row in rows]
+            rows = conn.execute(
+                "SELECT payload, archived_at FROM sources WHERE archived=? ORDER BY created_at",
+                (int(archived),),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = json.loads(row["payload"])
+            if archived and row["archived_at"]:
+                item["archivedAt"] = row["archived_at"]
+            result.append(item)
+        return result
 
     def get_source(self, source_id: str) -> dict[str, Any] | None:
         with self.db() as conn:
@@ -97,11 +120,37 @@ class TaskStore:
         return json.loads(row[0]) if row else None
 
     def set_archived(self, source_id: str, archived: bool) -> None:
+        now = utc_now()
+        archived_at = now if archived else None
         with self.lock, self.db() as conn:
-            result = conn.execute("UPDATE sources SET archived=?,updated_at=? WHERE id=? AND archived<>?",
-                                  (int(archived), utc_now(), source_id, int(archived)))
+            result = conn.execute(
+                "UPDATE sources SET archived=?, archived_at=?, updated_at=? WHERE id=? AND archived<>?",
+                (int(archived), archived_at, now, source_id, int(archived)),
+            )
             if not result.rowcount:
                 raise LookupError("资料源不存在或状态已改变")
+
+    def purge_source_records(self, source_id: str) -> list[str]:
+        """Atomically delete all database records belonging to an archived source."""
+        with self.lock, self.db() as conn:
+            row = conn.execute("SELECT archived FROM sources WHERE id=?", (source_id,)).fetchone()
+            if not row:
+                raise LookupError("资料源不存在")
+            if not row["archived"]:
+                raise ValueError("请先将资料源移入回收站后再彻底删除")
+            task_ids = [r[0] for r in conn.execute("SELECT id FROM import_tasks WHERE source_id=?", (source_id,)).fetchall()]
+            if task_ids:
+                placeholders = ",".join("?" * len(task_ids))
+                conn.execute(f"DELETE FROM diagnostics WHERE task_id IN ({placeholders})", task_ids)
+            conn.execute("DELETE FROM import_tasks WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM chapter_edits WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM notes WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM reading_states WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM imported_pages WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM page_versions WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM imported_assets WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM sources WHERE id=?", (source_id,))
+            return task_ids
 
     def is_archived(self, source_id):
         with self.db() as conn:

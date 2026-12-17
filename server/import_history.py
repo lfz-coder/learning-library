@@ -36,6 +36,11 @@ class ImportHistory:
         del self._tasks[task_id]
         self._changed(task_id)
 
+    def discard(self, task_id: str) -> None:
+        if task_id in self._tasks:
+            del self._tasks[task_id]
+            self._changed(task_id)
+
     def _changed(self, task_id: str):
         self._revision += 1
         self._changes.append(task_id)

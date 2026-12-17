@@ -31,6 +31,7 @@ from .import_control import BrowserSessionError
 from .import_queue import ImportConflict, ImportQueue
 from .models import SourceConfig
 from .task_store import NoteConflict, TaskStore, utc_now
+from .trash import TrashCleaner
 
 ROOT = Path(os.environ.get("LEARNING_CONTENT_DIR", Path(__file__).resolve().parents[1] / "public" / "content"))
 DATA = Path(os.environ.get("LEARNING_DATA_DIR", Path(__file__).resolve().parent / "data"))
@@ -40,6 +41,7 @@ IMPORT_WORKERS = max(1, min(8, int(os.getenv("IMPORT_WORKERS", "2"))))
 IMPORTS = ImportQueue(STORE, ROOT, workers=IMPORT_WORKERS, manual_login=True)
 FILE_IMPORTS = FileImportService(STORE, ROOT, IMPORTS)
 CONVERT_JOBS = ConvertJobService()
+TRASH_CLEANER = TrashCleaner(STORE, CHAPTERS, IMPORTS)
 METRICS = {"requests": 0}
 # A 50 MB file is ~67 MB of base64, so the JSON envelope gets a little headroom.
 MAX_JSON_BYTES = int(MAX_UPLOAD_BYTES * 4 / 3) + 1024 * 1024
@@ -267,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.handle_chapter_import("POST"):
             return
-        if manage(self, "POST", STORE, CHAPTERS, IMPORTS):
+        if manage(self, "POST", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
         try:
             data = self.read_json()
@@ -277,32 +279,47 @@ class Handler(BaseHTTPRequestHandler):
                 ):
                     return self.send_json(400, {"error": "备份文件格式无效"})
                 counts = {"sources": 0, "chapters": 0, "states": 0, "notes": 0}
-                now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                now = utc_now()
                 with STORE.lock, STORE.db() as conn:
                     for archived_flag, key in ((0, "sources"), (1, "archivedSources")):
                         for src in data.get(key) or []:
                             if not isinstance(src, dict) or not src.get("id") or not src.get("name"):
                                 continue
-                            clean = {k: v for k, v in src.items() if k != "imported"}
+                            clean = {
+                                k: v for k, v in src.items()
+                                if k not in ("imported", "archivedAt", "archived_at", "diskBytes", "retentionDays")
+                            }
+                            archived_at = (src.get("archivedAt") or src.get("archived_at") or now) if archived_flag else None
                             conn.execute(
-                                """INSERT INTO sources(id,payload,created_at,updated_at,archived) VALUES(?,?,?,?,?)
-                                   ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,archived=excluded.archived""",
-                                (clean["id"], json.dumps(clean, ensure_ascii=False), clean.get("createdAt") or now, clean.get("updatedAt") or now, archived_flag),
+                                """INSERT INTO sources(id,payload,created_at,updated_at,archived,archived_at) VALUES(?,?,?,?,?,?)
+                                   ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,
+                                     archived=excluded.archived,archived_at=excluded.archived_at""",
+                                (
+                                    clean["id"],
+                                    json.dumps(clean, ensure_ascii=False),
+                                    clean.get("createdAt") or now,
+                                    clean.get("updatedAt") or now,
+                                    archived_flag,
+                                    archived_at,
+                                ),
                             )
                             counts["sources"] += 1
                     for ch in data.get("chapterEdits") or []:
                         if not isinstance(ch, dict) or not ch.get("source_id") or not ch.get("id"):
                             continue
+                        deleted_flag = int(bool(ch.get("deleted", 0)))
+                        deleted_at = (ch.get("deleted_at") or ch.get("deletedAt") or now) if deleted_flag else None
                         conn.execute(
-                            """INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,revision,sort_order)
-                               VALUES(?,?,?,?,?,?,?,?)
+                            """INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,deleted_at,revision,sort_order)
+                               VALUES(?,?,?,?,?,?,?,?,?)
                                ON CONFLICT(source_id,id) DO UPDATE SET
                                  title=excluded.title,parent_id=excluded.parent_id,body=excluded.body,
-                                 deleted=excluded.deleted,revision=MAX(chapter_edits.revision,excluded.revision),
+                                 deleted=excluded.deleted,deleted_at=excluded.deleted_at,
+                                 revision=MAX(chapter_edits.revision,excluded.revision),
                                  sort_order=COALESCE(excluded.sort_order,chapter_edits.sort_order)""",
                             (
                                 ch["source_id"], ch["id"], ch.get("title") or "未命名章节", ch.get("parent_id"),
-                                ch.get("body"), int(bool(ch.get("deleted", 0))), int(ch.get("revision") or 1), ch.get("sort_order"),
+                                ch.get("body"), deleted_flag, deleted_at, int(ch.get("revision") or 1), ch.get("sort_order"),
                             ),
                         )
                         counts["chapters"] += 1
@@ -432,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(422, {"error": str(exc)})
             except Exception as exc:
                 return self.send_json(500, {"error": f"导出失败：{exc}"})
-        if manage(self, "GET", STORE, CHAPTERS, IMPORTS):
+        if manage(self, "GET", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
         if self.path == "/api/metrics":
             payload = {**METRICS, **STORE.content_counts(), "workers": IMPORT_WORKERS, **IMPORTS.metrics()}
@@ -481,7 +498,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.handle_convert("DELETE"):
             return
-        if manage(self, "DELETE", STORE, CHAPTERS, IMPORTS):
+        if manage(self, "DELETE", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
         if self.path.startswith("/api/notes/"):
             STORE.delete_note(unquote(self.path.removeprefix("/api/notes/")))
@@ -492,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
         if self.handle_import("PUT"):
             return
-        if manage(self, "PUT", STORE, CHAPTERS, IMPORTS):
+        if manage(self, "PUT", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
         self.send_json(404, {"error": "Not found"})
 
@@ -503,6 +520,8 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     http = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("LEARNING_PORT", "8787"))), Handler)
     IMPORTS.recover()
+    TRASH_CLEANER.run_once(force=True)
+    TRASH_CLEANER.start_background()
     IMPORTS.start_workers()
     print(f"Listening on http://127.0.0.1:{http.server_port}", flush=True)
     http.serve_forever()

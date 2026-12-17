@@ -6,6 +6,7 @@ import type { TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
 import { catalogUpdate } from './lib/importStatus'
 import { chapterUrl } from './lib/catalog'
+import { purgeChapter as purgeChapterApi } from './lib/sourceStorage'
 import { downloadExport, exportChapterUrl, exportSourceUrl } from './lib/exportDownload'
 import { fetchFormats, importChapterFile, type ImportedChapterResult } from './lib/convertApi'
 import { acceptFromSources, defaultUploadTarget, emptyCapabilities, extFromMime, type ConvertCapabilities } from './lib/convertFormats'
@@ -54,6 +55,8 @@ const {
   saveSource,
   remove: removeSource,
   restore: restoreSource,
+  purge: purgeSource,
+  clearTrash,
   removeTask,
   runImport,
   uploadFiles,
@@ -229,6 +232,64 @@ async function restoreChapter(pageId: string) {
   }
 }
 
+function formatFreedBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+async function handlePurgeSource(id: string) {
+  const result = await purgeSource(id)
+  if (!result) {
+    if (importError.value) showToast(importError.value, 'error')
+    return
+  }
+  exportPopover.invalidateFrameworks(id)
+  const freed = formatFreedBytes(result.freedBytes)
+  showToast(freed ? `已彻底删除资料源，释放 ${freed}` : '已彻底删除资料源', 'success')
+}
+
+async function handlePurgeChapter(pageId: string) {
+  if (!activeId.value) return
+  try {
+    const result = await purgeChapterApi(activeId.value, pageId)
+    exportPopover.invalidateFrameworks(activeId.value)
+    const freed = formatFreedBytes(result.freedBytes)
+    showToast(freed ? `已彻底删除章节，释放 ${freed}` : '已彻底删除章节', 'success')
+    await library.load(activeId.value, selected.value?.id)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '彻底删除章节失败', 'error')
+  }
+}
+
+async function handleEmptyTrash() {
+  const targetSourceId = activeId.value || undefined
+  const result = await clearTrash(targetSourceId)
+  if (!result) {
+    if (importError.value) showToast(importError.value, 'error')
+    return
+  }
+  exportPopover.invalidateFrameworks()
+  if (activeId.value) {
+    await library.load(activeId.value, selected.value?.id)
+  }
+  const parts: string[] = []
+  if (result.purgedSources) parts.push(`${result.purgedSources} 个资料源`)
+  if (result.purgedChapters) parts.push(`${result.purgedChapters} 篇章节`)
+  const freed = formatFreedBytes(result.freedBytes)
+  const skippedNote = result.skipped.length ? `（跳过 ${result.skipped.length} 项）` : ''
+  if (!parts.length && result.skipped.length) {
+    showToast(`未能清理 ${result.skipped.length} 项，请检查是否有正在进行的导入任务`, 'error')
+    return
+  }
+  showToast(
+    `已清空回收站：删除 ${parts.join('、') || '0 项'}${freed ? `，释放 ${freed}` : ''}${skippedNote}`,
+    'success',
+  )
+}
+
 async function choosePage(page: ContentPage) {
   if (!(await guardDirty())) return
   authoring.value = null
@@ -276,6 +337,7 @@ async function exportActiveSource(format: 'zip' | 'md', framework?: string) {
 
 function openManager(tab: ManagerTab = 'sources') {
   void refreshMonitor()
+  void refreshSources().catch(() => {})
   managerRef.value?.open(tab)
 }
 
@@ -895,7 +957,10 @@ watch(tasks, (next, previous) => {
       @select="switchSource"
       @remove-source="removeSource($event)"
       @restore-source="restoreSource($event)"
+      @purge-source="handlePurgeSource($event)"
       @restore-chapter="restoreChapter($event)"
+      @purge-chapter="handlePurgeChapter($event)"
+      @empty-trash="handleEmptyTrash"
       @import-source="runImport($event)"
       @cancel-import="cancelImport($event)"
       @retry-task="retryTask($event)"

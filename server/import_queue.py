@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 import uuid
 from contextlib import contextmanager
@@ -90,6 +91,34 @@ class ImportQueue:
                 raise ImportConflict("请先取消或等待当前导入完成")
             self.store.set_archived(source_id, True)
             self._cancel_previews(source_id)
+
+    def purge_source(self, source_id: str) -> dict:
+        from .exporter import invalidate_source_frameworks_cache
+        from .trash import dir_size, managed_profile_dir, source_content_dir, validate_safe_id
+
+        validate_safe_id(source_id, "资料源 ID")
+        content_dir = source_content_dir(self.root, source_id)
+        if content_dir is None:
+            raise ValueError("无效的资料源 ID")
+        profile_dir = managed_profile_dir(self.store.path.parent, source_id)
+
+        with self.lock:
+            if source_id in self._active:
+                raise ImportConflict("该资料源正在导入，无法彻底删除")
+            self._cancel_previews(source_id)
+            task_ids = self.store.purge_source_records(source_id)
+            for task_id in task_ids:
+                self._history.discard(task_id)
+
+        freed_bytes = 0
+        if content_dir.is_dir():
+            freed_bytes += dir_size(content_dir)
+            shutil.rmtree(content_dir, ignore_errors=True)
+        if profile_dir is not None and profile_dir.is_dir():
+            freed_bytes += dir_size(profile_dir)
+            shutil.rmtree(profile_dir, ignore_errors=True)
+        invalidate_source_frameworks_cache(source_id)
+        return {"id": source_id, "freedBytes": freed_bytes}
 
     def save_source(self, source: SourceConfig, *, edit: bool) -> None:
         with self.lock:

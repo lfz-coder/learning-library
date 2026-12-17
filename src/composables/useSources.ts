@@ -1,7 +1,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import {api} from '../lib/request'
-import type { ImportTask, SourceConfig, SourceInput } from '../types/library'
-import { createSource, loadRemoteSources, loadSources, loadTasks, archiveSource, restoreSource, loadSourceTrash, saveSources, saveTasks, syncSource } from '../lib/sourceStorage'
+import type { EmptyTrashResult, ImportTask, PurgeResult, SourceConfig, SourceInput } from '../types/library'
+import { createSource, emptyTrash, loadRemoteSources, loadSources, loadTasks, archiveSource, purgeSource, restoreSource, loadSourceTrash, saveSources, saveTasks, syncSource } from '../lib/sourceStorage'
 import { cancelImport, confirmImportLogin, listImports, retryImport, skipImportPage, startImport } from '../lib/importApi'
 import { uploadForIngest } from '../lib/convertApi'
 import { defaultUploadTarget } from '../lib/convertFormats'
@@ -102,6 +102,22 @@ export function useSources() {
   function restore(id:string) {
     return perform(async () => {await restoreSource(id); await refreshSources(); activeId.value=id})
   }
+  async function purge(id:string): Promise<PurgeResult | undefined> {
+    let result: PurgeResult | undefined
+    await perform(async () => {
+      result = await purgeSource(id)
+      await Promise.all([refreshSources(), refreshTasks()])
+    })
+    return result
+  }
+  async function clearTrash(sourceId?:string): Promise<EmptyTrashResult | undefined> {
+    let result: EmptyTrashResult | undefined
+    await perform(async () => {
+      result = await emptyTrash(sourceId)
+      await Promise.all([refreshSources(), refreshTasks()])
+    })
+    return result
+  }
   function removeTask(id:string) {
     return perform(async () => {
       await api('/api/import/'+encodeURIComponent(id)+'/history','DELETE')
@@ -155,5 +171,5 @@ export function useSources() {
   function skipPage(taskId: string) {
     return perform(async () => upsert(await skipImportPage(taskId)))
   }
-  return {sources, tasks, currentTask, activeId, activeSource, busy, isBusy, hasRunningImport, error, trash, saveSource, remove, restore, removeTask, runImport, uploadFiles, cancel, retry, confirmLogin, skipPage, refreshTasks, refreshSources}
+  return {sources, tasks, currentTask, activeId, activeSource, busy, isBusy, hasRunningImport, error, trash, saveSource, remove, restore, purge, clearTrash, removeTask, runImport, uploadFiles, cancel, retry, confirmLogin, skipPage, refreshTasks, refreshSources}
 }
