@@ -171,3 +171,120 @@ test('smart editor auto-pairs $, upgrades $$, completes \\LaTeX with live previe
   await expect(dict).not.toBeVisible()
   await expect(body).toContainText('-\\sum_i y_i \\log \\hat{y}_i')
 })
+
+test('multiline pasted Markdown math renders after blur and keeps following text and code literal', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  const body = page.getByLabel('章节正文', { exact: true })
+  const source = [
+    String.raw`多行公式：\(\mathrm{SE}(\epsilon_{\mathcal D}(f))`,
+    String.raw`=\sqrt{2\log(2/\delta)}`,
+    String.raw`\le 1\) 后续中文正文`,
+    '',
+    String.raw`\[`, 'a + b', '= c', String.raw`\]`, '',
+    '$$', 'x^2', '+ y^2', '$$', '',
+    '```', '\\(not math\\\\', '\\)' , '```',
+  ].join('\n')
+  await body.fill(source)
+  await body.press('Tab')
+  await page.getByRole('button', { name: '实时预览' }).click()
+  const preview = page.getByLabel('Markdown 预览')
+  await expect(preview.locator('.katex-display')).toHaveCount(3)
+  await expect(preview).toContainText('后续中文正文')
+  await expect(preview.locator('pre code')).toContainText(String.raw`\(not math\\`)
+  await expect(preview.locator('.katex')).toHaveCount(3)
+})
+
+test('inline code with math delimiters stays literal while multiline math renders', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  const body = page.getByLabel('章节正文', { exact: true })
+  const source = [
+    '行内命令：`echo $a + $b`、环境变量 `$HOME` 和 `$PATH`、字面量 `\\(x\\)`。',
+    '',
+    String.raw`真正的多行公式：\(a + b`,
+    String.raw`= c\)`,
+  ].join('\n')
+  await body.fill(source)
+  await body.press('Tab')
+  await page.getByRole('button', { name: '实时预览' }).click()
+  const preview = page.getByLabel('Markdown 预览')
+  await expect(preview.locator('.katex-display')).toHaveCount(1)
+  await expect(preview.locator('.katex')).toHaveCount(1)
+  await expect(preview.locator('p code')).toHaveText([
+    'echo $a + $b',
+    '$HOME',
+    '$PATH',
+    String.raw`\(x\)`,
+  ])
+})
+
+test('long display math stays intact in a narrow reading pane and scrolls locally', async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await page.getByRole('button', { name: '章节目录' }).click()
+  await page.locator('.rail-search-row').getByRole('button', { name: '新增章节' }).click()
+  await page.getByLabel('章节标题').fill('长公式显示')
+  const body = page.getByLabel('章节正文', { exact: true })
+  const formula = String.raw`$$\mathrm{SE}(\epsilon_{\mathcal D}(f)) = \sqrt{2\log(2/\delta)} \le \sqrt{2\log(2/\delta)} = \frac{\sum_{i=1}^{n} \left(x_i - \bar{x}\right)^2}{\sqrt{n}} \le \sqrt{\frac{2\log(2/\delta)}{n}}$$`
+  await body.fill(`${formula}\n\n公式右侧之后的正文仍然可见。`)
+  await body.press('Tab')
+  await page.getByRole('button', { name: '实时预览' }).click()
+
+  const preview = page.getByLabel('Markdown 预览')
+  const display = preview.locator('.katex-display').first()
+  await expect(display).toBeVisible()
+  await expect(preview).toContainText('公式右侧之后的正文仍然可见。')
+  const metrics = await display.evaluate((element) => {
+    const style = getComputedStyle(element)
+    let ancestor: HTMLElement | null = element.parentElement
+    let hiddenAncestor = false
+    while (ancestor) {
+      const overflow = getComputedStyle(ancestor).overflow
+      if (overflow === 'hidden' || overflow === 'clip') hiddenAncestor = true
+      ancestor = ancestor.parentElement
+    }
+    return {
+      scrollable: element.scrollWidth > element.clientWidth,
+      overflowX: style.overflowX,
+      hiddenAncestor,
+      innerWidth: element.querySelector('.katex')?.getBoundingClientRect().width ?? 0,
+    }
+  })
+  expect(metrics.overflowX).toBe('auto')
+  expect(metrics.hiddenAncestor).toBeFalsy()
+  expect(metrics.scrollable).toBeTruthy()
+
+  const createResponsePromise = page.waitForResponse(
+    res => res.request().method() === 'POST' && /\/api\/library\/[^/]+\/chapters$/.test(new URL(res.url()).pathname),
+  )
+  await page.getByRole('button', { name: '保存章节' }).click()
+  const createResponse = await createResponsePromise
+  const createPath = new URL(createResponse.url()).pathname
+  const createdBody = await createResponse.json() as { id?: string }
+  const createdUrl = createdBody.id ? `${createPath}/${encodeURIComponent(createdBody.id)}` : null
+
+  try {
+    const readingDisplay = page.locator('.snapshot .katex-display').first()
+    await expect(readingDisplay).toBeVisible()
+    await expect(page.locator('.snapshot')).toContainText('公式右侧之后的正文仍然可见。')
+    const readingMetrics = await readingDisplay.evaluate((element) => {
+      const style = getComputedStyle(element)
+      let ancestor: HTMLElement | null = element.parentElement
+      let clipped = false
+      while (ancestor) {
+        const overflow = getComputedStyle(ancestor).overflow
+        if (overflow === 'hidden' || overflow === 'clip') clipped = true
+        ancestor = ancestor.parentElement
+      }
+      return { scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, overflowX: style.overflowX, clipped }
+    })
+    expect(readingMetrics.overflowX).toBe('auto')
+    expect(readingMetrics.clipped).toBeFalsy()
+    expect(readingMetrics.scrollWidth).toBeGreaterThan(readingMetrics.clientWidth)
+  } finally {
+    if (createdUrl) {
+      await request.delete(createdUrl, { data: {} })
+    }
+  }
+})

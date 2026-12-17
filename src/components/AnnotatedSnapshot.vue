@@ -184,7 +184,7 @@ onMounted(() => {
   document.addEventListener('pointerup', onDocumentPointerUp)
 })
 
-let previewObserver: ResizeObserver | undefined
+let previewObserver: { disconnect(): void } | undefined
 watch(previewCard, card => {
   if (!card) previewObserver?.disconnect()
 })
@@ -279,22 +279,46 @@ function outermostObject(target: Element): Element | null {
 
 // KaTeX centers the bases independently of the absolutely positioned tag.
 function observePreviewEquations(root: HTMLElement) {
-  const observer = new ResizeObserver(update)
+  let disconnected = false
+  let rafId = 0
   const equations = Array.from(root.querySelectorAll<HTMLElement>('.katex-display > .katex > .katex-html > .katex-tag'), tag => {
     const row = tag.parentElement!
     const bases = Array.from(row.querySelectorAll<HTMLElement>(':scope > .katex-base'))
-    for (const element of [row, tag, ...bases]) observer.observe(element)
     return { row, bases, tag }
   })
   function update() {
+    if (disconnected) return
     for (const { row, bases, tag } of equations) {
       const width = bases.reduce((sum, base) => sum + base.getBoundingClientRect().width, 0)
       const margin = (row.getBoundingClientRect().width - width) / 2
-      row.classList.toggle('stack-tag', margin < tag.getBoundingClientRect().width + 8)
+      const tagWidth = tag.getBoundingClientRect().width
+      const isStacked = row.classList.contains('stack-tag')
+      // Use a small hysteresis band so threshold widths do not oscillate between layouts.
+      const shouldStack = margin < tagWidth + (isStacked ? 12 : 8)
+      if (shouldStack !== isStacked) row.classList.toggle('stack-tag', shouldStack)
     }
   }
+  function scheduleUpdate() {
+    if (disconnected || rafId) return
+    rafId = requestAnimationFrame(() => {
+      rafId = 0
+      update()
+    })
+  }
+  const observer = new ResizeObserver(scheduleUpdate)
+  for (const { row } of equations) observer.observe(row)
+  void document.fonts.ready.then(update)
   update()
-  return observer
+  return {
+    disconnect() {
+      disconnected = true
+      if (rafId) {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      observer.disconnect()
+    },
+  }
 }
 
 function showLinkPreview(anchor: HTMLAnchorElement) {

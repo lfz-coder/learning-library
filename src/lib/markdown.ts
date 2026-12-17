@@ -60,25 +60,48 @@ export function renderMarkdownToHtml(source: string): string {
   }
   const withCodePlaceholders = processedLines.join('\n')
 
-  // Protect display & inline LaTeX spans before inline markdown formatting.
+  // Protect inline code spans before math extraction so `$a + $b`, `$HOME`,
+  // and `\(x\)` inside backticks stay literal and cannot be consumed as math.
+  const inlineCodeTokens: string[] = []
+  const withInlineCodePlaceholders = withCodePlaceholders
+    .split(/(\uE000CODE\d+\uE001)/g)
+    .map(segment => {
+      if (/^\uE000CODE\d+\uE001$/.test(segment)) return segment
+      return segment.replace(/``([^`\n]+?)``|`([^`\n]+)`/g, (_m, dbl: string | undefined, single: string | undefined) => {
+        const idx = inlineCodeTokens.length
+        inlineCodeTokens.push(`<code>${escapeHtml(dbl ?? single ?? '')}</code>`)
+        return `\uE000ICODE${idx}\uE001`
+      })
+    })
+    .join('')
+
+  // Protect math across the complete non-code source, not one line at a time. A
+  // pasted \( ... \) formula commonly contains line breaks; protecting each
+  // line separately leaves the delimiters to Markdown escaping and KaTeX never
+  // sees them. Multiline inline formulas are rendered as display math, which is
+  // the only unambiguous representation once they span paragraphs.
   const protectMath = (text: string): string => {
     let out = text
     out = out.replace(/\$\$[\s\S]+?\$\$/g, m => stashMath(m))
     out = out.replace(/\\\[[\s\S]+?\\\]/g, m => stashMath(m))
-    out = out.replace(/\\\([\s\S]+?\\\)/g, m => stashMath(m))
+    out = out.replace(/\\\([\s\S]+?\\\)/g, m => {
+      return m.includes('\n') ? stashMath(`$$${m.slice(2, -2)}$$`) : stashMath(m)
+    })
     out = out.replace(/(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g, m => stashMath(m))
     return out
   }
 
+  // Run this before splitting into Markdown lines so \( ... \), \[ ... \]
+  // and $$ ... $$ can span newlines. Both fenced and inline code spans have
+  // already become opaque placeholders and therefore cannot be consumed by
+  // these expressions.
+  const protectedMarkdown = withInlineCodePlaceholders
+    .split(/(\uE000(?:CODE|ICODE)\d+\uE001)/g)
+    .map(segment => /^\uE000(?:CODE|ICODE)\d+\uE001$/.test(segment) ? segment : protectMath(segment))
+    .join('')
+
   const formatInline = (raw: string): string => {
-    const inlineCodes: string[] = []
-    let text = raw.replace(/`([^`\n]+)`/g, (_m, code: string) => {
-      const idx = inlineCodes.length
-      inlineCodes.push(`<code>${escapeHtml(code)}</code>`)
-      return `\uE000ICODE${idx}\uE001`
-    })
-    text = protectMath(text)
-    text = escapeHtml(text)
+    let text = escapeHtml(raw)
     // Images & links
     text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string, url: string) => `<img src="${url}" alt="${alt}" />`)
     text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`)
@@ -89,12 +112,12 @@ export function renderMarkdownToHtml(source: string): string {
     text = text.replace(/(^|\s)_([^_\n]+)_(?=\s|$|[.,!?;:。，！？；：])/g, '$1<em>$2</em>')
     text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
     // Restore inline code and math (math is HTML-escaped except delimiters so KaTeX reads `<`/`>` safely).
-    text = text.replace(/\uE000ICODE(\d+)\uE001/g, (_m, i: string) => inlineCodes[Number(i)] ?? '')
+    text = text.replace(/\uE000ICODE(\d+)\uE001/g, (_m, i: string) => inlineCodeTokens[Number(i)] ?? '')
     text = text.replace(/\uE000MATH(\d+)\uE001/g, (_m, i: string) => escapeHtml(mathTokens[Number(i)] ?? ''))
     return text
   }
 
-  const lines = withCodePlaceholders.split('\n')
+  const lines = protectedMarkdown.split('\n')
   const blocks: string[] = []
   let i = 0
 
