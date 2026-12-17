@@ -1,11 +1,36 @@
 import { ref, watch } from 'vue'
 
-export type ThemeMode = 'light' | 'paper' | 'sage' | 'sepia' | 'dark' | 'midnight'
+export type ThemeMode =
+  | 'light'
+  | 'eink'
+  | 'paper'
+  | 'mist'
+  | 'sage'
+  | 'rose'
+  | 'sepia'
+  | 'forest'
+  | 'dark'
+  | 'mocha'
+  | 'midnight'
+  | 'dusk'
 export type FontFamilyMode = 'serif' | 'sans' | 'wenkai' | 'fangsong'
 export type CodeFontMode = 'jetbrains' | 'fira' | 'system'
 export type LineHeightMode = 'compact' | 'normal' | 'relaxed'
 
-const VALID_THEMES: ReadonlySet<string> = new Set<ThemeMode>(['light', 'paper', 'sage', 'sepia', 'dark', 'midnight'])
+const VALID_THEMES: ReadonlySet<string> = new Set<ThemeMode>([
+  'light',
+  'eink',
+  'paper',
+  'mist',
+  'sage',
+  'rose',
+  'sepia',
+  'forest',
+  'dark',
+  'mocha',
+  'midnight',
+  'dusk',
+])
 const VALID_FONTS: ReadonlySet<string> = new Set<FontFamilyMode>(['serif', 'sans', 'wenkai', 'fangsong'])
 const VALID_CODE_FONTS: ReadonlySet<string> = new Set<CodeFontMode>(['jetbrains', 'fira', 'system'])
 const VALID_LEADINGS: ReadonlySet<string> = new Set<LineHeightMode>(['compact', 'normal', 'relaxed'])

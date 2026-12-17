@@ -31,11 +31,17 @@ interface ThemeOption {
 
 const themes: ThemeOption[] = [
   { value: 'light', label: '浅色', tagline: '纯净素白', bg: '#ffffff', ink: '#1f2924', accent: '#2a6049', border: '#dde2de' },
+  { value: 'eink', label: '墨水屏', tagline: '纸感灰白', bg: '#f4f4f1', ink: '#161616', accent: '#323230', border: '#d4d4ce' },
   { value: 'paper', label: '护眼', tagline: '宣纸米白', bg: '#faf8f3', ink: '#24302a', accent: '#2f5d46', border: '#dfd9cc' },
+  { value: 'mist', label: '雾蓝', tagline: '清爽灰蓝', bg: '#eef3f7', ink: '#1e2d3b', accent: '#2c5b84', border: '#cfdbe6' },
   { value: 'sage', label: '青瓷', tagline: '竹影淡绿', bg: '#eef4ee', ink: '#1e3028', accent: '#235c46', border: '#cddccf' },
+  { value: 'rose', label: '樱笺', tagline: '暖粉宣纸', bg: '#faf2f3', ink: '#362529', accent: '#8f4354', border: '#e4d2d6' },
   { value: 'sepia', label: '羊皮', tagline: '复古书页', bg: '#f4ead8', ink: '#3b2c1e', accent: '#8a4b2a', border: '#dfcfb4' },
+  { value: 'forest', label: '松烟', tagline: '墨绿夜色', bg: '#121f1a', ink: '#e2e6de', accent: '#68b995', border: '#243830', isDark: true },
   { value: 'dark', label: '深色', tagline: '墨林深绿', bg: '#161b18', ink: '#e2e7e2', accent: '#6eb792', border: '#2d3a33', isDark: true },
+  { value: 'mocha', label: '暮褐', tagline: '暖咖复古', bg: '#1d1815', ink: '#eadfd2', accent: '#d49862', border: '#342b25', isDark: true },
   { value: 'midnight', label: '午夜', tagline: '深海靛蓝', bg: '#121822', ink: '#dce5f2', accent: '#7aa7f7', border: '#273449', isDark: true },
+  { value: 'dusk', label: '暗紫', tagline: '静谧紫灰', bg: '#181622', ink: '#e4e1ef', accent: '#b39ddb', border: '#2e2a40', isDark: true },
 ]
 
 const FONT_STACKS: Record<FontFamilyMode, string> = {
@@ -70,7 +76,7 @@ const leadingOptions: Array<{ value: LineHeightMode; label: string }> = [
   { value: 'relaxed', label: '宽松' },
 ]
 
-const currentTheme = computed(() => themes.find(t => t.value === theme.value) ?? themes[1])
+const currentTheme = computed(() => themes.find(t => t.value === theme.value) ?? themes.find(t => t.value === 'paper') ?? themes[0])
 const sizeOptions = ['小', '标准', '大'].map(s => ({ value: s, label: s }))
 const measureOptions = ['紧凑', '标准', '宽'].map(m => ({ value: m, label: m }))
 

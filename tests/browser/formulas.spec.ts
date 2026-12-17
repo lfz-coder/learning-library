@@ -288,3 +288,50 @@ test('long display math stays intact in a narrow reading pane and scrolls locall
     }
   }
 })
+
+test('all 12 reading themes switch cleanly in the 3x4 grid and persist after reload', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '阅读设置' }).click()
+
+  const themeGroup = page.getByRole('group', { name: '阅读主题' })
+  await expect(themeGroup.locator('.theme-card')).toHaveCount(12)
+
+  const expectedThemes: Array<[string, string]> = [
+    ['浅色', 'light'],
+    ['墨水屏', 'eink'],
+    ['护眼', 'paper'],
+    ['雾蓝', 'mist'],
+    ['青瓷', 'sage'],
+    ['樱笺', 'rose'],
+    ['羊皮', 'sepia'],
+    ['松烟', 'forest'],
+    ['深色', 'dark'],
+    ['暮褐', 'mocha'],
+    ['午夜', 'midnight'],
+    ['暗紫', 'dusk'],
+  ]
+
+  for (const [label, value] of expectedThemes) {
+    const btn = themeGroup.getByRole('button', { name: label, exact: true })
+    await btn.click()
+    await expect(btn).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('.reading-app')).toHaveAttribute('data-theme', value)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', value)
+  }
+
+  // Persist a newly added dark theme across reload
+  await themeGroup.getByRole('button', { name: '暮褐', exact: true }).click()
+  await page.reload()
+  await expect(page.locator('.reading-app')).toHaveAttribute('data-theme', 'mocha')
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'mocha')
+
+  // Persist a newly added light theme and verify reset button restores default paper theme
+  await page.getByRole('button', { name: '阅读设置' }).click()
+  await page.getByRole('group', { name: '阅读主题' }).getByRole('button', { name: '雾蓝', exact: true }).click()
+  await page.reload()
+  await expect(page.locator('.reading-app')).toHaveAttribute('data-theme', 'mist')
+
+  await page.getByRole('button', { name: '阅读设置' }).click()
+  await page.getByRole('button', { name: '恢复默认设置' }).click()
+  await expect(page.locator('.reading-app')).toHaveAttribute('data-theme', 'paper')
+})
