@@ -269,8 +269,8 @@ test('single selection toolbar without overlap, in-place restyle without stackin
   const toolbar = page.getByRole('toolbar', { name: '选区操作' })
   const objectBtn = page.locator('.object-annotate-btn')
 
-  // 1. Hover an inline formula so object-annotate-btn appears, then select text crossing it -> ONLY 1 selection toolbar, NO object-annotate-btn overlap
-  await page.locator('#mixed .math').hover()
+  // 1. Hover an image so object-annotate-btn appears, then select text crossing it -> ONLY 1 selection toolbar, NO object-annotate-btn overlap
+  await page.locator('#mixed img').hover()
   await expect(objectBtn).toHaveCount(1)
   await selectRange(page, '#mixed', 0, 4, true)
   await expect(toolbar).toHaveCount(1)

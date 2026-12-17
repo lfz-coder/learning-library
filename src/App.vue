@@ -38,7 +38,7 @@ import OutlineList, { type OutlineItem } from './components/OutlineList.vue'
 const ChapterEditor = defineAsyncComponent(() => import('./components/ChapterEditor.vue'))
 const PageNoteEditor = defineAsyncComponent(() => import('./components/PageNoteEditor.vue'))
 
-const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, resetAppearance } = useTheme()
+const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, resetAppearance } = useTheme()
 const { confirm } = useConfirm()
 const { showToast } = useToast()
 
@@ -1004,6 +1004,7 @@ watch(tasks, (next, previous) => {
       v-model:line-height="lineHeight"
       v-model:code-wrap="codeWrap"
       v-model:focus-mode="focusReading"
+      v-model:object-annotate="objectAnnotate"
       :source-name="activeSource?.name || ''"
       :chapter-title="selected?.title || ''"
       :can-edit="!!selected && !loading && !reading && !error"
@@ -1205,6 +1206,7 @@ watch(tasks, (next, previous) => {
               :review-flag="!!pageState?.review_flag"
               :notes="pageNotes"
               :active-note-id="annotationDraft?.note?.id ?? null"
+              :object-annotate="objectAnnotate"
               :importing-chapter="importingChapters"
               :chapter-import-status="chapterImportStatus"
               :follow-link="library.followLink"

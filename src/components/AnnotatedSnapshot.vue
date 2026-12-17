@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { ContentPage, NoteColor, NoteStyle, SelectionNote } from '../types/library'
-import { annotatableObjectSelector, PassageIndex, type Passage } from '../lib/selectionAnchor'
+import { annotatableObjectSelector, classifyAnnotatableObject, PassageIndex, type Passage } from '../lib/selectionAnchor'
+import { DEFAULT_OBJECT_ANNOTATE, type ObjectAnnotateSettings } from '../composables/useTheme'
 import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { serializeRangeToMarkdown } from '../lib/selectionMarkdown'
 import { typesetSnapshot } from '../lib/math'
@@ -19,6 +20,7 @@ const props = defineProps<{
   html: string
   notes: SelectionNote[]
   activeNoteId?: string | null
+  objectAnnotate?: ObjectAnnotateSettings
   selfTestMode?: boolean
   revealedClozeIds?: Set<string>
   followLink: (url: URL) => boolean
@@ -344,6 +346,16 @@ function prepare() {
 
 watch(() => props.html, prepare, { flush: 'post' })
 watch(() => props.notes, schedule, { flush: 'post' })
+watch(
+  () => props.objectAnnotate,
+  () => {
+    if (hoveredObject.value && !isObjectAnnotateAllowed(hoveredObject.value.atom)) {
+      window.clearTimeout(hideHoverTimer)
+      hoveredObject.value = null
+    }
+  },
+  { deep: true },
+)
 
 function onDocumentPointerDown(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
@@ -682,6 +694,14 @@ function deleteNoteFromPopover() {
   emit('delete-note', note)
 }
 
+function isObjectAnnotateAllowed(atom: Element): boolean {
+  const cfg = props.objectAnnotate ?? DEFAULT_OBJECT_ANNOTATE
+  if (!cfg.enabled) return false
+  const kind = classifyAnnotatableObject(atom)
+  if (!kind) return false
+  return Boolean(cfg[kind])
+}
+
 function outermostObject(target: Element): Element | null {
   if (!body.value) return null
   const match = target.closest(annotatableObjectSelector)
@@ -798,7 +818,7 @@ function onPointerOver(event: PointerEvent) {
     return
   }
   const atom = outermostObject(event.target)
-  if (!atom) return
+  if (!atom || !isObjectAnnotateAllowed(atom)) return
   window.clearTimeout(hideHoverTimer)
   const rect = atom.getBoundingClientRect()
   if (!rect.width && !rect.height) return

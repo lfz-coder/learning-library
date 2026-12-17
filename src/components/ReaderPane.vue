@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { ContentPage, ImportTask, NoteColor, NoteStyle, SelectionNote, SourceConfig } from '../types/library'
+import type { ObjectAnnotateSettings } from '../composables/useTheme'
 import { useLivePreview } from '../composables/useLivePreview'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
 import type { Passage } from '../lib/selectionAnchor'
@@ -23,6 +24,7 @@ const props = defineProps<{
   reviewFlag?: boolean
   notes: SelectionNote[]
   activeNoteId?: string | null
+  objectAnnotate?: ObjectAnnotateSettings
   importingChapter?: boolean
   chapterImportStatus?: string
   followLink: (url: URL) => boolean
@@ -273,6 +275,7 @@ defineExpose({ scrollToNote, scrollToHeading })
         :html="html"
         :notes="notes"
         :active-note-id="activeNoteId"
+        :object-annotate="objectAnnotate"
         :self-test-mode="selfTestMode"
         :revealed-cloze-ids="revealedClozeIds"
         :follow-link="followLink"

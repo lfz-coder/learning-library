@@ -71,6 +71,11 @@ test('anchors preserve boundaries, highlights, object identity, non-accidental c
   await hoverAndAnnotate(page, '#mixed img')
   await save('单图', 4)
 
+  // Enable formula object annotation in Reading Settings before hovering formula
+  await page.getByRole('button', { name: '阅读设置' }).click()
+  await page.getByRole('group', { name: '对象批注类型' }).getByRole('button', { name: '公式', exact: true }).click()
+  await page.getByRole('button', { name: '阅读设置' }).click()
+
   await hoverAndAnnotate(page, '#mixed .math')
   await save('单公式', 5)
 

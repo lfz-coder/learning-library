@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { CodeFontMode, FontFamilyMode, LineHeightMode, ThemeMode } from '../composables/useTheme'
+import type {
+  CodeFontMode,
+  FontFamilyMode,
+  LineHeightMode,
+  ObjectAnnotateSettings,
+  ObjectAnnotateType,
+  ThemeMode,
+} from '../composables/useTheme'
 import AppIcon from './AppIcon.vue'
 import AppSelect from './AppSelect.vue'
 
@@ -12,6 +19,7 @@ const codeFont = defineModel<CodeFontMode>('codeFont', { required: true })
 const lineHeight = defineModel<LineHeightMode>('lineHeight', { required: true })
 const codeWrap = defineModel<boolean>('codeWrap', { required: true })
 const focusMode = defineModel<boolean>('focusMode', { required: true })
+const objectAnnotate = defineModel<ObjectAnnotateSettings>('objectAnnotate', { required: true })
 
 const emit = defineEmits<{ reset: [] }>()
 
@@ -75,6 +83,22 @@ const leadingOptions: Array<{ value: LineHeightMode; label: string }> = [
   { value: 'normal', label: '舒适' },
   { value: 'relaxed', label: '宽松' },
 ]
+
+const objectAnnotateOptions: Array<{ key: ObjectAnnotateType; label: string; hint: string }> = [
+  { key: 'image', label: '图片', hint: '图片、SVG 与画布' },
+  { key: 'formula', label: '公式', hint: '行间与行内数学公式' },
+  { key: 'media', label: '音视频', hint: '音频与视频对象' },
+]
+
+function toggleObjectAnnotateEnabled(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  objectAnnotate.value = { ...objectAnnotate.value, enabled: checked }
+}
+
+function toggleObjectAnnotateType(key: ObjectAnnotateType) {
+  if (!objectAnnotate.value.enabled) return
+  objectAnnotate.value = { ...objectAnnotate.value, [key]: !objectAnnotate.value[key] }
+}
 
 const currentTheme = computed(() => themes.find(t => t.value === theme.value) ?? themes.find(t => t.value === 'paper') ?? themes[0])
 const sizeOptions = ['小', '标准', '大'].map(s => ({ value: s, label: s }))
@@ -234,6 +258,46 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
           <span class="settings-label">专注阅读模式</span>
           <input v-model="focusMode" type="checkbox" class="settings-switch" role="switch" aria-label="专注阅读模式" />
         </label>
+      </div>
+
+      <div class="settings-divider" aria-hidden="true" />
+
+      <div class="settings-group settings-object-annotate" role="group" aria-label="对象批注">
+        <label class="settings-switch-row">
+          <span class="settings-label-inline">
+            <span class="settings-label">对象批注</span>
+            <span class="settings-hint">悬停显示批注</span>
+          </span>
+          <input
+            :checked="objectAnnotate.enabled"
+            type="checkbox"
+            class="settings-switch"
+            role="switch"
+            aria-label="启用对象批注"
+            @change="toggleObjectAnnotateEnabled"
+          />
+        </label>
+        <div
+          class="settings-pill-row"
+          :class="{ disabled: !objectAnnotate.enabled }"
+          role="group"
+          aria-label="对象批注类型"
+        >
+          <button
+            v-for="opt in objectAnnotateOptions"
+            :key="opt.key"
+            type="button"
+            class="settings-pill"
+            :class="{ active: objectAnnotate.enabled && objectAnnotate[opt.key] }"
+            :aria-pressed="objectAnnotate[opt.key]"
+            :disabled="!objectAnnotate.enabled"
+            :title="opt.hint"
+            @click="toggleObjectAnnotateType(opt.key)"
+          >
+            <AppIcon v-if="objectAnnotate[opt.key]" name="check" :size="11" />
+            <span>{{ opt.label }}</span>
+          </button>
+        </div>
       </div>
 
       <div class="settings-foot">

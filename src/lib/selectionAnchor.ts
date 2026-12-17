@@ -1,7 +1,19 @@
 import type { SelectionAnchor } from '../types/library'
 
-export const objectSelector = 'img, svg, math, .math, .katex, mjx-container, video, audio, canvas, br'
-export const annotatableObjectSelector = 'img, svg, math, .math, .katex, mjx-container, video, audio, canvas'
+export const imageObjectSelector = 'img, svg, canvas'
+export const formulaObjectSelector = 'math, .math, .katex, mjx-container'
+export const mediaObjectSelector = 'video, audio'
+export const annotatableObjectSelector = `${imageObjectSelector}, ${formulaObjectSelector}, ${mediaObjectSelector}`
+export const objectSelector = `${annotatableObjectSelector}, br`
+
+export type AnnotatableObjectKind = 'image' | 'formula' | 'media'
+
+export function classifyAnnotatableObject(el: Element): AnnotatableObjectKind | null {
+  if (el.matches(formulaObjectSelector)) return 'formula'
+  if (el.matches(imageObjectSelector)) return 'image'
+  if (el.matches(mediaObjectSelector)) return 'media'
+  return null
+}
 interface Unit { node: Node; start: number; end: number; label: string }
 export interface HighlightBox {
   left: number

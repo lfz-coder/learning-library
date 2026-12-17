@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CodeFontMode, FontFamilyMode, LineHeightMode, ThemeMode } from '../composables/useTheme'
+import type { CodeFontMode, FontFamilyMode, LineHeightMode, ObjectAnnotateSettings, ThemeMode } from '../composables/useTheme'
 import type { ExportPopoverController } from '../composables/useExportPopover'
 import AppIcon from './AppIcon.vue'
 import ExportPopover from './ExportPopover.vue'
@@ -25,6 +25,7 @@ const codeFont = defineModel<CodeFontMode>('codeFont', { required: true })
 const lineHeight = defineModel<LineHeightMode>('lineHeight', { required: true })
 const codeWrap = defineModel<boolean>('codeWrap', { required: true })
 const focusMode = defineModel<boolean>('focusMode', { required: true })
+const objectAnnotate = defineModel<ObjectAnnotateSettings>('objectAnnotate', { required: true })
 
 const emit = defineEmits<{
   'toggle-left': []
@@ -94,6 +95,7 @@ const emit = defineEmits<{
         v-model:line-height="lineHeight"
         v-model:code-wrap="codeWrap"
         v-model:focus-mode="focusMode"
+        v-model:object-annotate="objectAnnotate"
         @reset="emit('reset-appearance')"
       />
 

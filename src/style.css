@@ -798,10 +798,10 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--line);
   border-radius: 14px;
-  padding: 13px 15px 12px;
+  padding: 12px 14px 10px;
   box-shadow: var(--shadow-lg), 0 0 0 1px color-mix(in srgb, var(--line) 40%, transparent);
   display: grid;
-  gap: 10px;
+  gap: 8px;
   z-index: 40;
   animation: settings-pop 0.18s cubic-bezier(0.16, 1, 0.3, 1);
   transform-origin: top right;
@@ -833,12 +833,12 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .settings-group { display: grid; gap: 7px; }
 .settings-label { font-size: 12px; font-weight: 600; color: var(--muted); }
 .settings-divider { height: 1px; background: var(--line); margin: 0 -2px; }
-.settings-controls { display: grid; gap: 8px; }
+.settings-controls { display: grid; gap: 6px; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .settings-row select, .settings-row .app-select { width: 144px; }
 .settings-row select { padding: 4px 8px; font-size: 13px; }
 .settings-leading-seg { width: 144px; }
-.settings-switches { display: grid; gap: 9px; }
+.settings-switches { display: grid; gap: 7px; }
 .settings-switch-row {
   display: flex;
   align-items: center;
@@ -875,6 +875,54 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 }
 .settings-switch:checked::after {
   transform: translateX(16px);
+}
+.settings-object-annotate { gap: 6px; }
+.settings-label-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.settings-hint {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.8;
+}
+.settings-pill-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.settings-pill-row.disabled {
+  opacity: 0.48;
+}
+.settings-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.settings-pill:hover:not(:disabled) {
+  color: var(--ink-strong);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.settings-pill.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--accent);
+  font-weight: 600;
+}
+.settings-pill:disabled {
+  cursor: not-allowed;
 }
 .settings-foot {
   display: flex;

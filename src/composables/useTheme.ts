@@ -16,6 +16,21 @@ export type ThemeMode =
 export type FontFamilyMode = 'serif' | 'sans' | 'wenkai' | 'fangsong'
 export type CodeFontMode = 'jetbrains' | 'fira' | 'system'
 export type LineHeightMode = 'compact' | 'normal' | 'relaxed'
+export type ObjectAnnotateType = 'image' | 'formula' | 'media'
+
+export interface ObjectAnnotateSettings {
+  enabled: boolean
+  image: boolean
+  formula: boolean
+  media: boolean
+}
+
+export const DEFAULT_OBJECT_ANNOTATE: Readonly<ObjectAnnotateSettings> = {
+  enabled: true,
+  image: true,
+  formula: false,
+  media: false,
+}
 
 const VALID_THEMES: ReadonlySet<string> = new Set<ThemeMode>([
   'light',
@@ -42,10 +57,28 @@ const FONT_KEY = 'learning-library:font-family'
 const CODE_FONT_KEY = 'learning-library:code-font'
 const LEADING_KEY = 'learning-library:line-height'
 const CODE_WRAP_KEY = 'learning-library:code-wrap'
+const OBJECT_ANNOTATE_KEY = 'learning-library:object-annotate'
 
 function readValid<T extends string>(key: string, valid: ReadonlySet<string>, fallback: T): T {
   const stored = localStorage.getItem(key)
   return stored && valid.has(stored) ? (stored as T) : fallback
+}
+
+function readObjectAnnotate(): ObjectAnnotateSettings {
+  try {
+    const raw = localStorage.getItem(OBJECT_ANNOTATE_KEY)
+    if (!raw) return { ...DEFAULT_OBJECT_ANNOTATE }
+    const parsed = JSON.parse(raw) as Partial<ObjectAnnotateSettings>
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_OBJECT_ANNOTATE }
+    return {
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_OBJECT_ANNOTATE.enabled,
+      image: typeof parsed.image === 'boolean' ? parsed.image : DEFAULT_OBJECT_ANNOTATE.image,
+      formula: typeof parsed.formula === 'boolean' ? parsed.formula : DEFAULT_OBJECT_ANNOTATE.formula,
+      media: typeof parsed.media === 'boolean' ? parsed.media : DEFAULT_OBJECT_ANNOTATE.media,
+    }
+  } catch {
+    return { ...DEFAULT_OBJECT_ANNOTATE }
+  }
 }
 
 export function useTheme() {
@@ -56,6 +89,7 @@ export function useTheme() {
   const codeFont = ref<CodeFontMode>(readValid(CODE_FONT_KEY, VALID_CODE_FONTS, 'jetbrains'))
   const lineHeight = ref<LineHeightMode>(readValid(LEADING_KEY, VALID_LEADINGS, 'normal'))
   const codeWrap = ref(localStorage.getItem(CODE_WRAP_KEY) === '1')
+  const objectAnnotate = ref<ObjectAnnotateSettings>(readObjectAnnotate())
 
   watch(
     theme,
@@ -71,6 +105,15 @@ export function useTheme() {
   watch(codeFont, value => localStorage.setItem(CODE_FONT_KEY, value))
   watch(lineHeight, value => localStorage.setItem(LEADING_KEY, value))
   watch(codeWrap, value => localStorage.setItem(CODE_WRAP_KEY, value ? '1' : '0'))
+  watch(
+    objectAnnotate,
+    value => {
+      try {
+        localStorage.setItem(OBJECT_ANNOTATE_KEY, JSON.stringify(value))
+      } catch { /* ignore */ }
+    },
+    { deep: true },
+  )
 
   function resetAppearance() {
     theme.value = 'paper'
@@ -80,7 +123,8 @@ export function useTheme() {
     codeFont.value = 'jetbrains'
     lineHeight.value = 'normal'
     codeWrap.value = false
+    objectAnnotate.value = { ...DEFAULT_OBJECT_ANNOTATE }
   }
 
-  return { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, resetAppearance }
+  return { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, resetAppearance }
 }
