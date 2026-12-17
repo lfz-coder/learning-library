@@ -2,6 +2,7 @@
 from urllib.parse import unquote, urlsplit
 
 from .chapters import ChapterConflict
+from .exporter import invalidate_source_frameworks_cache
 from .import_queue import ImportConflict
 from .models import SourceConfig
 
@@ -16,15 +17,21 @@ def _chapter_request(method, tail, data, store, chapters):
         if method == "GET":
             return 200, chapters.list(source_id)
         if method == "POST":
-            return 201, chapters.change(source_id, None, "create", data)
+            res = chapters.change(source_id, None, "create", data)
+            invalidate_source_frameworks_cache(source_id)
+            return 201, res
     if len(tail) == 3:
         if method == "GET":
             return 200, chapters.body(source_id, tail[2])
         if method in ("PUT", "DELETE"):
             action = "update" if method == "PUT" else "delete"
-            return 200, chapters.change(source_id, tail[2], action, data)
+            res = chapters.change(source_id, tail[2], action, data)
+            invalidate_source_frameworks_cache(source_id)
+            return 200, res
     if len(tail) == 4 and tail[3] == "restore" and method == "PUT":
-        return 200, chapters.change(source_id, tail[2], "restore", {})
+        res = chapters.change(source_id, tail[2], "restore", {})
+        invalidate_source_frameworks_cache(source_id)
+        return 200, res
 
 
 def _source_request(method, tail, handler, store, imports):
@@ -33,15 +40,18 @@ def _source_request(method, tail, handler, store, imports):
     if method == "PUT" and len(tail) == 2 and tail[1] == "restore":
         with imports.lock:
             store.set_archived(tail[0], False)
+            invalidate_source_frameworks_cache(tail[0])
             return 200, store.get_source(tail[0])
     if method == "DELETE" and len(tail) == 1:
         imports.archive_source(tail[0])
+        invalidate_source_frameworks_cache(tail[0])
         return 200, {"id": tail[0]}
     if (method == "POST" and not tail) or (method == "PUT" and len(tail) == 1):
         source = SourceConfig.from_dict(handler.read_json()["source"])
         if tail and tail[0] != source.id:
             raise LookupError("资料源不存在")
         imports.save_source(source, edit=bool(tail))
+        invalidate_source_frameworks_cache(source.id)
         return (200 if tail else 201), source.as_dict()
 
 

@@ -16,7 +16,13 @@ from urllib.parse import quote, unquote, parse_qsl
 from .chapters import ChapterConflict, Chapters
 from .convert_formats import MAX_UPLOAD_BYTES, capabilities, formats_payload
 from .convert_jobs import ConvertJobError, ConvertJobService
-from .exporter import export_chapter_markdown, export_source_markdown, export_source_zip, source_frameworks
+from .exporter import (
+    export_chapter_markdown,
+    export_source_markdown,
+    export_source_zip,
+    invalidate_source_frameworks_cache,
+    source_frameworks,
+)
 from .framework_scope import FrameworkSelectionRequired
 from .file_import import FileImportService
 from .management import manage
@@ -198,10 +204,13 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "GET" and len(parts) == 1:
                 self.send_json(200, IMPORTS.get(parts[0]))
             elif method == "POST" and parts == ["file"]:
-                self.send_json(202, FILE_IMPORTS.submit(self.read_json()))
+                task = FILE_IMPORTS.submit(self.read_json())
+                invalidate_source_frameworks_cache(task.get("sourceId"))
+                self.send_json(202, task)
             elif method == "POST" and not parts:
                 data = self.read_json()
                 source = SourceConfig.from_dict(data["source"])
+                invalidate_source_frameworks_cache(source.id)
                 self.send_json(202, IMPORTS.start(source, data.get("taskId")))
             elif method == "DELETE" and len(parts) == 1:
                 self.send_json(202, IMPORTS.cancel(parts[0]))
@@ -296,6 +305,7 @@ class Handler(BaseHTTPRequestHandler):
                             ),
                         )
                         counts["notes"] += 1
+                invalidate_source_frameworks_cache()
                 return self.send_json(200, {"restored": counts})
             if self.path == "/api/media":
                 raw = data["data"]

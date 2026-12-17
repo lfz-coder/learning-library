@@ -26,6 +26,7 @@ export interface ExportContext {
   sourceName: string
   pageCount: number
   activeVariant: string
+  chapterVariants?: string[]
 }
 
 export interface ExportPopoverDeps {
@@ -47,18 +48,20 @@ export function useExportPopover(deps: ExportPopoverDeps) {
   const progress = ref(0)
   const errorText = ref('')
   const activeTarget = ref<ExportTargetId | null>(null)
-  const frameworks = ref<string[]>([])
+  const sourceFrameworks = ref<string[]>([])
   const loadingFrameworks = ref(false)
   const selectedFramework = ref<string>('all')
+  const frameworkHint = ref('')
   const rootEl = shallowRef<HTMLElement | null>(null)
 
-  const frameworkCache = new Map<string, string[]>()
+  const sourceFrameworkCache = new Map<string, string[]>()
+  const inFlightFrameworks = new Map<string, Promise<string[]>>()
+  const cacheGeneration = new Map<string, number>()
   const frameworkChoiceBySource = new Map<string, string>()
 
   let runToken = 0
   let activeJobId = ''
   let lastTarget: ExportTargetId | null = null
-  let frameworkRequestId = 0
 
   const context = computed(() => deps.exportContext())
   const hasSource = computed(() => !!context.value.sourceId)
@@ -66,7 +69,20 @@ export function useExportPopover(deps: ExportPopoverDeps) {
   const busy = computed(() => phase.value === 'converting')
   const convertAvailable = computed(() => !!deps.capabilities.value?.enabled)
   const formats = computed<DonutSlice[]>(() => buildExportSlices(deps.capabilities.value))
+  const chapterFrameworks = computed<string[]>(() => {
+    const list = context.value.chapterVariants
+    return Array.isArray(list) && list.length >= 2 ? list : []
+  })
+  const frameworks = computed<string[]>(() => {
+    if (scope.value === 'chapter' && chapterFrameworks.value.length >= 2) {
+      return chapterFrameworks.value
+    }
+    if (sourceFrameworks.value.length >= 2) return sourceFrameworks.value
+    if (chapterFrameworks.value.length >= 2) return chapterFrameworks.value
+    return []
+  })
   const hasFrameworks = computed(() => frameworks.value.length >= 2)
+  const showFrameworkLoading = computed(() => !hasFrameworks.value && loadingFrameworks.value)
 
   const targetHint = computed(() => {
     const ctx = context.value
@@ -95,43 +111,88 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     return 'all'
   }
 
-  async function ensureFrameworks(sourceId: string): Promise<string[]> {
-    if (!sourceId) {
-      frameworks.value = []
+  function syncSelectedFramework(list: string[] = frameworks.value) {
+    const sourceId = context.value.sourceId
+    if (!sourceId || list.length < 2) {
       selectedFramework.value = 'all'
-      return []
+      return
     }
-    const cached = frameworkCache.get(sourceId)
+    selectedFramework.value = pickDefaultFramework(sourceId, list, context.value.activeVariant)
+  }
+
+  function ensureSourceFrameworks(sourceId: string): Promise<string[]> {
+    if (!sourceId) {
+      sourceFrameworks.value = []
+      loadingFrameworks.value = false
+      syncSelectedFramework([])
+      return Promise.resolve([])
+    }
+    const cached = sourceFrameworkCache.get(sourceId)
     if (cached) {
-      frameworks.value = cached
-      if (cached.length >= 2) {
-        selectedFramework.value = pickDefaultFramework(sourceId, cached, context.value.activeVariant)
-      } else {
-        selectedFramework.value = 'all'
+      if (context.value.sourceId === sourceId) {
+        sourceFrameworks.value = cached
+        loadingFrameworks.value = false
+        syncSelectedFramework()
       }
-      return cached
+      return Promise.resolve(cached)
     }
-    const req = ++frameworkRequestId
-    loadingFrameworks.value = true
-    try {
-      const list = await fetchFrameworks(sourceId)
-      frameworkCache.set(sourceId, list)
-      if (req === frameworkRequestId && context.value.sourceId === sourceId) {
-        frameworks.value = list
-        selectedFramework.value = list.length >= 2
-          ? pickDefaultFramework(sourceId, list, context.value.activeVariant)
-          : 'all'
-      }
-      return list
-    } catch {
-      if (req === frameworkRequestId && context.value.sourceId === sourceId) {
-        frameworks.value = []
-        selectedFramework.value = 'all'
-      }
-      return []
-    } finally {
-      if (req === frameworkRequestId) loadingFrameworks.value = false
+    const existing = inFlightFrameworks.get(sourceId)
+    if (existing) {
+      if (context.value.sourceId === sourceId) loadingFrameworks.value = true
+      return existing
     }
+    const gen = cacheGeneration.get(sourceId) ?? 0
+    if (context.value.sourceId === sourceId) loadingFrameworks.value = true
+    const promise = fetchFrameworks(sourceId)
+      .then(list => {
+        if ((cacheGeneration.get(sourceId) ?? 0) === gen) {
+          sourceFrameworkCache.set(sourceId, list)
+          if (context.value.sourceId === sourceId) {
+            sourceFrameworks.value = list
+            syncSelectedFramework()
+          }
+        }
+        return list
+      })
+      .catch(() => {
+        if (context.value.sourceId === sourceId && (cacheGeneration.get(sourceId) ?? 0) === gen) {
+          sourceFrameworks.value = []
+          syncSelectedFramework()
+        }
+        return []
+      })
+      .finally(() => {
+        if (inFlightFrameworks.get(sourceId) === promise) {
+          inFlightFrameworks.delete(sourceId)
+        }
+        if (context.value.sourceId === sourceId) {
+          loadingFrameworks.value = inFlightFrameworks.has(sourceId)
+        }
+      })
+    inFlightFrameworks.set(sourceId, promise)
+    return promise
+  }
+
+  function invalidateFrameworks(sourceId?: string) {
+    if (sourceId) {
+      cacheGeneration.set(sourceId, (cacheGeneration.get(sourceId) ?? 0) + 1)
+      sourceFrameworkCache.delete(sourceId)
+      inFlightFrameworks.delete(sourceId)
+      if (context.value.sourceId === sourceId) {
+        sourceFrameworks.value = []
+        syncSelectedFramework()
+        void ensureSourceFrameworks(sourceId)
+      }
+      return
+    }
+    for (const id of new Set([...sourceFrameworkCache.keys(), ...inFlightFrameworks.keys()])) {
+      cacheGeneration.set(id, (cacheGeneration.get(id) ?? 0) + 1)
+    }
+    sourceFrameworkCache.clear()
+    inFlightFrameworks.clear()
+    sourceFrameworks.value = []
+    syncSelectedFramework()
+    if (context.value.sourceId) void ensureSourceFrameworks(context.value.sourceId)
   }
 
   function openPanel(preferredScope?: ExportScope) {
@@ -140,12 +201,14 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     scope.value = preferredScope
       ? (preferredScope === 'chapter' && !ctx.pageId ? 'source' : preferredScope)
       : (ctx.pageId ? 'chapter' : 'source')
+    frameworkHint.value = ''
     if (phase.value === 'error') {
       phase.value = 'idle'
       errorText.value = ''
     }
+    syncSelectedFramework()
     open.value = true
-    if (ctx.sourceId) void ensureFrameworks(ctx.sourceId)
+    if (ctx.sourceId) void ensureSourceFrameworks(ctx.sourceId)
   }
 
   function togglePanel() {
@@ -161,6 +224,8 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     if (next === 'chapter' && !hasChapter.value) return
     if (next === 'source' && !hasSource.value) return
     scope.value = next
+    frameworkHint.value = ''
+    syncSelectedFramework()
     if (phase.value === 'error') {
       phase.value = 'idle'
       errorText.value = ''
@@ -176,6 +241,7 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     if (busy.value) return
     if (name !== 'all' && !frameworks.value.includes(name)) return
     selectedFramework.value = name
+    frameworkHint.value = ''
     if (context.value.sourceId) {
       frameworkChoiceBySource.set(context.value.sourceId, name)
     }
@@ -207,6 +273,7 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     progress.value = 0
     activeTarget.value = null
     errorText.value = ''
+    frameworkHint.value = ''
   }
 
   async function pollJob(id: string, token: number) {
@@ -254,15 +321,30 @@ export function useExportPopover(deps: ExportPopoverDeps) {
       return
     }
     const token = ++runToken
+    const hadVisibleFrameworks = hasFrameworks.value
     activeJobId = ''
     activeTarget.value = id
     lastTarget = id
     progress.value = slice.mode === 'sync' ? 40 : 8
     errorText.value = ''
+    frameworkHint.value = ''
     phase.value = 'converting'
     try {
-      const fwList = await ensureFrameworks(ctx.sourceId)
-      if (token !== runToken) return
+      let fwList: string[]
+      if (scope.value === 'chapter' && chapterFrameworks.value.length >= 2) {
+        fwList = chapterFrameworks.value
+      } else {
+        fwList = await ensureSourceFrameworks(ctx.sourceId)
+        if (token !== runToken) return
+        if (fwList.length >= 2 && !hadVisibleFrameworks) {
+          phase.value = 'idle'
+          progress.value = 0
+          activeTarget.value = null
+          syncSelectedFramework(fwList)
+          frameworkHint.value = '已检测到多个代码框架版本，请确认版本后再次点击导出'
+          return
+        }
+      }
       const framework = fwList.length >= 2 ? (selectedFramework.value || 'all') : undefined
       const pageId = scope.value === 'chapter' ? ctx.pageId : null
       if (slice.mode === 'sync') {
@@ -362,11 +444,20 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     }
   })
 
-  // Refresh framework list if active source changes while open
+  // Silently prefetch & cache framework list whenever active source changes
   watch(() => context.value.sourceId, sourceId => {
-    if (open.value && sourceId) {
-      void ensureFrameworks(sourceId)
+    frameworkHint.value = ''
+    sourceFrameworks.value = sourceId ? (sourceFrameworkCache.get(sourceId) ?? []) : []
+    loadingFrameworks.value = sourceId ? inFlightFrameworks.has(sourceId) : false
+    syncSelectedFramework()
+    if (sourceId) {
+      void ensureSourceFrameworks(sourceId)
     }
+  }, { immediate: true })
+
+  // Keep selected framework aligned with the chapter's detected variants and active reader tab
+  watch([chapterFrameworks, () => context.value.activeVariant], () => {
+    syncSelectedFramework()
   })
 
   watch(open, isOpen => {
@@ -393,7 +484,9 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     activeTarget,
     frameworks,
     loadingFrameworks,
+    showFrameworkLoading,
     selectedFramework,
+    frameworkHint,
     rootEl,
     hasSource,
     hasChapter,
@@ -408,6 +501,7 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     setScope,
     toggleScope,
     selectFramework,
+    invalidateFrameworks,
     exportZip,
     exportFormat,
     cancel,

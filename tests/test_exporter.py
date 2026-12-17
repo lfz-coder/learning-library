@@ -5,9 +5,12 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from unittest import mock
+
 from server.chapters import Chapters
 from server.exporter import (export_chapter_markdown, export_source_markdown, export_source_zip,
-                              html_to_markdown, resolve_local_asset)
+                              html_to_markdown, invalidate_source_frameworks_cache,
+                              resolve_local_asset, source_frameworks)
 from server.models import SourceConfig
 from server.task_store import TaskStore
 
@@ -149,6 +152,27 @@ class ExporterTests(unittest.TestCase):
         self.assertIsNotNone(resolve_local_asset(self.chapters, "ml-book", page, "assets/curve.png"))
         self.assertIsNotNone(resolve_local_asset(self.chapters, "ml-book", page, "../assets/curve.png"))
         self.assertIsNone(resolve_local_asset(self.chapters, "ml-book", page, "assets/missing.png"))
+
+    def test_source_frameworks_caches_and_invalidates_on_edit(self) -> None:
+        invalidate_source_frameworks_cache("ml-book")
+        with mock.patch("server.exporter.detect_frameworks", wraps=__import__("server.framework_scope", fromlist=["detect_frameworks"]).detect_frameworks) as spy:
+            self.assertEqual(source_frameworks(self.store, self.chapters, "ml-book"), [])
+            first_calls = spy.call_count
+            self.assertGreaterEqual(first_calls, 2)
+            # Second call hits cache without re-scanning pages
+            self.assertEqual(source_frameworks(self.store, self.chapters, "ml-book"), [])
+            self.assertEqual(spy.call_count, first_calls)
+
+        # Editing a chapter to include multi-framework tabs automatically invalidates the cache
+        tabbed = (
+            '<div class="panel-tabset"><div role="tablist">'
+            '<button role="tab" aria-controls="pt">PyTorch</button>'
+            '<button role="tab" aria-controls="tf">TensorFlow</button>'
+            '</div><div id="pt"><p>a</p></div><div id="tf"><p>b</p></div></div>'
+        )
+        self.chapters.change("ml-book", "ch1", "update", {"title": "第一章 导论", "body": tabbed})
+        self.assertEqual(source_frameworks(self.store, self.chapters, "ml-book"), ["PyTorch", "TensorFlow"])
+        invalidate_source_frameworks_cache("ml-book")
 
 
 if __name__ == "__main__":

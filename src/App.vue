@@ -194,6 +194,7 @@ function openEditChapter(page?: ContentPage) {
 async function onChapterSaved(id: string) {
   authoring.value = null
   editorDirty.value = false
+  exportPopover.invalidateFrameworks(activeId.value)
   await library.load(activeId.value, id)
 }
 
@@ -208,6 +209,7 @@ async function deleteChapter(page: ContentPage) {
   try {
     await api(chapterUrl(activeId.value, page.id), 'DELETE')
     if (selected.value?.id === page.id) authoring.value = null
+    exportPopover.invalidateFrameworks(activeId.value)
     showToast('章节已移入回收站', 'info')
     await library.load(activeId.value, page.parentId ?? undefined)
   } catch (e) {
@@ -218,6 +220,7 @@ async function deleteChapter(page: ContentPage) {
 async function restoreChapter(pageId: string) {
   try {
     await api(chapterUrl(activeId.value, pageId) + '/restore', 'PUT')
+    exportPopover.invalidateFrameworks(activeId.value)
     showToast('章节已恢复', 'success')
     await library.load(activeId.value, pageId)
   } catch (e) {
@@ -312,6 +315,7 @@ const exportPopover = useExportPopover({
     sourceName: activeSource.value?.name || activeId.value,
     pageCount: pages.value.length,
     activeVariant: activeVariant.value,
+    chapterVariants: variantOptions.value,
   }),
   exportChapterMarkdown: exportCurrentChapter,
   exportSourceMarkdown: (framework?: string) => exportActiveSource('md', framework),
@@ -411,6 +415,7 @@ onBeforeUnmount(() => {
 })
 
 async function onBackupRestored() {
+  exportPopover.invalidateFrameworks()
   await refreshSources()
   await library.load(activeId.value, selected.value?.id)
   void noteStore.loadRemote(selected.value)
@@ -513,6 +518,9 @@ onMounted(() => {
 watch(activeId, id => {
   query.value = ''
   tocItems.value = []
+  activeVariant.value = ''
+  variantOptions.value = []
+  noteVariants.value = {}
   annotationDraft.value = null
   void library.load(id)
 })
@@ -520,6 +528,9 @@ watch(selected, page => {
   annotationDraft.value = null
   tocItems.value = []
   activeHeadingId.value = ''
+  activeVariant.value = ''
+  variantOptions.value = []
+  noteVariants.value = {}
   void noteStore.loadRemote(page)
 })
 watch(tasks, (next, previous) => {
@@ -535,6 +546,7 @@ watch(tasks, (next, previous) => {
   const prevActive = previousById.get(currentActive.id)
   const update = catalogUpdate(currentActive, prevActive)
   if (update === 'reload' && (prevActive || (!loading.value && !selected.value))) {
+    exportPopover.invalidateFrameworks(activeId.value)
     void library.load(activeId.value, selected.value?.id)
   } else if (update === 'refresh' && !activeSource.value?.imported) {
     void library.refreshCatalog(activeId.value)

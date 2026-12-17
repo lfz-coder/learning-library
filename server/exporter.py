@@ -6,6 +6,7 @@ import io
 import mimetypes
 import posixpath
 import re
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -369,15 +370,85 @@ def _build_frontmatter(title: str, source_name: str, progress: int = 0) -> str:
     return "\n".join(lines)
 
 
+_SOURCE_FRAMEWORKS_CACHE: dict[tuple[str, str], tuple[tuple, list[str]]] = {}
+_SOURCE_FRAMEWORKS_LOCK = threading.RLock()
+
+
+def invalidate_source_frameworks_cache(source_id: str | None = None) -> None:
+    """Clear cached framework lists for one source or all sources."""
+    with _SOURCE_FRAMEWORKS_LOCK:
+        if source_id is None:
+            _SOURCE_FRAMEWORKS_CACHE.clear()
+            return
+        for key in [k for k in _SOURCE_FRAMEWORKS_CACHE if k[1] == source_id]:
+            _SOURCE_FRAMEWORKS_CACHE.pop(key, None)
+
+
+def _source_frameworks_fingerprint(store: TaskStore, chapters: Chapters, source_id: str) -> tuple:
+    folder = source_id
+    manifest = chapters.root / folder / "manifest.json"
+    if source_id == "d2l-zh" and not manifest.is_file():
+        folder = "d2l"
+        manifest = chapters.root / folder / "manifest.json"
+    manifest_sig: tuple[str, int, int] | None = None
+    if manifest.is_file():
+        st = manifest.stat()
+        manifest_sig = (folder, st.st_mtime_ns, st.st_size)
+    with store.db() as conn:
+        edits_row = conn.execute(
+            """SELECT COUNT(*), COALESCE(MAX(revision), 0), COALESCE(SUM(revision), 0),
+                      COALESCE(SUM(deleted), 0), COALESCE(SUM(LENGTH(body)), 0)
+               FROM chapter_edits WHERE source_id=?""",
+            (source_id,),
+        ).fetchone()
+        edits_sig = tuple(edits_row) if edits_row else (0, 0, 0, 0, 0)
+        imported_sig = None
+        if manifest_sig is None:
+            imp_row = conn.execute(
+                """SELECT COUNT(*), COALESCE(MAX(rowid), 0)
+                   FROM imported_pages WHERE source_id=? AND status IN ('succeeded','completed')""",
+                (source_id,),
+            ).fetchone()
+            imported_sig = tuple(imp_row) if imp_row else (0, 0)
+    return (manifest_sig, edits_sig, imported_sig)
+
+
 def source_frameworks(store: TaskStore, chapters: Chapters, source_id: str) -> list[str]:
     """Return detected variant labels across a source, preserving first-seen order."""
+    cache_key = (str(chapters.root.resolve()), source_id)
+    fingerprint = _source_frameworks_fingerprint(store, chapters, source_id)
+    with _SOURCE_FRAMEWORKS_LOCK:
+        cached = _SOURCE_FRAMEWORKS_CACHE.get(cache_key)
+        if cached is not None and cached[0] == fingerprint:
+            return list(cached[1])
+
     pages = chapters.list(source_id)["pages"]
+    with store.db() as conn:
+        edited_bodies = {
+            row["id"]: row["body"]
+            for row in conn.execute(
+                "SELECT id, body FROM chapter_edits WHERE source_id=? AND body IS NOT NULL",
+                (source_id,),
+            )
+        }
     found: list[str] = []
     for page in pages:
-        detection = detect_frameworks(_load_page_html(store, chapters, source_id, page))
+        body = edited_bodies.get(page["id"])
+        if body is None:
+            local_path = page.get("localPath")
+            folder = page.get("snapshotFolder") or source_id
+            if local_path:
+                path = chapters.root / folder / local_path
+                body = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+            else:
+                body = ""
+        detection = detect_frameworks(body)
         for name in detection.frameworks:
             if name not in found:
                 found.append(name)
+
+    with _SOURCE_FRAMEWORKS_LOCK:
+        _SOURCE_FRAMEWORKS_CACHE[cache_key] = (fingerprint, list(found))
     return found
 
 

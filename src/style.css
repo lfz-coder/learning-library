@@ -3166,6 +3166,36 @@ button:active:not(:disabled) {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
+.export-fw-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 25px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.export-fw-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.7;
+  animation: export-fw-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes export-fw-pulse {
+  0%, 100% { opacity: 0.3; transform: scale(0.85); }
+  50% { opacity: 0.95; transform: scale(1.1); }
+}
+
+.export-fw-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--accent);
+}
+
 .export-divider {
   height: 1px;
   background: var(--line);

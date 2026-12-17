@@ -77,10 +77,15 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
-      <!-- 2. Framework Version (only for multi-framework sources) -->
-      <div v-if="controller.hasFrameworks.value" class="export-section">
+      <!-- 2. Framework Version (only for multi-framework sources or while detecting) -->
+      <div v-if="controller.hasFrameworks.value || controller.showFrameworkLoading.value" class="export-section">
         <span class="export-label">代码框架版本</span>
-        <div class="export-fw-pills" role="group" aria-label="代码框架版本">
+        <div
+          v-if="controller.hasFrameworks.value"
+          class="export-fw-pills"
+          role="group"
+          aria-label="代码框架版本"
+        >
           <button
             type="button"
             class="export-fw-pill"
@@ -104,6 +109,13 @@ onBeforeUnmount(() => {
             {{ name }}
           </button>
         </div>
+        <div v-else class="export-fw-loading" role="status" aria-live="polite">
+          <span class="export-fw-dot" aria-hidden="true" />
+          <span>正在检测代码框架版本…</span>
+        </div>
+        <p v-if="controller.frameworkHint.value" class="export-fw-hint" role="status" aria-live="polite">
+          {{ controller.frameworkHint.value }}
+        </p>
       </div>
 
       <div class="export-divider" aria-hidden="true" />

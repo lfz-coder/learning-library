@@ -7,6 +7,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from bs4 import BeautifulSoup, Tag
 
+try:
+    from lxml import html as _lxml_html
+except ImportError:  # pragma: no cover - optional acceleration
+    _lxml_html = None
+
 
 class FrameworkSelectionRequired(ValueError):
     """Raised when a multi-variant document is exported without an explicit scope."""
@@ -61,9 +66,52 @@ def _tabs(tabset: Tag) -> list[tuple[Tag, Tag, str]]:
     return result
 
 
+def _detect_frameworks_lxml(html: str) -> FrameworkDetection:
+    doc = _lxml_html.fromstring(f"<div>{html}</div>")
+    tabsets: list[list[str]] = []
+    for tabset in doc.xpath('.//*[contains(concat(" ", normalize-space(@class), " "), " panel-tabset ")]'):
+        tablists = tabset.xpath('.//*[@role="tablist"]')
+        if not tablists:
+            continue
+        tablist = tablists[0]
+        ids = set(tabset.xpath(".//@id"))
+        tabs: list[str] = []
+        for link in tablist.xpath('.//*[@role="tab"]'):
+            control = link.get("aria-controls")
+            if not control:
+                continue
+            candidates = [str(control).strip()]
+            candidates.extend(token for token in str(control).split() if token not in candidates)
+            if not any(candidate in ids for candidate in candidates if candidate):
+                continue
+            name = " ".join(link.text_content().split()) or control
+            tabs.append(name)
+        if len(tabs) >= 2:
+            tabsets.append(tabs)
+    if not tabsets:
+        return FrameworkDetection([], False)
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for tabs in tabsets:
+        for name in tabs:
+            if name not in counts:
+                order.append(name)
+            counts[name] = counts.get(name, 0) + 1
+    recurring = [name for name in order if counts[name] >= 2]
+    frameworks = recurring if len(recurring) >= 2 else (tabsets[0] if len(tabsets) == 1 else [])
+    return FrameworkDetection(frameworks, len(frameworks) >= 2)
+
+
 def detect_frameworks(html: str) -> FrameworkDetection:
     if not html or not html.strip():
         return FrameworkDetection([], False)
+    if "panel-tabset" not in html or "tablist" not in html:
+        return FrameworkDetection([], False)
+    if _lxml_html is not None:
+        try:
+            return _detect_frameworks_lxml(html)
+        except Exception:
+            pass
     soup = BeautifulSoup(html, "html.parser")
     tabsets = [_tabs(el) for el in soup.select(".panel-tabset")]
     tabsets = [tabs for tabs in tabsets if len(tabs) >= 2]

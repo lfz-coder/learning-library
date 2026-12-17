@@ -57,6 +57,8 @@ interface StubState {
   chapterExports: string[]
   frameworks: string[]
   frameworkFetches: number
+  frameworksGate?: Promise<void>
+  pageHtml?: string
   importPosts: Array<{ filename: string; target?: string }>
   catalogReads: Record<string, number>
   jobPolls: number
@@ -89,6 +91,7 @@ async function stubApi(page: Page, state: StubState) {
     if (path === '/api/sources/trash') return route.fulfill({ json: [] })
     if (path === '/api/sources/d2l-zh/frameworks') {
       state.frameworkFetches++
+      if (state.frameworksGate) await state.frameworksGate
       return route.fulfill({ json: { frameworks: state.frameworks } })
     }
     if (path === '/api/sources/d2l-zh/chapters/p1/export') {
@@ -190,7 +193,7 @@ async function stubApi(page: Page, state: StubState) {
   })
   await page.route('**/content/**', route => route.fulfill({
     contentType: 'text/html',
-    body: '<article><h2>预备知识</h2><p>示例正文。</p></article>',
+    body: state.pageHtml ?? '<article><h2>预备知识</h2><p>示例正文。</p></article>',
   }))
 }
 
@@ -395,6 +398,89 @@ test('export popover prefetches & caches inline framework pills and closes on ou
   expect(state.frameworkFetches).toBe(1)
   await expect(fwGroup.getByRole('button', { name: 'PyTorch' })).toHaveAttribute('aria-pressed', 'true')
   await page.locator('.center-stage').click({ position: { x: 40, y: 120 } })
+  await expect(panel).toBeHidden()
+})
+
+test('export popover immediately renders current chapter frameworks aligned with active variant even while source frameworks are pending', async ({ page }) => {
+  let releaseFrameworks!: () => void
+  const state = newState()
+  state.frameworks = ['PyTorch', 'TensorFlow', 'JAX', 'MXNet']
+  state.frameworksGate = new Promise<void>(resolve => { releaseFrameworks = resolve })
+  state.pageHtml = `
+    <article>
+      <h2>预备知识</h2>
+      <div class="panel-tabset"><ul role="tablist">
+        <li><a role="tab" aria-controls="p1-pt" aria-selected="true">PyTorch</a></li>
+        <li><a role="tab" aria-controls="p1-tf" aria-selected="false">TensorFlow</a></li>
+      </ul><div class="tab-content">
+        <div id="p1-pt"><pre>import torch</pre></div>
+        <div id="p1-tf"><pre>import tensorflow</pre></div>
+      </div></div>
+      <div class="panel-tabset"><ul role="tablist">
+        <li><a role="tab" aria-controls="p2-pt" aria-selected="true">PyTorch</a></li>
+        <li><a role="tab" aria-controls="p2-tf" aria-selected="false">TensorFlow</a></li>
+      </ul><div class="tab-content">
+        <div id="p2-pt"><pre>torch.ones(2)</pre></div>
+        <div id="p2-tf"><pre>tf.ones(2)</pre></div>
+      </div></div>
+    </article>`
+  await stubApi(page, state)
+  await page.goto('/')
+
+  // Switch active reader tab to TensorFlow before opening export popover
+  const tfTab = page.locator('.reader [role="tab"]', { hasText: 'TensorFlow' }).first()
+  await expect(tfTab).toBeVisible()
+  await tfTab.click()
+
+  // Open export popover while /api/sources/d2l-zh/frameworks is still blocked
+  await page.getByRole('button', { name: '导出与转换' }).click()
+  const panel = page.locator('.export-panel')
+  await expect(panel).toBeVisible()
+
+  const fwGroup = panel.getByRole('group', { name: '代码框架版本' })
+  await expect(fwGroup).toBeVisible()
+  await expect(fwGroup.getByRole('button', { name: 'TensorFlow' })).toHaveAttribute('aria-pressed', 'true')
+
+  // Clicking Markdown exports immediately using TensorFlow without waiting for source frameworks
+  await panel.locator('[data-export-item="md"]').click()
+  await expect.poll(() => state.chapterExports.length).toBe(1)
+  expect(new URL(state.chapterExports[0]).searchParams.get('framework')).toBe('TensorFlow')
+  await expect(panel).toBeHidden()
+  releaseFrameworks()
+})
+
+test('clicking export while frameworks are still loading avoids race and prompts confirmation for multi-framework sources', async ({ page }) => {
+  let releaseFrameworks!: () => void
+  const state = newState()
+  state.frameworks = ['PyTorch', 'TensorFlow', 'JAX', 'MXNet']
+  state.frameworksGate = new Promise<void>(resolve => { releaseFrameworks = resolve })
+  await stubApi(page, state)
+  await page.goto('/')
+
+  // Open panel while background /frameworks prefetch is still in flight
+  await page.getByRole('button', { name: '导出与转换' }).click()
+  const panel = page.locator('.export-panel')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.export-fw-loading')).toContainText('正在检测代码框架版本')
+
+  // Click Markdown BEFORE frameworks resolve
+  await panel.locator('[data-export-item="md"]').click()
+
+  // Release the single in-flight frameworks request
+  releaseFrameworks()
+
+  // Must NOT silently export without letting the user see/confirm frameworks, and must NOT duplicate the fetch
+  const fwGroup = panel.getByRole('group', { name: '代码框架版本' })
+  await expect(fwGroup).toBeVisible()
+  await expect(panel.locator('.export-fw-hint')).toContainText('已检测到多个代码框架版本')
+  expect(state.chapterExports.length).toBe(0)
+  expect(state.frameworkFetches).toBe(1)
+
+  // Now select PyTorch and click Markdown -> exports cleanly
+  await fwGroup.getByRole('button', { name: 'PyTorch' }).click()
+  await panel.locator('[data-export-item="md"]').click()
+  await expect.poll(() => state.chapterExports.length).toBe(1)
+  expect(new URL(state.chapterExports[0]).searchParams.get('framework')).toBe('PyTorch')
   await expect(panel).toBeHidden()
 })
 
