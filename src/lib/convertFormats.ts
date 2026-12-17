@@ -11,8 +11,8 @@ export type ConvertFormatId = 'pdf' | 'docx' | 'epub' | 'hwpx' | 'txt' | 'html' 
 /** Fixed format order used by import drop cards. */
 export const RING_ORDER: readonly ConvertFormatId[] = ['pdf', 'docx', 'epub', 'hwpx', 'txt', 'html', 'md']
 
-/** Editorial 2-column display order used by the top-bar export popover. */
-export const EXPORT_FORMAT_ORDER: readonly ConvertFormatId[] = ['pdf', 'md', 'docx', 'epub', 'html', 'txt', 'hwpx']
+/** Editorial 2-column display order used by the top-bar export popover (2×3 grid; HWPX stays in drop/backend conversion). */
+export const EXPORT_FORMAT_ORDER: readonly ConvertFormatId[] = ['pdf', 'md', 'docx', 'epub', 'html', 'txt']
 
 export const FORMAT_LABELS: Record<ConvertFormatId, string> = {
   pdf: 'PDF',
@@ -113,7 +113,7 @@ export function buildImportSlices(targets: ConvertTargetInfo[] | null): DonutSli
   })
 }
 
-/** Build the seven format items for an export session (Markdown stays synchronous even offline). */
+/** Build the six format items for an export session (Markdown stays synchronous even offline). */
 export function buildExportSlices(capabilities: ConvertCapabilities | null): DonutSlice[] {
   const convertAvailable = !!capabilities?.enabled
   const allowed = convertAvailable

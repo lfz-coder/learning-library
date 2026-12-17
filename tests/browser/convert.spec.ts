@@ -338,7 +338,8 @@ test('top-bar export popover anchors below header with zero overlap, switches sc
   await expect(panel).toHaveAttribute('data-scope', 'chapter')
   await expect(panel.locator('.export-target-hint')).toContainText('第一章 预备知识')
   await expect(panel.locator('[data-export-item="zip"]')).toHaveCount(0)
-  await expect(panel.locator('.export-format-card')).toHaveCount(7)
+  await expect(panel.locator('.export-format-card')).toHaveCount(6)
+  await expect(panel.locator('[data-export-item="hwpx"]')).toHaveCount(0)
 
   // Tab toggles scope to full source and reveals featured ZIP card
   await page.keyboard.press('Tab')
