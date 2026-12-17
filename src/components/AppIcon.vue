@@ -6,7 +6,7 @@ export type IconName =
   | 'download' | 'refresh' | 'external' | 'list' | 'sticky-note' | 'file-text'
   | 'folder' | 'database' | 'code' | 'bold' | 'italic' | 'quote' | 'heading'
   | 'rotate-ccw' | 'alert' | 'eye' | 'list-ordered' | 'maximize' | 'minimize' | 'more' | 'convert' | 'locate'
-  | 'tag' | 'underline' | 'wavy' | 'bookmark' | 'flag' | 'eye-off'
+  | 'tag' | 'underline' | 'wavy' | 'bookmark' | 'flag' | 'eye-off' | 'eraser'
 
 withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
 </script>
@@ -178,6 +178,11 @@ withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
       <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
       <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
       <line x1="1" y1="1" x2="23" y2="23" />
+    </template>
+    <template v-else-if="name === 'eraser'">
+      <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+      <path d="M22 21H7" />
+      <path d="m5 11 9 9" />
     </template>
   </svg>
 </template>

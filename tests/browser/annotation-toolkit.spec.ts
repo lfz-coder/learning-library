@@ -232,3 +232,107 @@ test('bookmarks, review queue filtering, and cloze self-test mode masking & reve
     data: { note: '', progress: 0, bookmarked: false, review_flag: false },
   })
 })
+
+test('single selection toolbar without overlap, in-place restyle without stacking, and complete clear-highlight flows', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+  await expect(page.locator('#first')).toBeVisible()
+  await expect(page.locator('#mixed .katex')).toBeVisible()
+
+  const toolbar = page.getByRole('toolbar', { name: '选区操作' })
+  const objectBtn = page.locator('.object-annotate-btn')
+
+  // 1. Hover an inline formula so object-annotate-btn appears, then select text crossing it -> ONLY 1 selection toolbar, NO object-annotate-btn overlap
+  await page.locator('#mixed .math').hover()
+  await expect(objectBtn).toHaveCount(1)
+  await selectRange(page, '#mixed', 0, 4, true)
+  await expect(toolbar).toHaveCount(1)
+  await expect(toolbar).toBeVisible()
+  await expect(objectBtn).toHaveCount(0)
+
+  // 2. Create pure highlight on #first (0..4), then re-select same text and change style + color -> updates IN-PLACE (no duplicate stacked highlights/markers)
+  await selectRange(page, '#first', 0, 4)
+  await expect(toolbar).toHaveCount(1)
+  await expect(objectBtn).toHaveCount(0)
+  await expect(toolbar.getByRole('button', { name: /清除标记/ })).toHaveCount(0)
+  await toolbar.getByRole('button', { name: '样式：高亮' }).click()
+  await toolbar.getByRole('button', { name: /标注暖黄/ }).click()
+  await expect(page.locator('.highlight-rect[data-color="amber"][data-style="highlight"]')).toHaveCount(1)
+  await expect(page.locator('.passage-marker-dot')).toHaveCount(1)
+
+  // Re-select same span -> click wavy style (in-place) -> click sky color (in-place) -> STILL only 1 highlight and 1 marker dot
+  await selectRange(page, '#first', 0, 4)
+  await expect(toolbar).toBeVisible()
+  await expect(toolbar.getByRole('button', { name: '清除标记' })).toBeVisible()
+  await toolbar.getByRole('button', { name: '样式：波浪线' }).click()
+  await expect(page.locator('.highlight-rect[data-color="amber"][data-style="wavy"]')).toHaveCount(1)
+  await expect(page.locator('.passage-marker-dot')).toHaveCount(1)
+  await toolbar.getByRole('button', { name: /标注天蓝/ }).click()
+  await expect(page.locator('.highlight-rect[data-color="sky"][data-style="wavy"]')).toHaveCount(1)
+  await expect(page.locator('.highlight-rect')).toHaveCount(1)
+  await expect(page.locator('.passage-marker-dot')).toHaveCount(1)
+
+  // 3. Clear pure highlight from selection toolbar -> deletes immediately without confirm dialog + shows gentle toast
+  await selectRange(page, '#first', 0, 4)
+  await expect(toolbar.getByRole('button', { name: '清除标记' })).toBeVisible()
+  await toolbar.getByRole('button', { name: '清除标记' }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  await expect(page.locator('.toast-item').filter({ hasText: '已清除 1 条标记' })).toBeVisible()
+  await expect(page.locator('.highlight-rect')).toHaveCount(0)
+  await expect(page.locator('.passage-marker-dot')).toHaveCount(0)
+
+  // 4. Create pure highlight again and clear via highlight popover's "清除标记" button
+  await selectRange(page, '#first', 0, 4)
+  await toolbar.getByRole('button', { name: /标注草绿/ }).click()
+  await expect(page.locator('.passage-marker-dot')).toHaveCount(1)
+  await page.locator('.passage-marker-dot').first().click()
+  const popover = page.getByRole('toolbar', { name: '标注操作' })
+  await expect(popover).toBeVisible()
+  await popover.getByRole('button', { name: '清除标记' }).click()
+  await expect(page.locator('.highlight-rect')).toHaveCount(0)
+  await expect(page.locator('.passage-marker-dot')).toHaveCount(0)
+
+  // 5. Create a sticky note (with handwritten text) on #first -> selecting it and clicking "清除标记" triggers confirmation guard
+  await selectRange(page, '#first', 0, 4)
+  await toolbar.getByRole('button', { name: '写便利贴' }).click()
+  const sheet = page.getByRole('region', { name: '原文便利贴' })
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('textbox', { name: '便利贴内容' }).fill('重要手写笔记，防止误删')
+  await sheet.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sheet).toHaveCount(0)
+  await expect(page.locator('.passage-marker')).toHaveCount(1)
+
+  // Cancel confirm -> note preserved
+  await selectRange(page, '#first', 0, 4)
+  await expect(toolbar.getByRole('button', { name: '清除标记' })).toBeVisible()
+  await toolbar.getByRole('button', { name: '清除标记' }).click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('便利贴正文')
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(page.locator('.passage-marker')).toHaveCount(1)
+
+  // Confirm delete -> note removed
+  await selectRange(page, '#first', 0, 4)
+  await toolbar.getByRole('button', { name: '清除标记' }).click()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '确认删除' }).click()
+  await expect(page.locator('.passage-marker')).toHaveCount(0)
+  await expect(page.locator('.highlight-rect')).toHaveCount(0)
+
+  // 6. Direct delete from right-side companion panel card (pure highlight deletes in 1 click without opening sheet)
+  await selectRange(page, '#second', 0, 4)
+  await toolbar.getByRole('button', { name: /标注淡红/ }).click()
+  await page.getByRole('tab', { name: /便利贴/ }).click()
+  const cards = page.locator('.annotation-card')
+  await expect(cards).toHaveCount(1)
+  await cards.first().getByRole('button', { name: '清除标记' }).click()
+  await expect(cards).toHaveCount(0)
+  await expect(page.locator('.highlight-rect')).toHaveCount(0)
+
+  // Clean up any leftover notes
+  const leftover = await (await page.request.get('/api/sources/d2l-zh/notes')).json()
+  for (const n of leftover) {
+    await page.request.delete(`/api/notes/${encodeURIComponent(n.id)}`)
+  }
+})

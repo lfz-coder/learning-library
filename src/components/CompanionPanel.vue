@@ -49,6 +49,7 @@ const emit = defineEmits<{
   'retry-state': []
   'download-notes': []
   'select-note': [note: SelectionNote]
+  'delete-note': [note: SelectionNote]
 }>()
 
 const { confirm } = useConfirm()
@@ -351,15 +352,18 @@ async function clearNote() {
         </p>
 
         <div v-if="filteredNotes.length" class="annotation-list">
-          <button
+          <div
             v-for="n in filteredNotes"
             :key="n.id"
-            type="button"
+            role="button"
+            tabindex="0"
             class="annotation-card"
             :data-color="n.color || 'amber'"
             :class="{ active: activeNoteId === n.id, 'is-pure-highlight': !n.content.trim() }"
             :aria-current="activeNoteId === n.id ? 'true' : undefined"
             @click="emit('select-note', n)"
+            @keydown.enter.self="emit('select-note', n)"
+            @keydown.space.self.prevent="emit('select-note', n)"
           >
             <div class="annotation-card-meta">
               <span v-if="annotationScope === 'source' && n.pageTitle" class="annotation-chapter-badge">
@@ -370,6 +374,15 @@ async function clearNote() {
                 <span v-if="!n.content.trim()" class="annotation-kind-badge">{{ noteStyleLabel(n.style) }}</span>
                 <span v-if="annotationScope === 'page' && noteVariants?.[n.id]" class="annotation-variant-badge">{{ noteVariants[n.id] }}</span>
                 <span class="annotation-color-dot" :data-color="n.color || 'amber'" aria-hidden="true" />
+                <button
+                  type="button"
+                  class="annotation-card-delete"
+                  :aria-label="n.content.trim() ? '删除便利贴' : '清除标记'"
+                  :title="n.content.trim() ? '删除便利贴' : '清除标记'"
+                  @click.stop="emit('delete-note', n)"
+                >
+                  <AppIcon :name="n.content.trim() ? 'trash' : 'eraser'" :size="12" />
+                </button>
               </span>
             </div>
             <span class="annotation-quote" :data-color="n.color || 'amber'"><QuoteText :quote="n.quote" /></span>
@@ -379,7 +392,7 @@ async function clearNote() {
             <div v-if="n.tags?.length" class="annotation-card-tags">
               <span v-for="t in n.tags" :key="t" class="tag-pill">#{{ t }}</span>
             </div>
-          </button>
+          </div>
         </div>
       </template>
     </div>

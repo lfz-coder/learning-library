@@ -1330,7 +1330,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   z-index: 14;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   padding: 5px 7px;
   border-radius: 12px;
   background: color-mix(in srgb, var(--bg-elevated) 96%, transparent);
@@ -1340,8 +1340,10 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   transform: translate(-50%, -100%);
-  white-space: nowrap;
-  max-width: calc(100vw - 16px);
+  width: max-content;
+  max-width: min(calc(100% - 8px), calc(100vw - 16px));
+  flex-wrap: wrap;
+  justify-content: center;
 }
 .annotation-popover {
   flex-direction: column;
@@ -1351,7 +1353,9 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .annotation-popover-row {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px;
 }
 .selection-toolbar[data-below="true"],
 .annotation-popover[data-below="true"] {
@@ -1360,12 +1364,12 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .toolbar-swatches {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 0 3px;
+  gap: 4px;
+  padding: 0 2px;
 }
 .hl-swatch-btn {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   padding: 0;
   border-radius: 999px;
   border: 1.5px solid color-mix(in srgb, var(--ink) 16%, transparent);
@@ -1402,14 +1406,15 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   color: var(--ink);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 7px;
-  font-size: 12px;
+  gap: 3.5px;
+  padding: 4px 6px;
+  font-size: 11.5px;
   border-radius: 7px;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease;
+  white-space: nowrap;
 }
-.toolbar-icon-btn { padding: 5px; }
+.toolbar-icon-btn { padding: 4px; }
 .toolbar-icon-btn:hover,
 .toolbar-action-btn:hover {
   background: var(--surface-hover);
@@ -1421,6 +1426,13 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   color: var(--accent);
 }
 .toolbar-icon-btn.danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.toolbar-action-btn.danger {
+  color: var(--danger);
+}
+.toolbar-action-btn.danger:hover {
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -1535,15 +1547,22 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .object-annotate-btn {
   position: absolute;
   z-index: 11;
-  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
   font-size: 12px;
-  border-radius: 6px;
-  background: var(--ink-strong);
-  color: var(--bg);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-elevated) 96%, transparent);
+  color: var(--ink);
+  border: 1px solid var(--line);
   box-shadow: var(--shadow-md);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
-.object-annotate-btn:hover { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.object-annotate-btn:hover { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 
 /* Universal Link Hover Preview Card (Sections, Figures, Equations) */
 .link-preview-card {
@@ -2438,6 +2457,33 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .annotation-color-dot[data-color="sage"]  { background: var(--hl-sage-dot); }
 .annotation-color-dot[data-color="sky"]   { background: var(--hl-sky-dot); }
 .annotation-color-dot[data-color="rose"]  { background: var(--hl-rose-dot); }
+.annotation-card-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin-left: 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.annotation-card:hover .annotation-card-delete,
+.annotation-card:focus-within .annotation-card-delete,
+.annotation-card.active .annotation-card-delete {
+  opacity: 0.85;
+}
+.annotation-card-delete:hover,
+.annotation-card-delete:focus-visible {
+  opacity: 1;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
 .annotation-card-tags {
   display: flex;
   flex-wrap: wrap;

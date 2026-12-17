@@ -29,6 +29,7 @@ const emit = defineEmits<{
   'quick-highlight': [payload: { passage: Passage; existing?: SelectionNote; color: NoteColor; style: NoteStyle; cloze?: boolean }]
   'update-note': [payload: { note: SelectionNote; patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>> }]
   'delete-note': [note: SelectionNote]
+  'clear-notes': [notes: SelectionNote[]]
   'quote-to-note': [markdown: string]
   'open-note': [note: SelectionNote]
   'toggle-cloze-reveal': [noteId: string]
@@ -39,6 +40,8 @@ const emit = defineEmits<{
 const { showToast } = useToast()
 const host = ref<HTMLElement>()
 const body = ref<HTMLElement>()
+const selectionToolbarEl = ref<HTMLElement>()
+const notePopoverEl = ref<HTMLElement>()
 
 const markers = ref<Array<{ id: string; left: number; top: number; color: NoteColor; hasNote: boolean; cloze: boolean }>>([])
 const highlights = ref<Array<{
@@ -72,8 +75,20 @@ const selectionBar = shallowRef<{
   below: boolean
   passage: Passage
   markdown: string
-  existing?: SelectionNote
+  existingId?: string
+  overlappingIds: string[]
 } | null>(null)
+const selectionExistingNote = computed(() =>
+  selectionBar.value?.existingId
+    ? props.notes.find(n => n.id === selectionBar.value!.existingId) ?? undefined
+    : undefined,
+)
+const selectionOverlappingNotes = computed(() => {
+  const ids = selectionBar.value?.overlappingIds
+  if (!ids?.length) return []
+  const idSet = new Set(ids)
+  return props.notes.filter(n => idSet.has(n.id))
+})
 const notePopover = shallowRef<{ noteId: string; left: number; top: number; below: boolean } | null>(null)
 const popoverShowTags = ref(false)
 const popoverTagInput = ref('')
@@ -231,6 +246,10 @@ watch(() => props.notes, schedule, { flush: 'post' })
 
 function onDocumentPointerDown(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
+  if (hoveredObject.value && !event.target.closest('.object-annotate-btn')) {
+    window.clearTimeout(hideHoverTimer)
+    hoveredObject.value = null
+  }
   if (selectionBar.value && !event.target.closest('.selection-toolbar')) {
     selectionBar.value = null
   }
@@ -238,6 +257,14 @@ function onDocumentPointerDown(event: MouseEvent) {
     notePopover.value = null
     popoverShowTags.value = false
     popoverTagInput.value = ''
+  }
+}
+
+function onDocumentSelectionChange() {
+  const sel = window.getSelection()
+  if (sel && !sel.isCollapsed && hoveredObject.value) {
+    window.clearTimeout(hideHoverTimer)
+    hoveredObject.value = null
   }
 }
 
@@ -258,6 +285,7 @@ onMounted(() => {
   void document.fonts.ready.then(schedule)
   document.addEventListener('pointerdown', onDocumentPointerDown)
   document.addEventListener('pointerup', onDocumentPointerUp)
+  document.addEventListener('selectionchange', onDocumentSelectionChange)
 })
 
 let previewObserver: { disconnect(): void } | undefined
@@ -273,12 +301,74 @@ onBeforeUnmount(() => {
   window.clearTimeout(linkHideTimer)
   document.removeEventListener('pointerdown', onDocumentPointerDown)
   document.removeEventListener('pointerup', onDocumentPointerUp)
+  document.removeEventListener('selectionchange', onDocumentSelectionChange)
 })
+
+function isNodeInHiddenVariant(node: Node | undefined): boolean {
+  if (!node) return false
+  if (tabs && frameworkOptions.value.length > 1 && activeFramework.value) {
+    const v = tabs.variantOf(node)
+    if (v && v !== activeFramework.value) return true
+  }
+  const el = node instanceof Element ? node : node.parentElement
+  if (el?.closest('[hidden], .fw-hidden-slot')) return true
+  return false
+}
+
+function noteSpan(note: SelectionNote): { start: number; end: number; exact: string } | null {
+  if (!index) return null
+  const start = index.locate(note.anchor, note.quote)
+  if (start === null) return null
+  const node = index.nodeAt(start)
+  if (isNodeInHiddenVariant(node)) return null
+  const exact = note.anchor?.exact ?? note.quote
+  return { start, end: start + exact.length, exact }
+}
+
+function trimmedBounds(start: number, exact: string) {
+  const lead = exact.length - exact.trimStart().length
+  const trail = exact.length - exact.trimEnd().length
+  return { start: start + lead, end: start + exact.length - trail }
+}
 
 function findExistingNote(passage: Passage) {
   if (!index) return undefined
-  const { start, exact } = passage.anchor
-  return props.notes.find(n => (n.anchor?.exact ?? n.quote) === exact && index!.locate(n.anchor, n.quote) === start)
+  const selStart = passage.anchor.start
+  const selExact = passage.anchor.exact
+  const selEnd = selStart + selExact.length
+  const selTrim = trimmedBounds(selStart, selExact)
+  let trimmedMatch: SelectionNote | undefined
+  for (const n of props.notes) {
+    const span = noteSpan(n)
+    if (!span) continue
+    if (span.start === selStart && span.end === selEnd) return n
+    if (!trimmedMatch) {
+      const nTrim = trimmedBounds(span.start, span.exact)
+      if (nTrim.start === selTrim.start && nTrim.end === selTrim.end && nTrim.end > nTrim.start) {
+        trimmedMatch = n
+      }
+    }
+  }
+  return trimmedMatch
+}
+
+function findOverlappingNotes(passage: Passage): SelectionNote[] {
+  if (!index) return []
+  const selStart = passage.anchor.start
+  const selEnd = selStart + passage.anchor.exact.length
+  const selTrim = trimmedBounds(selStart, passage.anchor.exact)
+  const hit: SelectionNote[] = []
+  for (const n of props.notes) {
+    const span = noteSpan(n)
+    if (!span) continue
+    const nTrim = trimmedBounds(span.start, span.exact)
+    if (nTrim.start < selTrim.end && nTrim.end > selTrim.start) {
+      hit.push(n)
+    } else if (span.start < selEnd && span.end > selStart) {
+      hit.push(n)
+    }
+  }
+  return hit
 }
 
 function captureSelection(event: PointerEvent | KeyboardEvent) {
@@ -316,15 +406,41 @@ function captureSelection(event: PointerEvent | KeyboardEvent) {
     selectionBar.value = null
     return
   }
+  const existing = findExistingNote(passage)
+  const overlapping = findOverlappingNotes(passage)
   const rect = range.getBoundingClientRect()
   const box = relativeBox(rect)
-  const halfBar = Math.min(185, Math.max(96, box.hostWidth / 2 - 8))
+  const desiredHalf = overlapping.length ? 268 : 215
+  const halfBar = Math.min(desiredHalf, Math.max(96, box.hostWidth / 2 - 8))
   const center = Math.min(Math.max(halfBar, box.left + box.width / 2), Math.max(halfBar, box.hostWidth - halfBar))
-  const below = box.top < 54
+  const below = box.top < 84 || rect.top < 128
   const top = below ? box.bottom + 8 : box.top - 8
   const markdown = serializeRangeToMarkdown(range) || passage.quote
+  window.clearTimeout(hideHoverTimer)
+  hoveredObject.value = null
   notePopover.value = null
-  selectionBar.value = { left: center, top, below, passage, markdown, existing: findExistingNote(passage) }
+  selectionBar.value = {
+    left: center,
+    top,
+    below,
+    passage,
+    markdown,
+    existingId: existing?.id,
+    overlappingIds: overlapping.map(n => n.id),
+  }
+  void nextTick(() => {
+    const bar = selectionBar.value
+    const el = selectionToolbarEl.value
+    if (!bar || !el || !host.value) return
+    const hostWidth = host.value.offsetWidth || host.value.getBoundingClientRect().width
+    const half = el.offsetWidth / 2
+    const minLeft = Math.min(half + 6, hostWidth / 2)
+    const maxLeft = Math.max(minLeft, hostWidth - half - 6)
+    const clamped = Math.min(Math.max(minLeft, bar.left), maxLeft)
+    if (Math.abs(clamped - bar.left) > 1) {
+      selectionBar.value = { ...bar, left: clamped }
+    }
+  })
 }
 
 function setPreferredStyle(style: NoteStyle) {
@@ -332,33 +448,50 @@ function setPreferredStyle(style: NoteStyle) {
   try {
     localStorage.setItem('learning-library:highlight-style', style)
   } catch { /* ignore */ }
+  const existing = selectionExistingNote.value
+  if (existing && existing.style !== style) {
+    emit('update-note', { note: existing, patch: { style } })
+    showToast('已更新标注样式', 'success')
+  }
 }
 
 function triggerQuickHighlight(color: NoteColor) {
   const bar = selectionBar.value
   if (!bar) return
-  const style = preferredStyle.value
+  const existing = selectionExistingNote.value
+  const style = existing ? existing.style : preferredStyle.value
   selectionBar.value = null
   window.getSelection()?.removeAllRanges()
-  emit('quick-highlight', { passage: bar.passage, existing: bar.existing, color, style })
+  emit('quick-highlight', { passage: bar.passage, existing, color, style })
 }
 
 function triggerQuickCloze() {
   const bar = selectionBar.value
   if (!bar) return
-  const color = bar.existing?.color ?? 'amber'
-  const style = bar.existing?.style ?? preferredStyle.value
+  const existing = selectionExistingNote.value
+  const color = existing?.color ?? 'amber'
+  const style = existing?.style ?? preferredStyle.value
+  const cloze = existing ? !existing.cloze : true
   selectionBar.value = null
   window.getSelection()?.removeAllRanges()
-  emit('quick-highlight', { passage: bar.passage, existing: bar.existing, color, style, cloze: true })
+  emit('quick-highlight', { passage: bar.passage, existing, color, style, cloze })
+}
+
+function triggerClearSelectionNotes() {
+  const targets = selectionOverlappingNotes.value
+  if (!targets.length) return
+  selectionBar.value = null
+  window.getSelection()?.removeAllRanges()
+  emit('clear-notes', targets)
 }
 
 function triggerTextAnnotate() {
   const bar = selectionBar.value
   if (!bar) return
+  const existing = selectionExistingNote.value
   selectionBar.value = null
   window.getSelection()?.removeAllRanges()
-  emit('annotate', { passage: bar.passage, existing: bar.existing })
+  emit('annotate', { passage: bar.passage, existing })
 }
 
 function triggerQuoteToNote() {
@@ -384,14 +517,31 @@ function copySelectedMarkdown() {
 function openNotePopover(note: SelectionNote, rawLeft: number, rawTop: number, rawBottom?: number) {
   if (!host.value) return
   const hostWidth = host.value.offsetWidth || host.value.getBoundingClientRect().width || 600
-  const halfBar = Math.min(168, Math.max(96, hostWidth / 2 - 8))
+  const halfBar = Math.min(230, Math.max(96, hostWidth / 2 - 8))
   const left = Math.min(Math.max(halfBar, rawLeft), Math.max(halfBar, hostWidth - halfBar))
-  const below = rawTop < 64
+  const hostRect = host.value.getBoundingClientRect()
+  const viewportTop = hostRect.top + rawTop
+  const below = rawTop < 84 || viewportTop < 128
   const top = below ? (rawBottom ?? rawTop + 20) + 8 : rawTop - 8
+  window.clearTimeout(hideHoverTimer)
+  hoveredObject.value = null
   selectionBar.value = null
   popoverShowTags.value = false
   popoverTagInput.value = ''
   notePopover.value = { noteId: note.id, left, top, below }
+  void nextTick(() => {
+    const pop = notePopover.value
+    const el = notePopoverEl.value
+    if (!pop || !el || !host.value) return
+    const w = host.value.offsetWidth || host.value.getBoundingClientRect().width
+    const half = el.offsetWidth / 2
+    const minLeft = Math.min(half + 6, w / 2)
+    const maxLeft = Math.max(minLeft, w - half - 6)
+    const clamped = Math.min(Math.max(minLeft, pop.left), maxLeft)
+    if (Math.abs(clamped - pop.left) > 1) {
+      notePopover.value = { ...pop, left: clamped }
+    }
+  })
 }
 
 function updatePopoverNote(patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>>) {
@@ -531,6 +681,21 @@ function onPointerOver(event: PointerEvent) {
   const anchor = event.target.closest<HTMLAnchorElement>('a[href]')
   if (anchor && body.value?.contains(anchor) && !anchor.closest('[role="tablist"]')) {
     showLinkPreview(anchor)
+  }
+  if (event.buttons !== 0 || selectionBar.value || notePopover.value) {
+    if (hoveredObject.value) {
+      window.clearTimeout(hideHoverTimer)
+      hoveredObject.value = null
+    }
+    return
+  }
+  const sel = window.getSelection()
+  if (sel && !sel.isCollapsed) {
+    if (hoveredObject.value) {
+      window.clearTimeout(hideHoverTimer)
+      hoveredObject.value = null
+    }
+    return
   }
   const atom = outermostObject(event.target)
   if (!atom) return
@@ -794,6 +959,7 @@ defineExpose({ scrollToNote, scrollToHeading })
 
     <div
       v-if="selectionBar"
+      ref="selectionToolbarEl"
       class="selection-toolbar"
       :data-below="selectionBar.below"
       role="toolbar"
@@ -808,7 +974,7 @@ defineExpose({ scrollToNote, scrollToHeading })
           type="button"
           class="hl-swatch-btn"
           :data-color="c.id"
-          :class="{ active: selectionBar.existing?.color === c.id }"
+          :class="{ active: selectionExistingNote?.color === c.id }"
           :aria-label="`标注${c.label}（${c.hint}）`"
           :title="`${c.label} · ${c.hint}`"
           @click="triggerQuickHighlight(c.id)"
@@ -820,8 +986,8 @@ defineExpose({ scrollToNote, scrollToHeading })
           :key="s.id"
           type="button"
           class="toolbar-icon-btn"
-          :class="{ active: preferredStyle === s.id }"
-          :aria-pressed="preferredStyle === s.id"
+          :class="{ active: (selectionExistingNote?.style ?? preferredStyle) === s.id }"
+          :aria-pressed="(selectionExistingNote?.style ?? preferredStyle) === s.id"
           :aria-label="`样式：${s.label}`"
           :title="s.label"
           @click="setPreferredStyle(s.id)"
@@ -837,16 +1003,23 @@ defineExpose({ scrollToNote, scrollToHeading })
       <button
         type="button"
         class="toolbar-action-btn"
-        :class="{ active: !!selectionBar.existing?.cloze }"
-        title="将选区设为挖空自测遮罩"
+        :class="{ active: !!selectionExistingNote?.cloze }"
+        :aria-pressed="!!selectionExistingNote?.cloze"
+        :title="selectionExistingNote?.cloze ? '取消挖空自测遮罩' : '将选区设为挖空自测遮罩'"
         @click="triggerQuickCloze"
       >
         <AppIcon name="eye-off" :size="13" />
         <span>挖空自测</span>
       </button>
-      <button type="button" class="toolbar-action-btn" @click="triggerQuoteToNote">
+      <button
+        type="button"
+        class="toolbar-action-btn"
+        aria-label="引用到笔记"
+        title="引用到本章学习笔记"
+        @click="triggerQuoteToNote"
+      >
         <AppIcon name="quote" :size="13" />
-        <span>引用到笔记</span>
+        <span>引用</span>
       </button>
       <button
         type="button"
@@ -856,12 +1029,25 @@ defineExpose({ scrollToNote, scrollToHeading })
         @click="copySelectedMarkdown"
       >
         <AppIcon name="copy" :size="13" />
-        <span>复制 MD</span>
+        <span>复制</span>
       </button>
+      <template v-if="selectionOverlappingNotes.length">
+        <span class="toolbar-divider" aria-hidden="true" />
+        <button
+          type="button"
+          class="toolbar-action-btn danger"
+          :title="selectionOverlappingNotes.length > 1 ? `清除选区命中的 ${selectionOverlappingNotes.length} 条标记` : '清除此选区的已有标记'"
+          @click="triggerClearSelectionNotes"
+        >
+          <AppIcon name="eraser" :size="13" />
+          <span>{{ selectionOverlappingNotes.length > 1 ? `清除标记 (${selectionOverlappingNotes.length})` : '清除标记' }}</span>
+        </button>
+      </template>
     </div>
 
     <div
       v-if="notePopover && activePopoverNote"
+      ref="notePopoverEl"
       class="annotation-popover"
       :data-below="notePopover.below"
       role="toolbar"
@@ -922,16 +1108,17 @@ defineExpose({ scrollToNote, scrollToHeading })
         </button>
         <button type="button" class="toolbar-action-btn" @click="openNoteFromPopover">
           <AppIcon name="sticky-note" :size="13" />
-          <span>{{ activePopoverNote.content.trim() ? '查看便利贴' : '写便利贴' }}</span>
+          <span>{{ activePopoverNote.content.trim() ? '编辑便利贴' : '写便利贴' }}</span>
         </button>
         <button
           type="button"
-          class="toolbar-icon-btn danger"
-          aria-label="删除标注"
-          title="删除标注"
+          class="toolbar-action-btn danger"
+          aria-label="清除标记"
+          title="清除标记"
           @click="deleteNoteFromPopover"
         >
-          <AppIcon name="trash" :size="13" />
+          <AppIcon name="eraser" :size="13" />
+          <span>清除标记</span>
         </button>
       </div>
 
@@ -971,7 +1158,7 @@ defineExpose({ scrollToNote, scrollToHeading })
     </div>
 
     <button
-      v-if="hoveredObject"
+      v-if="hoveredObject && !selectionBar && !notePopover"
       type="button"
       class="object-annotate-btn"
       aria-label="批注此对象"

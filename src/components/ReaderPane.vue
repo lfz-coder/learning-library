@@ -33,6 +33,7 @@ const emit = defineEmits<{
   'quick-highlight': [payload: { passage: Passage; existing?: SelectionNote; color: NoteColor; style: NoteStyle; cloze?: boolean }]
   'update-note': [payload: { note: SelectionNote; patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze'>> }]
   'delete-note': [note: SelectionNote]
+  'clear-notes': [notes: SelectionNote[]]
   'quote-to-note': [markdown: string]
   'open-note': [note: SelectionNote]
   'toc-change': [items: TocItem[]]
@@ -239,6 +240,7 @@ defineExpose({ scrollToNote, scrollToHeading })
         @quick-highlight="emit('quick-highlight', $event)"
         @update-note="emit('update-note', $event)"
         @delete-note="emit('delete-note', $event)"
+        @clear-notes="emit('clear-notes', $event)"
         @quote-to-note="emit('quote-to-note', $event)"
         @open-note="emit('open-note', $event)"
         @toggle-cloze-reveal="toggleClozeReveal"

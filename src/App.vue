@@ -727,11 +727,13 @@ async function handleQuickHighlight(payload: {
       ...(payload.cloze !== undefined ? { cloze: payload.cloze } : {}),
     })
     showToast(
-      payload.cloze
+      payload.cloze === true
         ? '已设为挖空自测'
-        : payload.existing
-          ? '已更新标注样式'
-          : '已添加高亮标注',
+        : payload.cloze === false
+          ? '已取消挖空自测'
+          : payload.existing
+            ? '已更新标注样式'
+            : '已添加高亮标注',
       'success',
     )
   } catch (e) {
@@ -753,12 +755,42 @@ async function handleUpdateNote(payload: {
   }
 }
 
-async function handleDeleteNote(note: SelectionNote) {
-  try {
-    await removeSelection(note.id)
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : '删除标注失败', 'error')
+async function handleClearNotes(targets: SelectionNote[]) {
+  if (!targets.length) return
+  const unique = Array.from(new Map(targets.map(n => [n.id, n])).values())
+  const withContent = unique.filter(n => n.content.trim().length > 0)
+  if (withContent.length > 0) {
+    const ok = await confirm({
+      title: unique.length > 1 ? `清除 ${unique.length} 条标记？` : '删除含便利贴正文的标记？',
+      message:
+        unique.length > 1
+          ? `选中的 ${unique.length} 条标记中包含 ${withContent.length} 条带手写内容的便利贴，清除后便利贴正文将一并删除且不可恢复。`
+          : '该标记包含手写便利贴正文，清除后便利贴内容将一并删除且不可恢复。',
+      confirmText: unique.length > 1 ? '全部删除' : '确认删除',
+      danger: true,
+    })
+    if (!ok) return
   }
+  try {
+    for (const note of unique) {
+      await noteStore.remove(note.id)
+      if (annotationDraft.value?.note?.id === note.id) annotationDraft.value = null
+    }
+    showToast(
+      unique.length > 1
+        ? `已清除 ${unique.length} 条标记`
+        : withContent.length > 0
+          ? '便利贴已删除'
+          : '已清除 1 条标记',
+      'info',
+    )
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '清除标记失败', 'error')
+  }
+}
+
+async function handleDeleteNote(note: SelectionNote) {
+  await handleClearNotes([note])
 }
 
 function handleQuoteToNote(markdown: string) {
@@ -1142,6 +1174,7 @@ watch(tasks, (next, previous) => {
               @quick-highlight="handleQuickHighlight"
               @update-note="handleUpdateNote"
               @delete-note="handleDeleteNote"
+              @clear-notes="handleClearNotes"
               @quote-to-note="handleQuoteToNote"
               @open-note="handleOpenNote($event, false)"
               @toc-change="tocItems = $event"
@@ -1192,6 +1225,7 @@ watch(tasks, (next, previous) => {
         @retry-state="retryState"
         @download-notes="noteStore.download(filteredScopedNotes, annotationScope === 'source' ? (activeSource?.name || selected?.title) : selected?.title)"
         @select-note="handleSelectCompanionNote"
+        @delete-note="handleDeleteNote"
       />
     </div>
 
