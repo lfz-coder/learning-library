@@ -117,7 +117,7 @@ export function startExportConvert(input: ExportConvertInput): Promise<ConvertJo
 
 export async function fetchFrameworks(sourceId: string): Promise<string[]> {
   const response = await fetch('/api/sources/' + encodeURIComponent(sourceId) + '/frameworks', {
-    cache: 'no-store', signal: AbortSignal.timeout(POLL_TIMEOUT),
+    cache: 'no-store', signal: AbortSignal.timeout(30_000),
   })
   const payload = await readJson<{ frameworks?: string[] }>(response, '读取导出范围失败')
   return Array.isArray(payload.frameworks) ? payload.frameworks : []

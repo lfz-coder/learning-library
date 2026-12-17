@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { CodeFontMode, FontFamilyMode, LineHeightMode, ThemeMode } from '../composables/useTheme'
+import type { ExportPopoverController } from '../composables/useExportPopover'
 import AppIcon from './AppIcon.vue'
+import ExportPopover from './ExportPopover.vue'
 import ReadingSettings from './ReadingSettings.vue'
 
 defineProps<{
@@ -11,7 +13,8 @@ defineProps<{
   leftOpen: boolean
   rightOpen: boolean
   hasRunningImport: boolean
-  convertEnabled?: boolean
+  showExport?: boolean
+  exportController?: ExportPopoverController
 }>()
 
 const theme = defineModel<ThemeMode>('theme', { required: true })
@@ -29,7 +32,6 @@ const emit = defineEmits<{
   edit: []
   'cancel-edit': []
   'open-manager': []
-  'open-convert': []
   'reset-appearance': []
 }>()
 </script>
@@ -95,17 +97,10 @@ const emit = defineEmits<{
         @reset="emit('reset-appearance')"
       />
 
-      <button
-        v-if="convertEnabled"
-        type="button"
-        class="top-btn"
-        aria-label="转换与导出"
-        title="转换为 PDF / DOCX / EPUB / HWPX 等格式（⌘⇧E）"
-        @click="emit('open-convert')"
-      >
-        <AppIcon name="convert" :size="15" />
-        <span class="top-btn-label">转换</span>
-      </button>
+      <ExportPopover
+        v-if="showExport && exportController"
+        :controller="exportController"
+      />
 
       <button
         type="button"

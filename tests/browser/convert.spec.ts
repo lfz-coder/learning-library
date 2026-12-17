@@ -39,7 +39,7 @@ const CAPABILITIES = {
   downloadTargets: ['pdf', 'docx', 'epub', 'hwpx', 'txt', 'html', 'md'],
 }
 
-// A PDF source cannot convert to PDF, so that slice must come back disabled.
+// A PDF source cannot convert to PDF, so that card must come back disabled.
 const PDF_TARGETS = [
   { id: 'html', label: 'HTML', mode: 'ingest' },
   { id: 'md', label: 'MD', mode: 'ingest' },
@@ -50,10 +50,13 @@ const PDF_TARGETS = [
 ]
 
 interface StubState {
+  convertEnabled: boolean
   convertPosts: Array<{ target: string; files: string[] }>
-  exportPosts: Array<{ sourceId: string; pageId: string | null; format: string; framework?: string }>
+  exportPosts: Array<{ sourceId: string; pageId: string | null; format: string; visual?: boolean; framework?: string }>
   sourceExports: string[]
+  chapterExports: string[]
   frameworks: string[]
+  frameworkFetches: number
   importPosts: Array<{ filename: string; target?: string }>
   catalogReads: Record<string, number>
   jobPolls: number
@@ -70,21 +73,42 @@ async function stubApi(page: Page, state: StubState) {
 
     if (path === '/api/convert/formats') {
       const ext = url.searchParams.get('ext')
-      if (!ext) return route.fulfill({ json: CAPABILITIES })
+      if (!ext) {
+        return route.fulfill({
+          json: state.convertEnabled
+            ? CAPABILITIES
+            : { enabled: false, sources: [], ingestTargets: [], downloadTargets: [] },
+        })
+      }
       return route.fulfill({ json: {
-        ext, format: ext, name: ext.toUpperCase(), enabled: true, source: 'filee',
+        ext, format: ext, name: ext.toUpperCase(), enabled: state.convertEnabled, source: 'filee',
         targets: ext === 'pdf' ? PDF_TARGETS : PDF_TARGETS.concat({ id: 'pdf', label: 'PDF', mode: 'download' }),
         engines: {},
       } })
     }
     if (path === '/api/sources/trash') return route.fulfill({ json: [] })
-    if (path === '/api/sources/d2l-zh/frameworks') return route.fulfill({ json: { frameworks: state.frameworks } })
-    if (path === '/api/sources/d2l-zh/export') {
-      state.sourceExports.push(url.toString())
+    if (path === '/api/sources/d2l-zh/frameworks') {
+      state.frameworkFetches++
+      return route.fulfill({ json: { frameworks: state.frameworks } })
+    }
+    if (path === '/api/sources/d2l-zh/chapters/p1/export') {
+      state.chapterExports.push(url.toString())
       return route.fulfill({
         status: 200,
-        headers: { 'content-type': 'text/markdown', 'content-disposition': 'attachment; filename="book.md"' },
-        body: '# exported',
+        headers: { 'content-type': 'text/markdown', 'content-disposition': 'attachment; filename="chapter.md"' },
+        body: '# chapter',
+      })
+    }
+    if (path === '/api/sources/d2l-zh/export') {
+      state.sourceExports.push(url.toString())
+      const fmt = url.searchParams.get('format') || 'zip'
+      return route.fulfill({
+        status: 200,
+        headers: {
+          'content-type': fmt === 'zip' ? 'application/zip' : 'text/markdown',
+          'content-disposition': `attachment; filename="book.${fmt}"`,
+        },
+        body: fmt === 'zip' ? Buffer.from('PK\x03\x04fake-zip') : '# exported',
       })
     }
     if (path === '/api/sources') {
@@ -172,7 +196,9 @@ async function stubApi(page: Page, state: StubState) {
 
 function newState(): StubState {
   return {
-    convertPosts: [], exportPosts: [], sourceExports: [], frameworks: [], importPosts: [],
+    convertEnabled: true,
+    convertPosts: [], exportPosts: [], sourceExports: [], chapterExports: [],
+    frameworks: [], frameworkFetches: 0, importPosts: [],
     catalogReads: {}, jobPolls: 0, importPolls: 0, imported: false,
   }
 }
@@ -210,14 +236,6 @@ async function dragDrop(page: Page, x: number, y: number) {
   }, { x, y })
 }
 
-/** Middle of a slice, derived from the live donut box so the test never hard-codes pixels. */
-async function slicePoint(page: Page, index: number) {
-  const box = await page.locator('.convert-donut').boundingBox()
-  if (!box) throw new Error('donut not open')
-  const mid = (-90 + (index + 0.5) * (360 / 7)) * (Math.PI / 180)
-  return { x: box.x + box.width / 2 + Math.cos(mid) * 96, y: box.y + box.height / 2 + Math.sin(mid) * 96 }
-}
-
 test('source manager prompts for a framework and sends the selected scope', async ({ page }) => {
   const state = newState()
   state.frameworks = ['PyTorch', 'TensorFlow', 'JAX', 'MXNet']
@@ -247,107 +265,163 @@ test('source manager directly downloads Markdown when no framework scope exists'
   expect(new URL(state.sourceExports[0]).searchParams.has('framework')).toBe(false)
 })
 
-test('dragging a file opens the donut at the cursor, slices follow the capabilities and releasing converts', async ({ page }) => {
+test('dragging a file opens the centered paper drop card, follows capabilities, and converts or ingests', async ({ page }) => {
   const state = newState()
   await stubApi(page, state)
   await page.goto('/')
   await expect(page.locator('.reading-app')).toBeVisible()
 
   await dragOnto(page, '', 640, 360)
-  const donut = page.locator('.convert-donut')
-  await expect(donut).toBeVisible()
-  const box = await donut.boundingBox()
-  expect(Math.round(box!.x + box!.width / 2)).toBe(640)
-  expect(Math.round(box!.y + box!.height / 2)).toBe(360)
+  const card = page.locator('.file-drop-card')
+  await expect(card).toBeVisible()
+  await expect(card).toContainText('1 个 PDF')
+  await expect(card).toContainText('松开以选择目标格式')
 
-  // centre copy while dragging
-  await expect(page.locator('.convert-donut-center')).toContainText('1 个 PDF')
-  await expect(page.locator('.convert-donut-center')).toContainText('松开以选择格式')
+  // Capabilities drive enablement and the ingest badge
+  await expect(card.locator('[data-drop-format="pdf"]')).toHaveAttribute('aria-disabled', 'true')
+  await expect(card.locator('[data-drop-format="html"]')).toHaveAttribute('aria-disabled', 'false')
+  await expect(card.locator('[data-drop-format="hwpx"]')).toHaveAttribute('aria-disabled', 'false')
 
-  // capabilities drive enablement and the ingest marker
-  await expect(donut.getByRole('menuitem', { name: 'PDF', exact: true })).toHaveAttribute('aria-disabled', 'true')
-  await expect(donut.getByRole('menuitem', { name: 'HTML（入库）' })).toHaveAttribute('aria-disabled', 'false')
-  await expect(donut.getByRole('menuitem', { name: 'HWPX', exact: true })).toHaveAttribute('aria-disabled', 'false')
+  // Hovering a format card while dragging previews the target and releasing starts conversion
+  const hwpxBox = await card.locator('[data-drop-format="hwpx"]').boundingBox()
+  expect(hwpxBox).not.toBeNull()
+  await dragMove(page, hwpxBox!.x + hwpxBox!.width / 2, hwpxBox!.y + hwpxBox!.height / 2)
+  await expect(card).toContainText('松开即可转换为 HWPX')
 
-  // hovering a slice updates the centre copy
-  const hwpx = await slicePoint(page, 3)
-  await dragMove(page, hwpx.x, hwpx.y)
-  await expect(page.locator('.convert-donut-center')).toContainText('松开 → HWPX')
-
-  // releasing starts the conversion and the ring fills
-  const ring = page.locator('.convert-donut-ring-fill')
-  await dragDrop(page, hwpx.x, hwpx.y)
+  await dragDrop(page, hwpxBox!.x + hwpxBox!.width / 2, hwpxBox!.y + hwpxBox!.height / 2)
   await expect.poll(() => state.convertPosts.length).toBe(1)
   expect(state.convertPosts[0]).toEqual({ target: 'hwpx', files: ['sample.pdf'] })
-  await expect(page.locator('.convert-donut-center')).toContainText('正在转换…')
-  await expect.poll(async () => Number(await ring.getAttribute('stroke-dashoffset'))).toBeLessThan(414)
-  await expect(page.locator('.toast-item')).toContainText('已转换 sample.hwpx')
-  await expect(donut).toBeHidden()
+  await expect(card.locator('[role="progressbar"]')).toBeVisible()
+  await expect(page.locator('.toast-item')).toContainText('已转换 sample.hwpx', { timeout: 15_000 })
+  await expect(card).toBeHidden()
 
-  // an ingest target creates a source, reloads the catalog and selects it
-  await dragOnto(page, '', 640, 360)
-  await expect(donut).toBeVisible()
-  const html = await slicePoint(page, 5)
-  await dragMove(page, html.x, html.y)
-  await expect(page.locator('.convert-donut-center')).toContainText('松开 → HTML')
-  await dragDrop(page, html.x, html.y)
+  // Dropping onto the window without hitting a card enters choose phase and clicking HTML ingests
+  await dragOnto(page, '', 120, 120)
+  await expect(card).toBeVisible()
+  await dragDrop(page, 120, 120)
+  await expect(card).toHaveAttribute('data-phase', 'choose')
+  await card.locator('[data-drop-format="html"]').click()
   await expect.poll(() => state.importPosts.length).toBe(1)
   expect(state.importPosts[0]).toEqual({ filename: 'sample.pdf', target: 'html' })
   state.imported = true
   await expect(page.getByText('已入库 1 个文件', { exact: true })).toBeVisible({ timeout: 15_000 })
   await expect.poll(() => state.catalogReads['uploaded-src'] || 0).toBeGreaterThan(0)
-  await expect(donut).toBeHidden()
+  await expect(card).toBeHidden()
 })
 
-test('the export donut opens with the shortcut, toggles scope with Tab and closes with Escape', async ({ page }) => {
+test('top-bar export popover anchors below header with zero overlap, switches scope, exports ZIP/PDF, and rail-footer has no duplicate export', async ({ page }) => {
   const state = newState()
   await stubApi(page, state)
   await page.goto('/')
   await expect(page.locator('.reading-app')).toBeVisible()
 
-  const donut = page.locator('.convert-donut')
+  // Left rail footer should only contain 资料库与导入, no duplicate export button
+  await expect(page.locator('.rail-footer').getByRole('button', { name: '导出当前资料源' })).toHaveCount(0)
+  await expect(page.locator('.rail-footer').getByRole('button', { name: '资料库与导入' })).toBeVisible()
+
+  const panel = page.locator('.export-panel')
   await page.keyboard.press('Control+Shift+E')
-  await expect(donut).toBeVisible()
-  await expect(page.locator('.convert-donut-center')).toContainText('当前章节')
-  await expect(page.locator('.convert-donut-center')).toContainText('选择导出格式')
-  await expect(donut.getByRole('menuitem')).toHaveCount(7)
+  await expect(panel).toBeVisible()
 
+  // Zero overlap with the top bar
+  const barBox = await page.locator('.app-bar').boundingBox()
+  const panelBox = await panel.boundingBox()
+  expect(barBox).not.toBeNull()
+  expect(panelBox).not.toBeNull()
+  expect(panelBox!.y).toBeGreaterThanOrEqual(barBox!.y + barBox!.height - 1)
+
+  // Default chapter scope
+  await expect(panel).toHaveAttribute('data-scope', 'chapter')
+  await expect(panel.locator('.export-target-hint')).toContainText('第一章 预备知识')
+  await expect(panel.locator('[data-export-item="zip"]')).toHaveCount(0)
+  await expect(panel.locator('.export-format-card')).toHaveCount(7)
+
+  // Tab toggles scope to full source and reveals featured ZIP card
   await page.keyboard.press('Tab')
-  await expect(page.locator('.convert-donut-center')).toContainText('整本资料源')
-  await page.keyboard.press('Tab')
-  await expect(page.locator('.convert-donut-center')).toContainText('当前章节')
+  await expect(panel).toHaveAttribute('data-scope', 'source')
+  await expect(panel.locator('.export-target-hint')).toContainText('动手学深度学习 · 共 1 篇')
+  await expect(panel.locator('[data-export-item="zip"]')).toBeVisible()
 
-  await page.keyboard.press('Escape')
-  await expect(donut).toBeHidden()
+  // Clicking ZIP card triggers synchronous ZIP export
+  await panel.locator('[data-export-item="zip"]').click()
+  await expect.poll(() => state.sourceExports.length).toBe(1)
+  expect(new URL(state.sourceExports[0]).searchParams.get('format')).toBe('zip')
+  await expect(panel).toBeHidden()
 
-  // the top bar entry opens the same menu
-  await page.getByRole('button', { name: '转换与导出' }).click()
-  await expect(donut).toBeVisible()
-  await page.keyboard.press('3')
-  await expect(page.locator('.convert-donut-center')).toContainText('导出 → EPUB')
-  await page.keyboard.press('Enter')
+  // Top-bar button opens panel; clicking PDF starts visual export with progress bar
+  await page.getByRole('button', { name: '导出与转换' }).click()
+  await expect(panel).toBeVisible()
+  await panel.locator('[data-export-item="pdf"]').click()
   await expect.poll(() => state.exportPosts.length).toBe(1)
-  expect(state.exportPosts[0]).toMatchObject({ sourceId: 'd2l-zh', pageId: 'p1', format: 'epub', visual: false })
-  await expect(page.locator('.toast-item')).toContainText('已导出', { timeout: 15_000 })
+  expect(state.exportPosts[0]).toMatchObject({ sourceId: 'd2l-zh', pageId: 'p1', format: 'pdf', visual: true })
+  await expect(panel.locator('[role="progressbar"]')).toBeVisible()
+  await expect(page.locator('.toast-item', { hasText: '已导出 sample.hwpx' })).toBeVisible({ timeout: 15_000 })
+  await expect(panel).toBeHidden()
+
+  // Escape closes cleanly
+  await page.getByRole('button', { name: '导出与转换' }).click()
+  await expect(panel).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
 })
 
-test('the ConvertDonut asks for framework scope before Markdown export', async ({ page }) => {
+test('export popover prefetches & caches inline framework pills and closes on outside click', async ({ page }) => {
   const state = newState()
   state.frameworks = ['PyTorch', 'TensorFlow', 'JAX', 'MXNet']
   await stubApi(page, state)
   await page.goto('/')
-  await page.getByRole('button', { name: '转换与导出' }).click()
-  const donut = page.locator('.convert-donut')
-  await page.keyboard.press('Tab')
-  await page.keyboard.press('7')
-  await page.keyboard.press('Enter')
-  await expect(donut).toHaveAttribute('data-phase', 'framework')
-  await donut.getByRole('button', { name: 'PyTorch' }).click()
+
+  await page.getByRole('button', { name: '导出与转换' }).click()
+  const panel = page.locator('.export-panel')
+  await expect(panel).toBeVisible()
+
+  // Inline framework pills appear without a secondary step
+  const fwGroup = panel.getByRole('group', { name: '代码框架版本' })
+  await expect(fwGroup).toBeVisible()
+  await expect(fwGroup.getByRole('button', { name: '全部版本' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(fwGroup.getByRole('button', { name: 'PyTorch' })).toBeVisible()
+
+  // Switch scope by clicking segmented button, select PyTorch, export Markdown
+  await panel.getByRole('button', { name: '整本资料源' }).click()
+  await fwGroup.getByRole('button', { name: 'PyTorch' }).click()
+  await panel.locator('[data-export-item="md"]').click()
   await expect.poll(() => state.sourceExports.length).toBe(1)
   expect(new URL(state.sourceExports[0]).searchParams.get('framework')).toBe('PyTorch')
+  await expect(panel).toBeHidden()
+
+  // Re-opening uses cached frameworks (no extra fetch) and remembers PyTorch; outside click closes cleanly
+  await page.getByRole('button', { name: '导出与转换' }).click()
+  await expect(panel).toBeVisible()
+  expect(state.frameworkFetches).toBe(1)
+  await expect(fwGroup.getByRole('button', { name: 'PyTorch' })).toHaveAttribute('aria-pressed', 'true')
+  await page.locator('.center-stage').click({ position: { x: 40, y: 120 } })
+  await expect(panel).toBeHidden()
 })
 
-test('dropping onto the chapter editor never opens the donut', async ({ page }) => {
+test('export popover remains available for sync ZIP and Markdown when converter backend is disabled', async ({ page }) => {
+  const state = newState()
+  state.convertEnabled = false
+  await stubApi(page, state)
+  await page.goto('/')
+
+  const trigger = page.getByRole('button', { name: '导出与转换' })
+  await expect(trigger).toBeVisible()
+  await trigger.click()
+  const panel = page.locator('.export-panel')
+  await expect(panel).toBeVisible()
+
+  await expect(panel.locator('[data-export-item="md"]')).toBeEnabled()
+  await expect(panel.locator('[data-export-item="pdf"]')).toBeDisabled()
+  await expect(panel.locator('[data-export-item="docx"]')).toBeDisabled()
+
+  await panel.getByRole('button', { name: '整本资料源' }).click()
+  await expect(panel.locator('[data-export-item="zip"]')).toBeEnabled()
+  await panel.locator('[data-export-item="zip"]').click()
+  await expect.poll(() => state.sourceExports.length).toBe(1)
+  expect(new URL(state.sourceExports[0]).searchParams.get('format')).toBe('zip')
+})
+
+test('dropping onto the chapter editor never opens the file drop card', async ({ page }) => {
   const state = newState()
   await stubApi(page, state)
   await page.goto('/')
@@ -356,7 +430,7 @@ test('dropping onto the chapter editor never opens the donut', async ({ page }) 
   await expect(editable).toBeVisible()
 
   await dragOnto(page, '.editable-body', 640, 360)
-  await expect(page.locator('.convert-donut')).toBeHidden()
+  await expect(page.locator('.file-drop-card')).toBeHidden()
   await page.evaluate(() => {
     const target = document.querySelector('.editable-body')!
     target.dispatchEvent(new DragEvent('drop', {
@@ -364,7 +438,7 @@ test('dropping onto the chapter editor never opens the donut', async ({ page }) 
       dataTransfer: (window as unknown as { __dt: DataTransfer }).__dt,
     }))
   })
-  await expect(page.locator('.convert-donut')).toBeHidden()
+  await expect(page.locator('.file-drop-card')).toBeHidden()
   expect(state.convertPosts).toEqual([])
   expect(state.importPosts).toEqual([])
 })

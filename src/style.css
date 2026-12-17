@@ -3034,302 +3034,522 @@ button:active:not(:disabled) {
 .import-status-actions { flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: none; }
 
 /* =========================================================
-   Convert Donut — radial import / export menu at the cursor
+   Export Popover & Centered File-Drop Card (Editorial Paper)
    ========================================================= */
-.convert-donut {
-  --donut-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --donut-spring: cubic-bezier(0.22, 1.16, 0.36, 1);
-  --donut-tint: color-mix(in srgb, var(--accent) 14%, var(--bg-elevated));
-  --donut-tint-strong: color-mix(in srgb, var(--accent) 24%, var(--bg-elevated));
-  --donut-line: color-mix(in srgb, var(--line) 72%, transparent);
-  --donut-lift: 6px;
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  overflow: visible;
-  background: transparent;
+.export-popover { position: relative; }
+
+.export-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 14px);
+  width: 336px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - var(--top-h) - 20px);
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--bg-elevated) 96%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 15px 16px 14px;
+  box-shadow: var(--shadow-md), 0 0 0 1px color-mix(in srgb, var(--line) 36%, transparent);
+  display: grid;
+  gap: 12px;
+  z-index: 40;
   color: var(--ink);
-  z-index: 10000;
-  display: none;
-  pointer-events: none;
-}
-.convert-donut::backdrop { background: transparent; }
-.convert-donut:popover-open,
-.convert-donut.visible { display: block; pointer-events: auto; }
-/* A drag must keep reaching the page underneath so components can claim the drop. */
-.convert-donut.is-dragging,
-.convert-donut.is-leaving { pointer-events: none; }
-
-.convert-donut-stage {
-  position: absolute;
-  inset: 0;
-  animation: donut-in 0.44s var(--donut-spring) both;
-}
-/* No filter here: an ancestor filter would cut the plate off from its backdrop blur. */
-@keyframes donut-in {
-  from { opacity: 0; transform: scale(0.82); }
-  to { opacity: 1; transform: scale(1); }
-}
-.convert-donut.is-leaving .convert-donut-stage { animation: donut-out 0.17s ease forwards; }
-@keyframes donut-out {
-  to { opacity: 0; transform: scale(0.94); }
-}
-.convert-donut.is-error .convert-donut-stage { animation: donut-shake 0.38s ease both; }
-@keyframes donut-shake {
-  0%, 100% { transform: translateX(0); }
-  20% { transform: translateX(-5px); }
-  45% { transform: translateX(4px); }
-  70% { transform: translateX(-2px); }
+  animation: export-pop 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  transform-origin: top right;
 }
 
-.convert-donut-halo {
-  position: absolute;
-  inset: -4px;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 18%, transparent), transparent 74%);
-  filter: blur(16px);
-  opacity: 0;
-  transition: opacity 0.45s ease;
-}
-.convert-donut.has-hover .convert-donut-halo,
-.convert-donut.is-busy .convert-donut-halo { opacity: 1; }
-
-.convert-donut-plate {
-  position: absolute;
-  inset: 10px;
-  border-radius: 50%;
-  background:
-    radial-gradient(120% 120% at 50% 0%, color-mix(in srgb, white 14%, transparent), transparent 58%),
-    color-mix(in srgb, var(--bg-elevated) 93%, transparent);
-  backdrop-filter: blur(26px) saturate(1.12);
-  -webkit-backdrop-filter: blur(26px) saturate(1.12);
-  box-shadow:
-    var(--shadow-lg),
-    0 20px 44px -20px color-mix(in srgb, var(--ink) 34%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--line) 42%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+@keyframes export-pop {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-.convert-donut-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-.convert-donut-arc {
-  fill: color-mix(in srgb, var(--surface) 70%, transparent);
-  stroke: var(--donut-line);
-  stroke-width: 1;
-  transform-box: fill-box;
-  transform-origin: center;
-  transition:
-    fill 0.2s ease,
-    stroke 0.2s ease,
-    opacity 0.24s ease,
-    transform 0.34s var(--donut-spring),
-    filter 0.26s ease;
-  animation: donut-slice-in 0.48s var(--donut-spring) backwards;
-  animation-delay: calc(var(--i, 0) * 18ms + 70ms);
-}
-@keyframes donut-slice-in {
-  from { opacity: 0; transform: scale(0.7); }
-  to { opacity: 1; transform: scale(1); }
-}
-.convert-donut-arc.is-ingest { fill: var(--donut-tint); }
-.convert-donut-arc.is-hover,
-.convert-donut-arc.is-active {
-  fill: var(--donut-tint-strong);
-  stroke: color-mix(in srgb, var(--accent) 52%, transparent);
-}
-.convert-donut-arc.is-hover {
-  transform: translate(calc(var(--lx, 0) * var(--donut-lift)), calc(var(--ly, 0) * var(--donut-lift)));
-  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--accent) 28%, transparent));
-}
-/* A keyboard cursor without a hover stays calm — only the outline acknowledges it. */
-.convert-donut-arc.is-active:not(.is-hover) {
-  fill: color-mix(in srgb, var(--surface) 78%, transparent);
-  stroke: color-mix(in srgb, var(--accent) 32%, transparent);
-}
-.convert-donut-arc.is-disabled {
-  fill: color-mix(in srgb, var(--surface) 32%, transparent);
-  stroke: color-mix(in srgb, var(--line) 46%, transparent);
-}
-.convert-donut.has-hover .convert-donut-arc:not(.is-hover):not(.is-disabled) { opacity: 0.6; }
-.convert-donut.is-busy .convert-donut-arc { opacity: 0.44; }
-.convert-donut.is-busy .convert-donut-arc.is-active { opacity: 1; }
-
-.convert-donut-ring-track,
-.convert-donut-ring-fill {
-  fill: none;
-  stroke-width: 3.5;
-  stroke-linecap: round;
-  opacity: 0;
-  transition: opacity 0.24s ease, stroke-dashoffset 0.36s var(--donut-ease);
-}
-.convert-donut-ring-track { stroke: color-mix(in srgb, var(--line) 55%, transparent); }
-.convert-donut-ring-fill {
-  stroke: url(#donut-ring-gradient);
-  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 42%, transparent));
-}
-.convert-donut-ring-track.is-visible,
-.convert-donut-ring-fill.is-visible { opacity: 1; }
-
-.convert-donut-item {
-  position: absolute;
-  z-index: 2;
+.export-head {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 3px;
-  min-width: 52px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 12px;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.export-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-strong);
+  letter-spacing: 0.01em;
+}
+
+.export-shortcut {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1px 6px;
+  line-height: 1.5;
+}
+
+.export-section {
+  display: grid;
+  gap: 8px;
+}
+
+.export-label {
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  line-height: 1.1;
-  transform: translate(-50%, -50%);
-  transition: color 0.2s ease, opacity 0.24s ease, transform 0.34s var(--donut-spring);
-  animation: donut-label-in 0.44s var(--donut-spring) backwards;
-  animation-delay: calc(var(--i, 0) * 18ms + 100ms);
+  color: var(--muted);
+  letter-spacing: 0.01em;
 }
-@keyframes donut-label-in {
-  from { opacity: 0; transform: translate(-50%, -50%) scale(0.78); }
-  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+
+.export-scope-seg {
+  grid-template-columns: repeat(2, 1fr);
 }
-.convert-donut-item:hover:not(:disabled),
-.convert-donut-item.is-hover,
-.convert-donut-item.is-active {
-  background: transparent;
-  border-color: transparent;
+
+.export-scope-seg button {
+  padding: 6px 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.export-scope-seg button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.export-target-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+
+.export-fw-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.export-fw-pill {
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--muted);
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.export-fw-pill:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.export-fw-pill.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.export-fw-pill:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.export-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 0 -2px;
+}
+
+.export-zip-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 56%, var(--bg-elevated));
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.export-zip-card:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-soft) 84%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+}
+
+.export-zip-card:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.export-zip-card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.export-zip-card:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.export-zip-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-elevated));
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.export-zip-body {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+
+.export-zip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.export-zip-title {
+  font-size: 12.5px;
+  font-weight: 650;
   color: var(--ink-strong);
 }
-.convert-donut-item.is-hover {
-  transform:
-    translate(calc(-50% + var(--lx, 0) * var(--donut-lift)), calc(-50% + var(--ly, 0) * var(--donut-lift)))
-    scale(1.08);
+
+.export-zip-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated));
+  padding: 1px 6px;
+  border-radius: 99px;
+  flex: none;
 }
-.convert-donut-item.is-active:not(.is-hover) { transform: translate(-50%, -50%); }
-.convert-donut-item:active:not(:disabled) { transform: translate(-50%, -50%) scale(0.96); }
-.convert-donut-item:focus-visible {
+
+.export-zip-desc {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.export-format-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.export-format-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 64%, var(--bg-elevated));
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.export-format-card:hover:not(:disabled),
+.export-format-card.is-hover:not(.is-disabled) {
+  background: var(--surface-hover);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+.export-format-card.is-ingest:not(.is-disabled) {
+  background: color-mix(in srgb, var(--accent-soft) 40%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+}
+
+.export-format-card.is-ingest:hover:not(:disabled),
+.export-format-card.is-ingest.is-hover:not(.is-disabled) {
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
+}
+
+.export-format-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.export-format-card:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.export-format-card:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 38%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
 }
-.convert-donut-item.is-disabled { color: var(--subtle); opacity: 0.5; cursor: default; }
-.convert-donut.has-hover .convert-donut-item:not(.is-hover):not(.is-disabled) { opacity: 0.62; }
-.convert-donut.is-busy .convert-donut-item { opacity: 0.46; }
-.convert-donut.is-busy .convert-donut-item.is-active { opacity: 1; }
-.convert-donut-item-label { display: block; }
-.convert-donut-item-tag {
-  padding: 1px 5px;
+
+.export-format-card.is-disabled,
+.export-format-card:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+.export-format-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.export-format-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  line-height: 1.25;
+}
+
+.export-format-sub {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.2;
+}
+
+.export-status {
+  display: grid;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.export-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.export-status-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.export-status-pct {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.export-status-btn {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--muted);
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.export-status-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.export-progress-track {
+  height: 4px;
+  border-radius: 99px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.export-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+  transition: width 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.export-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.export-error-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.export-error-retry {
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--danger);
+  padding: 2px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: none;
+}
+
+.export-error-retry:hover {
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-elevated));
+}
+
+.export-foot-tip {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--subtle);
+  line-height: 1.35;
+}
+
+/* Centered Frosted Paper File-Drop Card */
+.file-drop-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+/* During an active drag, let dragover/drop reach the window underneath cleanly. */
+.file-drop-backdrop.is-dragging {
+  pointer-events: none;
+}
+
+.file-drop-card {
+  width: 372px;
+  max-width: calc(100vw - 32px);
+  background: color-mix(in srgb, var(--bg-elevated) 96%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px 18px 15px;
+  box-shadow: var(--shadow-lg), 0 0 0 1px color-mix(in srgb, var(--line) 36%, transparent);
+  display: grid;
+  gap: 11px;
+  color: var(--ink);
+}
+
+.file-drop-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-strong);
+}
+
+.file-drop-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.file-drop-close:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.file-drop-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.file-drop-ingest-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
   border-radius: 99px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  line-height: 1.3;
-  transition: background 0.2s ease, color 0.2s ease;
-}
-.convert-donut-item.is-hover .convert-donut-item-tag {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  color: var(--accent-ink, var(--accent));
 }
 
-.convert-donut-center {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  z-index: 3;
-  width: 116px;
-  height: 116px;
-  margin: -58px 0 0 -58px;
-  padding: 0 9px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  overflow: hidden;
-  background:
-    radial-gradient(120% 120% at 50% 0%, color-mix(in srgb, white 18%, transparent), transparent 62%),
-    color-mix(in srgb, var(--bg-elevated) 96%, transparent);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--line) 55%, transparent),
-    var(--shadow-sm),
-    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+.drop-card-fade-enter-active,
+.drop-card-fade-leave-active {
+  transition: opacity 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.convert-donut-center-body {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  width: 100%;
-}
-.donut-center-enter-active,
-.donut-center-leave-active { transition: opacity 0.16s ease, transform 0.22s var(--donut-ease); }
-.donut-center-enter-from { opacity: 0; transform: translateY(6px) scale(0.96); }
-.donut-center-leave-to { opacity: 0; transform: translateY(-6px) scale(0.96); }
 
-.convert-donut-title {
-  max-width: 98px;
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--ink-strong);
-  overflow-wrap: anywhere;
+.drop-card-fade-enter-active .file-drop-card,
+.drop-card-fade-leave-active .file-drop-card {
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.convert-donut.is-error .convert-donut-title { color: var(--danger); font-size: 11.5px; }
-.convert-donut-sub {
-  font-size: 11px;
-  line-height: 1.25;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+
+.drop-card-fade-enter-from,
+.drop-card-fade-leave-to {
+  opacity: 0;
 }
-.convert-donut-hint { font-size: 10px; line-height: 1.2; color: var(--subtle); }
-.convert-donut-actions { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
-.convert-donut-action {
-  padding: 2px 9px;
-  border: 1px solid var(--line);
-  border-radius: 99px;
-  background: var(--bg-elevated);
-  color: var(--ink);
-  font-size: 11px;
-  font-weight: 500;
-  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s var(--donut-ease);
+
+.drop-card-fade-enter-from .file-drop-card,
+.drop-card-fade-leave-to .file-drop-card {
+  transform: translateY(4px) scale(0.98);
 }
-.convert-donut-action:hover:not(:disabled) {
-  background: var(--surface-hover);
-  border-color: var(--line-strong);
+
+@media (max-width: 640px) {
+  .export-panel {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: calc(var(--top-h) + 8px);
+    width: auto;
+    max-width: none;
+  }
 }
-.convert-donut-action:active:not(:disabled) { transform: scale(0.96); }
 
 @media (prefers-reduced-motion: reduce) {
-  .convert-donut-stage,
-  .convert-donut-halo,
-  .convert-donut-arc,
-  .convert-donut-item,
-  .convert-donut-ring-track,
-  .convert-donut-ring-fill,
-  .convert-donut-center-body,
-  .donut-center-enter-active,
-  .donut-center-leave-active {
+  .export-panel,
+  .export-progress-fill,
+  .drop-card-fade-enter-active,
+  .drop-card-fade-leave-active,
+  .drop-card-fade-enter-active .file-drop-card,
+  .drop-card-fade-leave-active .file-drop-card {
     animation: none !important;
     transition: none !important;
   }
 }
-.convert-framework-options { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow: auto; margin-top: 8px; }
-.convert-framework-option { border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); padding: 4px 8px; cursor: pointer; font-size: 12px; }
-.convert-framework-option:hover { border-color: var(--accent); color: var(--accent); }
-.convert-framework-option.is-cancel { opacity: .7; }
 
 /* Lightweight framework chooser used by the source-manager export menu. */
 .modal-backdrop {

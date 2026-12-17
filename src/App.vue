@@ -7,10 +7,10 @@ import { api } from './lib/request'
 import { catalogUpdate } from './lib/importStatus'
 import { chapterUrl } from './lib/catalog'
 import { downloadExport, exportChapterUrl, exportSourceUrl } from './lib/exportDownload'
-import { fetchFrameworks } from './lib/convertApi'
 import { fetchFormats } from './lib/convertApi'
 import { acceptFromSources, defaultUploadTarget, emptyCapabilities, extFromMime, type ConvertCapabilities } from './lib/convertFormats'
-import { useConvertDonut } from './composables/useConvertDonut'
+import { useExportPopover } from './composables/useExportPopover'
+import { useFileDropConvert } from './composables/useFileDropConvert'
 import { useImportMonitor } from './composables/useImportMonitor'
 import { useLibrary } from './composables/useLibrary'
 import { useSources } from './composables/useSources'
@@ -26,10 +26,9 @@ import ReaderPane from './components/ReaderPane.vue'
 import CompanionPanel, { type CompanionTab } from './components/CompanionPanel.vue'
 import LibraryManagerDialog, { type ManagerTab } from './components/LibraryManagerDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
-import ConvertDonut from './components/ConvertDonut.vue'
+import FileDropCard from './components/FileDropCard.vue'
 import ToastStack from './components/ToastStack.vue'
 import AppIcon from './components/AppIcon.vue'
-import AppActionMenu, { type ActionMenuItem } from './components/AppActionMenu.vue'
 import OutlineList, { type OutlineItem } from './components/OutlineList.vue'
 
 const ChapterEditor = defineAsyncComponent(() => import('./components/ChapterEditor.vue'))
@@ -256,66 +255,31 @@ async function switchSource(id: string) {
 
 async function exportCurrentChapter(framework?: string) {
   if (!activeId.value || !selected.value) return
-  try {
-    const filename = await downloadExport(
-      exportChapterUrl(activeId.value, selected.value.id, framework),
-      `${selected.value.title || 'chapter'}.md`,
-    )
-    showToast(`已导出 ${filename}`, 'success')
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : '导出章节失败', 'error')
-  }
+  const filename = await downloadExport(
+    exportChapterUrl(activeId.value, selected.value.id, framework),
+    `${selected.value.title || 'chapter'}.md`,
+  )
+  showToast(`已导出 ${filename}`, 'success')
 }
 
 async function exportActiveSource(format: 'zip' | 'md', framework?: string) {
   if (!activeId.value) return
-  try {
-    if (format === 'md' && !framework) {
-      const frameworks = await fetchFrameworks(activeId.value)
-      if (frameworks.length >= 2) {
-        donut.openExport(
-          lastPointer.seen ? lastPointer.x : window.innerWidth / 2,
-          lastPointer.seen ? lastPointer.y : window.innerHeight / 2,
-          { scope: 'source', presetTarget: 'md', frameworks },
-        )
-        return
-      }
-    }
-    const name = activeSource.value?.name || activeId.value
-    showToast(format === 'zip' ? '正在打包资料源 ZIP…' : '正在生成合集 Markdown…', 'info')
-    const filename = await downloadExport(exportSourceUrl(activeId.value, format, framework), `${name}.${format}`)
-    showToast(`已导出 ${filename}`, 'success')
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : '导出资料源失败', 'error')
-  }
+  const name = activeSource.value?.name || activeId.value
+  showToast(format === 'zip' ? '正在打包资料源 ZIP…' : '正在生成合集 Markdown…', 'info')
+  const filename = await downloadExport(exportSourceUrl(activeId.value, format, framework), `${name}.${format}`)
+  showToast(`已导出 ${filename}`, 'success')
 }
-
-const activeSourceExportItems = computed<ActionMenuItem[]>(() => [
-  {
-    id: 'zip',
-    label: '导出离线知识包 (ZIP)',
-    description: '含目录层级、本地图片与笔记',
-    icon: 'folder',
-    onSelect: () => void exportActiveSource('zip'),
-  },
-  {
-    id: 'md',
-    label: '导出单文件合集 (MD)',
-    description: '整本合并为单份 Markdown',
-    icon: 'file-text',
-    onSelect: () => void exportActiveSource('md'),
-  },
-])
 
 function openManager(tab: ManagerTab = 'sources') {
   void refreshMonitor()
   managerRef.value?.open(tab)
 }
 
-/* ---------- Multi-format import / export (radial donut) ---------- */
+/* ---------- Multi-format export popover & window file-drop conversion ---------- */
 
 const convertCapabilities = ref<ConvertCapabilities | null>(null)
 const convertEnabled = computed(() => !!convertCapabilities.value?.enabled)
+const showExportEntry = computed(() => !!activeId.value || convertEnabled.value)
 const convertSources = computed(() => convertCapabilities.value?.sources ?? [])
 const uploadInput = ref<HTMLInputElement>()
 const uploadAccept = computed(() => acceptFromSources(convertSources.value))
@@ -339,32 +303,29 @@ async function onUploadPicked(event: Event) {
   }
 }
 
-const donut = useConvertDonut({
+const exportPopover = useExportPopover({
   capabilities: convertCapabilities,
+  exportContext: () => ({
+    sourceId: activeId.value,
+    pageId: selected.value?.id ?? null,
+    chapterTitle: selected.value?.title || '',
+    sourceName: activeSource.value?.name || activeId.value,
+    pageCount: pages.value.length,
+    activeVariant: activeVariant.value,
+  }),
+  exportChapterMarkdown: exportCurrentChapter,
+  exportSourceMarkdown: (framework?: string) => exportActiveSource('md', framework),
+  exportSourceZip: () => exportActiveSource('zip'),
+})
+
+const fileDrop = useFileDropConvert({
   tasks,
   uploadFiles,
   onIngested: async (created: ImportTask[]) => {
     await refreshSources()
     if (created[0]?.sourceId) activeId.value = created[0].sourceId
   },
-  exportContext: () => ({
-    sourceId: activeId.value,
-    pageId: selected.value?.id ?? null,
-    chapterTitle: selected.value?.title || '',
-    sourceName: activeSource.value?.name || activeId.value,
-  }),
-  exportChapterMarkdown: exportCurrentChapter,
-  exportSourceMarkdown: (framework?: string) => exportActiveSource('md', framework),
 })
-
-const lastPointer = { x: 0, y: 0, seen: false }
-
-function openConvertMenu() {
-  donut.openExport(
-    lastPointer.seen ? lastPointer.x : window.innerWidth / 2,
-    lastPointer.seen ? lastPointer.y : window.innerHeight / 2,
-  )
-}
 
 function hasFiles(event: DragEvent) {
   return !!event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files')
@@ -375,7 +336,7 @@ function describeDrag(transfer: DataTransfer) {
   return { count: items.length || transfer.files?.length || 0, ext: extFromMime(items[0]?.type ?? '') }
 }
 
-/** Editable surfaces own their own drops (chapter editor, inputs) — the donut must not hijack them. */
+/** Editable surfaces own their own drops (chapter editor, inputs) — the drop card must not hijack them. */
 function overEditableSurface(event: DragEvent) {
   const target = event.target as HTMLElement | null
   if (!target || typeof target.closest !== 'function') return false
@@ -383,78 +344,71 @@ function overEditableSurface(event: DragEvent) {
 }
 
 function onDragEnter(event: DragEvent) {
-  if (!hasFiles(event) || event.defaultPrevented || donut.busy.value) return
+  if (!hasFiles(event) || event.defaultPrevented || fileDrop.busy.value) return
   event.preventDefault()
   if (overEditableSurface(event)) return
-  // Browsers fire dragenter on every element boundary, so an ongoing drag must not restart.
-  if (donut.phase.value === 'dragging') donut.moveDrag(event.clientX, event.clientY)
-  else donut.beginDrag(event.clientX, event.clientY, describeDrag(event.dataTransfer!))
+  if (fileDrop.phase.value === 'dragging') fileDrop.moveDrag(event.clientX, event.clientY)
+  else fileDrop.beginDrag(describeDrag(event.dataTransfer!))
 }
 
 function onDragOver(event: DragEvent) {
-  if (!hasFiles(event) || event.defaultPrevented || donut.busy.value) return
+  if (!hasFiles(event) || event.defaultPrevented || fileDrop.busy.value) return
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
   if (overEditableSurface(event)) {
-    donut.leaveDrag()
+    fileDrop.leaveDrag()
     return
   }
-  if (donut.phase.value === 'dragging') donut.moveDrag(event.clientX, event.clientY)
-  else donut.beginDrag(event.clientX, event.clientY, describeDrag(event.dataTransfer!))
+  if (fileDrop.phase.value === 'dragging') fileDrop.moveDrag(event.clientX, event.clientY)
+  else fileDrop.beginDrag(describeDrag(event.dataTransfer!))
 }
 
 function onDragLeave(event: DragEvent) {
-  if (event.relatedTarget === null) donut.leaveDrag()
+  if (event.relatedTarget === null) fileDrop.leaveDrag()
 }
 
 function onDrop(event: DragEvent) {
   if (!hasFiles(event)) return
   // A component already consumed the drop (e.g. the chapter editor) — stay out of the way.
   if (event.defaultPrevented || overEditableSurface(event)) {
-    donut.leaveDrag()
+    fileDrop.leaveDrag()
     return
   }
   event.preventDefault()
-  donut.dropFiles(Array.from(event.dataTransfer?.files ?? []), event.clientX, event.clientY)
+  fileDrop.dropFiles(Array.from(event.dataTransfer?.files ?? []), event.clientX, event.clientY)
 }
 
-function onConvertShortcut(event: KeyboardEvent) {
+function onExportShortcut(event: KeyboardEvent) {
+  if (!showExportEntry.value) return
   if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'e') return
   const target = event.target as HTMLElement | null
   if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable ||
     target.closest?.('[contenteditable="true"]'))) return
   if (document.querySelector('dialog[open]')) return
   event.preventDefault()
-  openConvertMenu()
+  exportPopover.togglePanel()
 }
 
-function onPointerMove(event: PointerEvent) {
-  lastPointer.x = event.clientX
-  lastPointer.y = event.clientY
-  lastPointer.seen = true
-}
-
-function attachConvertListeners() {
+function attachDropListeners() {
   window.addEventListener('dragenter', onDragEnter)
   window.addEventListener('dragover', onDragOver)
   window.addEventListener('dragleave', onDragLeave)
   window.addEventListener('drop', onDrop)
-  window.addEventListener('keydown', onConvertShortcut)
-  window.addEventListener('pointermove', onPointerMove, { passive: true })
 }
 
-function detachConvertListeners() {
+function detachDropListeners() {
   window.removeEventListener('dragenter', onDragEnter)
   window.removeEventListener('dragover', onDragOver)
   window.removeEventListener('dragleave', onDragLeave)
   window.removeEventListener('drop', onDrop)
-  window.removeEventListener('keydown', onConvertShortcut)
-  window.removeEventListener('pointermove', onPointerMove)
 }
 
-// No listeners at all while the converter is unavailable.
-watch(convertEnabled, enabled => (enabled ? attachConvertListeners() : detachConvertListeners()), { immediate: true })
-onBeforeUnmount(detachConvertListeners)
+watch(convertEnabled, enabled => (enabled ? attachDropListeners() : detachDropListeners()), { immediate: true })
+onMounted(() => window.addEventListener('keydown', onExportShortcut))
+onBeforeUnmount(() => {
+  detachDropListeners()
+  window.removeEventListener('keydown', onExportShortcut)
+})
 
 async function onBackupRestored() {
   await refreshSources()
@@ -614,13 +568,13 @@ watch(tasks, (next, previous) => {
       :left-open="leftOpen"
       :right-open="rightOpen"
       :has-running-import="hasRunningImport"
-      :convert-enabled="convertEnabled"
+      :show-export="showExportEntry"
+      :export-controller="exportPopover"
       @toggle-left="leftOpen = !leftOpen"
       @toggle-right="rightOpen = !rightOpen"
       @edit="openEditChapter()"
       @cancel-edit="guardDirty().then(ok => { if (ok) { authoring = null; editorDirty = false } })"
       @open-manager="openManager('sources')"
-      @open-convert="openConvertMenu"
       @reset-appearance="handleResetAppearance"
     />
 
@@ -732,15 +686,6 @@ watch(tasks, (next, previous) => {
             <span>资料库与导入</span>
             <span v-if="hasRunningImport" class="live-dot" style="margin-left: auto" />
           </button>
-          <AppActionMenu
-            v-if="activeId && pages.length"
-            :items="activeSourceExportItems"
-            icon="download"
-            aria-label="导出当前资料源"
-            title="导出当前资料源（ZIP / 合集 MD）"
-            variant="icon"
-            align="left"
-          />
         </footer>
       </aside>
 
@@ -877,7 +822,7 @@ watch(tasks, (next, previous) => {
     />
 
     <ConfirmDialog />
-    <ConvertDonut :donut="donut" />
+    <FileDropCard :controller="fileDrop" />
     <ToastStack />
   </div>
 </template>

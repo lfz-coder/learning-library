@@ -8,8 +8,11 @@
 
 export type ConvertFormatId = 'pdf' | 'docx' | 'epub' | 'hwpx' | 'txt' | 'html' | 'md'
 
-/** Fixed clockwise ring order, starting at 12 o'clock. */
+/** Fixed format order used by import drop cards. */
 export const RING_ORDER: readonly ConvertFormatId[] = ['pdf', 'docx', 'epub', 'hwpx', 'txt', 'html', 'md']
+
+/** Editorial 2-column display order used by the top-bar export popover. */
+export const EXPORT_FORMAT_ORDER: readonly ConvertFormatId[] = ['pdf', 'md', 'docx', 'epub', 'html', 'txt', 'hwpx']
 
 export const FORMAT_LABELS: Record<ConvertFormatId, string> = {
   pdf: 'PDF',
@@ -19,6 +22,21 @@ export const FORMAT_LABELS: Record<ConvertFormatId, string> = {
   txt: 'TXT',
   html: 'HTML',
   md: 'MD',
+}
+
+export interface FormatCardMeta {
+  title: string
+  subtitle: string
+}
+
+export const FORMAT_CARD_META: Record<ConvertFormatId, FormatCardMeta> = {
+  pdf: { title: 'PDF', subtitle: '排版还原' },
+  md: { title: 'Markdown', subtitle: 'MD' },
+  docx: { title: 'Word', subtitle: 'DOCX' },
+  epub: { title: '电子书', subtitle: 'EPUB' },
+  html: { title: '网页', subtitle: 'HTML' },
+  txt: { title: '纯文本', subtitle: 'TXT' },
+  hwpx: { title: '韩文', subtitle: 'HWPX' },
 }
 
 /** Targets that create a readable source instead of downloading a file. */
@@ -95,16 +113,17 @@ export function buildImportSlices(targets: ConvertTargetInfo[] | null): DonutSli
   })
 }
 
-/** Build the seven fixed slices for an export session (Markdown stays synchronous). */
+/** Build the seven format items for an export session (Markdown stays synchronous even offline). */
 export function buildExportSlices(capabilities: ConvertCapabilities | null): DonutSlice[] {
-  const allowed = capabilities
-    ? new Set([...capabilities.downloadTargets, ...capabilities.ingestTargets])
+  const convertAvailable = !!capabilities?.enabled
+  const allowed = convertAvailable
+    ? new Set([...capabilities!.downloadTargets, ...capabilities!.ingestTargets])
     : null
-  return RING_ORDER.map((id, index) => ({
+  return EXPORT_FORMAT_ORDER.map((id, index) => ({
     id,
     label: FORMAT_LABELS[id],
     index,
-    enabled: allowed ? allowed.has(id) : true,
+    enabled: id === 'md' ? true : !!(allowed && allowed.has(id)),
     mode: id === 'md' ? 'sync' : 'download',
   }))
 }
