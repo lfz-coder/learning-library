@@ -4,6 +4,23 @@ const privateData = ['**/server/data/**', '**/browser-profiles/**']
 
 export default defineConfig({
   plugins: [vue()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-vue', test: /node_modules[\\/](?:@vue|vue)[\\/]/, priority: 30 },
+            { name: 'vendor-katex', test: /node_modules[\\/]katex[\\/]/, priority: 30 },
+            { name: 'vendor-highlight', test: /node_modules[\\/]highlight\.js[\\/]/, priority: 30 },
+            { name: 'vendor-codemirror-view', test: /node_modules[\\/]@codemirror[\\/]view[\\/]/, priority: 30 },
+            { name: 'vendor-codemirror-core', test: /node_modules[\\/]@codemirror[\\/](?:state|commands|language|autocomplete|search|lint)[\\/]/, priority: 25 },
+            { name: 'vendor-lezer', test: /node_modules[\\/]@lezer[\\/]/, priority: 20 },
+            { name: 'vendor-codemirror-langs', test: /node_modules[\\/]@codemirror[\\/]lang-/, priority: 15 },
+          ],
+        },
+      },
+    },
+  },
   server: {
     proxy: { '/api': 'http://127.0.0.1:8787' },
     // Vite replaces its default deny list when a project supplies one.
