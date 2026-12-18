@@ -63,7 +63,7 @@ const RICH_MATH_SKIP_SELECTOR =
 
 const BARE_RICH_MATH_RE = /\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|\$\$([\s\S]*?)\$\$/g
 
-function renderRichMathAtomContent(atom: HTMLElement, tex: string, display: boolean) {
+export function renderRichMathAtomContent(atom: HTMLElement, tex: string, display: boolean) {
   try {
     katex.render(tex, atom, { ...settings, displayMode: display, throwOnError: true })
     atom.classList.remove('rich-math-error')

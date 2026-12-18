@@ -55,11 +55,34 @@ export async function fetchSnapshot(folder: string, path: string, signal?: Abort
   return sanitizeSnapshot(html, folder, originalUrl)
 }
 
+export const RICH_SANITIZE_OPTIONS = {
+  FORBID_TAGS: ['form', 'style', 'iframe', 'object', 'embed', 'base', 'link', 'meta'],
+  ADD_TAGS: ['video', 'audio', 'source', 'figure', 'figcaption', 'details', 'summary', 'mark', 'u', 's'],
+  ADD_ATTR: [
+    'controls',
+    'preload',
+    'src',
+    'type',
+    'poster',
+    'playsinline',
+    'colspan',
+    'rowspan',
+    'colwidth',
+    'style',
+    'target',
+    'rel',
+    'open',
+    'checked',
+    'disabled',
+  ],
+  ALLOW_DATA_ATTR: true,
+}
+
 export function sanitizeSnapshot(html:string, folder:string, originalUrl?:string) {
   const base = '/content/' + encodeURIComponent(folder) + '/'
   const fragment = DOMPurify.sanitize(html, {
+    ...RICH_SANITIZE_OPTIONS,
     RETURN_DOM_FRAGMENT: true,
-    FORBID_TAGS: ['form', 'style', 'iframe', 'object', 'embed', 'base', 'link', 'meta'],
   })
   const container = document.createElement('div')
   if (fragment) container.append(fragment)

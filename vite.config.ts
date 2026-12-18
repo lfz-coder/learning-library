@@ -16,6 +16,8 @@ export default defineConfig({
             { name: 'vendor-codemirror-core', test: /node_modules[\\/]@codemirror[\\/](?:state|commands|language|autocomplete|search|lint)[\\/]/, priority: 25 },
             { name: 'vendor-lezer', test: /node_modules[\\/]@lezer[\\/]/, priority: 20 },
             { name: 'vendor-codemirror-langs', test: /node_modules[\\/]@codemirror[\\/]lang-/, priority: 15 },
+            { name: 'vendor-prosemirror', test: /node_modules[\\/](?:prosemirror-|@tiptap[\\/]pm|orderedmap|rope-sequence|w3c-keyname|linkifyjs)/, priority: 30 },
+            { name: 'vendor-tiptap', test: /node_modules[\\/]@tiptap[\\/]/, priority: 25 },
           ],
         },
       },

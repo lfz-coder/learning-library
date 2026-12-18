@@ -4061,6 +4061,308 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 .source-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
 
 /* =========================================================
+   Tiptap Rich Editor Toolbar, Popovers & Media Blocks
+   ========================================================= */
+.tiptap-toolbar {
+  gap: 6px 10px;
+}
+.tiptap-toolbar .toolbar-group {
+  gap: 2px;
+}
+.tiptap-toolbar .toolbar-btn {
+  min-width: 28px;
+  padding: 4px 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tiptap-toolbar .toolbar-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.toolbar-popover-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.toolbar-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  padding: 10px;
+  color: var(--ink);
+}
+.toolbar-table-popover {
+  width: 196px;
+}
+.table-grid-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.table-grid-picker {
+  display: grid;
+  gap: 4px;
+}
+.table-grid-row {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+.table-grid-cell {
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  cursor: pointer;
+  transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+.table-grid-cell.active {
+  background: color-mix(in srgb, var(--accent) 26%, var(--surface));
+  border-color: var(--accent);
+}
+.toolbar-media-popover {
+  width: 286px;
+  display: grid;
+  gap: 10px;
+}
+.media-upload-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.media-menu-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 9px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.media-menu-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+}
+.media-url-section {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.media-url-tabs {
+  display: flex;
+  gap: 6px;
+}
+.media-tab-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.media-tab-btn.active {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink-strong);
+  font-weight: 500;
+}
+.media-url-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.toolbar-link-popover {
+  width: 268px;
+  display: grid;
+  gap: 8px;
+}
+.toolbar-popover-input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.toolbar-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.editor-context-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  background: color-mix(in srgb, var(--surface) 88%, var(--bg-elevated));
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.context-bar-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 68%, transparent);
+  padding: 2px 7px;
+  border-radius: 999px;
+  margin-right: 4px;
+}
+.context-bar-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.context-bar-btn:hover,
+.context-bar-btn.active {
+  background: var(--bg-elevated);
+  border-color: var(--line);
+  color: var(--ink-strong);
+}
+.context-bar-btn.danger:hover {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 38%, transparent);
+}
+.context-bar-input {
+  flex: 1 1 180px;
+  min-width: 120px;
+  max-width: 280px;
+  height: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 12px;
+}
+.tiptap-body p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--subtle);
+  pointer-events: none;
+  height: 0;
+}
+.editable-body .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  pointer-events: none;
+}
+.editable-body td,
+.editable-body th {
+  position: relative;
+}
+.editable-body img.ProseMirror-selectednode {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.editable-body ul[data-type="taskList"],
+.snapshot ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 4px;
+}
+.editable-body ul[data-type="taskList"] li,
+.snapshot ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 0;
+}
+.editable-body ul[data-type="taskList"] li > label,
+.snapshot ul[data-type="taskList"] li > label {
+  flex: none;
+  margin-top: 3px;
+  user-select: none;
+}
+.editable-body ul[data-type="taskList"] li > div,
+.snapshot ul[data-type="taskList"] li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.editable-body ul[data-type="taskList"] li > div > p,
+.snapshot ul[data-type="taskList"] li > div > p {
+  margin: 0;
+}
+.editable-body .rich-media-block {
+  margin: 14px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.editable-body .rich-media-block.ProseMirror-selectednode {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.editable-body .rich-media-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.editable-body .rich-media-remove {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.editable-body .rich-media-remove:hover {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 42%, transparent);
+}
+.editable-body video,
+.snapshot video {
+  display: block;
+  max-width: 100%;
+  border-radius: 8px;
+  background: #000;
+}
+.editable-body audio,
+.snapshot audio {
+  display: block;
+  width: 100%;
+  max-width: 520px;
+}
+.editable-body .rich-math-anchor {
+  display: block;
+}
+
+/* =========================================================
    Wide Tabbed Library Manager Dialog
    ========================================================= */
 .library-dialog {

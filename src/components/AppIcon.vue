@@ -7,6 +7,8 @@ export type IconName =
   | 'folder' | 'database' | 'code' | 'bold' | 'italic' | 'quote' | 'heading'
   | 'rotate-ccw' | 'alert' | 'eye' | 'list-ordered' | 'maximize' | 'minimize' | 'more' | 'convert' | 'locate'
   | 'tag' | 'underline' | 'wavy' | 'bookmark' | 'flag' | 'eye-off' | 'eraser'
+  | 'undo' | 'redo' | 'strikethrough' | 'link' | 'check-square' | 'minus'
+  | 'table' | 'image' | 'video' | 'music' | 'terminal'
 
 withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
 </script>
@@ -183,6 +185,56 @@ withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
       <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
       <path d="M22 21H7" />
       <path d="m5 11 9 9" />
+    </template>
+    <template v-else-if="name === 'undo'">
+      <path d="M3 7v6h6" />
+      <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+    </template>
+    <template v-else-if="name === 'redo'">
+      <path d="M21 7v6h-6" />
+      <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
+    </template>
+    <template v-else-if="name === 'strikethrough'">
+      <path d="M16 4H9a3 3 0 0 0-2.83 4" />
+      <path d="M14 12a4 4 0 0 1 0 8H6" />
+      <line x1="4" y1="12" x2="20" y2="12" />
+    </template>
+    <template v-else-if="name === 'link'">
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </template>
+    <template v-else-if="name === 'check-square'">
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <polyline points="8 12 11 15 16 9" />
+    </template>
+    <template v-else-if="name === 'minus'">
+      <line x1="5" y1="12" x2="19" y2="12" />
+    </template>
+    <template v-else-if="name === 'table'">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="3" y1="10" x2="21" y2="10" />
+      <line x1="3" y1="15" x2="21" y2="15" />
+      <line x1="9" y1="4" x2="9" y2="20" />
+      <line x1="15" y1="4" x2="15" y2="20" />
+    </template>
+    <template v-else-if="name === 'image'">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <circle cx="8.5" cy="9.5" r="1.5" />
+      <polyline points="21 16 15.5 10.5 6 20" />
+    </template>
+    <template v-else-if="name === 'video'">
+      <rect x="2" y="6" width="14" height="12" rx="2" />
+      <polygon points="16 10 22 7 22 17 16 14 16 10" />
+    </template>
+    <template v-else-if="name === 'music'">
+      <path d="M9 18V5l12-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="16" r="3" />
+    </template>
+    <template v-else-if="name === 'terminal'">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <polyline points="7 15 10 12 7 9" />
+      <line x1="12" y1="15" x2="17" y2="15" />
     </template>
   </svg>
 </template>

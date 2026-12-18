@@ -536,7 +536,7 @@ async function save() {
       </div>
     </template>
 
-    <ChapterBodyEditor v-else :key="page?.id || 'new-rich'" v-model="richBody" />
+    <ChapterBodyEditor v-else :key="page?.id || 'new-rich'" v-model="richBody" :source-id="sourceId" />
     <CommandDictionaryModal ref="dictRef" @insert="insertFromDictionary" />
   </form>
 </template>

@@ -27,6 +27,8 @@ const props=defineProps<{
   richMath?:boolean
   floating?:boolean
   hideTrigger?:boolean
+  onRichMathApply?:(payload:{tex:string;display:boolean;atom:HTMLElement|null})=>void
+  onRichMathCancel?:(restoreFocus:boolean)=>void
 }>()
 const wrapper=ref<HTMLElement>()
 const panelRef=ref<HTMLElement>()
@@ -352,6 +354,15 @@ function begin(){
 function insert(){
   const el=target()
   if(!el || !tex.value.trim() || preview.value.error) return
+  if(props.richMath && !props.htmlSource && props.onRichMathApply){
+    const targetAtom=activeAtom
+    clearSelectedAtom()
+    props.onRichMathApply({tex:tex.value,display:display.value,atom:targetAtom})
+    anchorEl=null
+    anchorRange=null
+    open.value=false
+    return
+  }
   if(props.richMath && !props.htmlSource && !(el instanceof HTMLTextAreaElement)){
     if(activeAtom && el.contains(activeAtom)){
       const targetAtom=activeAtom
@@ -404,6 +415,14 @@ function keys(e:KeyboardEvent){
 function localStorageSet(){localStorage.setItem(preference,shortcut.value)}
 function refreshShortcut(){shortcut.value=localStorage.getItem(preference)??'Ctrl+M'}
 function cancel(restoreFocus=true){
+  if(props.richMath && !props.htmlSource && props.onRichMathCancel){
+    clearSelectedAtom()
+    anchorEl=null
+    anchorRange=null
+    open.value=false
+    props.onRichMathCancel(restoreFocus)
+    return
+  }
   const prevAtom=activeAtom
   clearSelectedAtom()
   anchorEl=null

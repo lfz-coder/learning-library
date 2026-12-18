@@ -13,6 +13,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, parse_qsl
 
+from .asset_upload import (
+    AssetUploadError,
+    MAX_JSON_ASSET_BYTES,
+    MAX_MULTIPART_BYTES,
+    parse_json_upload,
+    parse_multipart_upload,
+    save_source_asset,
+)
 from .chapters import ChapterConflict, Chapters
 from .convert_formats import MAX_UPLOAD_BYTES, capabilities, formats_payload
 from .convert_jobs import ConvertJobError, ConvertJobService
@@ -269,12 +277,59 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
         return True
 
+    def handle_asset_upload(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if method != "POST" or not path.startswith("/api/sources/") or not path.endswith("/assets/upload"):
+            return False
+        parts = [unquote(part) for part in path.strip("/").split("/") if part]
+        if len(parts) != 5 or parts[:2] != ["api", "sources"] or parts[3:] != ["assets", "upload"]:
+            return False
+        source_id = parts[2]
+        content_type = self.headers.get("content-type", "") or ""
+        try:
+            length = int(self.headers.get("content-length", "0") or 0)
+        except (TypeError, ValueError):
+            self.send_json(400, {"error": "无效的 Content-Length"})
+            return True
+        if length < 0:
+            self.send_json(400, {"error": "无效的 Content-Length"})
+            return True
+        is_multipart = content_type.lower().startswith("multipart/form-data")
+        hard_limit = MAX_MULTIPART_BYTES if is_multipart else MAX_JSON_ASSET_BYTES
+        if length > hard_limit:
+            self.send_json(413, {"error": f"上传请求超过 {hard_limit // (1024 * 1024)}MB 上限"})
+            return True
+        try:
+            body = self.rfile.read(length) if length > 0 else b""
+            if is_multipart:
+                filename, mime, binary = parse_multipart_upload(content_type, body)
+            else:
+                filename, mime, binary = parse_json_upload(body)
+            result = save_source_asset(
+                STORE,
+                ROOT,
+                source_id,
+                filename=filename,
+                content_type=mime,
+                data=binary,
+            )
+            self.send_json(201, result)
+        except LookupError as exc:
+            self.send_json(404, {"error": str(exc)})
+        except AssetUploadError as exc:
+            self.send_json(exc.status, {"error": str(exc)})
+        except (KeyError, TypeError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+        return True
+
     def do_POST(self) -> None:
         if self.handle_import("POST"):
             return
         if self.handle_convert("POST"):
             return
         if self.handle_chapter_import("POST"):
+            return
+        if self.handle_asset_upload("POST"):
             return
         if manage(self, "POST", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
