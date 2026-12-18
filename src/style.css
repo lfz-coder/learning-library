@@ -1032,11 +1032,11 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   min-width: 0;
   overflow: hidden;
 }
-.rail-top { padding: 12px 12px 10px; display: grid; gap: 10px; border-bottom: 1px solid var(--line); }
+.rail-top { padding: 12px 12px 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; border-bottom: 1px solid var(--line); }
 .rail-search-row { display: flex; align-items: center; gap: 8px; }
 .rail-search-row > button,
 .rail-search-row > .action-menu > button { height: 34px; width: 34px; padding: 0; flex: none; }
-.rail-search-row .search-box { flex: 1; }
+.rail-search-row .search-box { flex: 1; min-width: 0; }
 .chapter-import-status {
   color: var(--accent);
   font-size: 11.5px;
@@ -1145,6 +1145,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .tree-row button { border: 0; background: transparent; color: inherit; }
 .tree-toggle, .tree-dot { flex: none; width: 20px; height: 24px; padding: 0; color: var(--subtle); display: inline-flex; align-items: center; justify-content: center; }
 .tree-title {
+  display: block;
   flex: 1;
   min-width: 0;
   justify-content: flex-start;
@@ -6347,7 +6348,7 @@ button:active:not(:disabled) {
   padding-top: 2px;
 }
 .rail-filter-pill {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   display: inline-flex;
   align-items: center;

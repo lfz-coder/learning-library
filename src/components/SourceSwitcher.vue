@@ -56,7 +56,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
     >
       <span class="source-trigger-main">
         <AppIcon name="book-open" :size="15" />
-        <span class="source-trigger-name">{{ active?.name || '选择资料源' }}</span>
+        <span class="source-trigger-name" :title="active?.name">{{ active?.name || '选择资料源' }}</span>
       </span>
       <AppIcon name="chevron-down" :size="14" />
     </button>
@@ -80,7 +80,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
           <span class="source-option-left">
             <AppIcon v-if="s.id === activeId" name="check" :size="14" />
             <AppIcon v-else name="book" :size="14" />
-            <span>{{ s.name }}</span>
+            <span :title="s.name">{{ s.name }}</span>
           </span>
           <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
         </button>
