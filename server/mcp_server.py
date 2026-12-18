@@ -1,0 +1,1782 @@
+"""Standard MCP JSON-RPC 2.0 / Streamable HTTP server for learning-library."""
+from __future__ import annotations
+
+import base64
+import html as html_lib
+import json
+import re
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from bs4 import BeautifulSoup
+
+from .asset_upload import AssetUploadError, save_source_asset
+from .chapters import ChapterConflict, Chapters
+from .exporter import (
+    export_chapter_markdown,
+    export_source_markdown,
+    html_to_markdown,
+    invalidate_source_frameworks_cache,
+)
+from .file_import import markdown_wrapper
+from .framework_scope import FrameworkSelectionRequired
+from .import_queue import ImportConflict, ImportQueue
+from .models import SourceConfig
+from .task_store import NoteConflict, TaskStore, utc_now
+from .trash import list_source_trash
+
+SERVER_INFO = {
+    "name": "learning-library",
+    "version": "1.0.0",
+}
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
+DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+
+_CALLOUT_ALIASES: dict[str, str] = {
+    "theorem": "theorem",
+    "lemma": "theorem",
+    "proposition": "theorem",
+    "corollary": "theorem",
+    "definition": "theorem",
+    "proof": "proof",
+    "tip": "tip",
+    "hint": "tip",
+    "example": "tip",
+    "note": "note",
+    "info": "note",
+    "important": "note",
+    "abstract": "note",
+    "warning": "warning",
+    "caution": "warning",
+    "danger": "warning",
+    "attention": "warning",
+}
+
+AUTHORING_GUIDE_MARKDOWN = """# Learning Library 写作与排版规范
+
+通过 MCP 写入章节时，默认使用 `format: "markdown"`。系统会自动保存 Markdown 原文并渲染为阅读模式与 Tiptap 富文本编辑器均可无缝识别的语义结构。
+
+## 1. Mermaid 图表（自动渲染高清主题适配 SVG）
+
+使用标准 ```mermaid 代码块即可，支持流程图、时序图、类图、状态图等：
+
+### 流程图（Flowchart）
+```mermaid
+flowchart LR
+  A[原始文档] --> B[切分章节]
+  B --> C{包含公式/图表?}
+  C -- 是 --> D[KaTeX + Mermaid 渲染]
+  C -- 否 --> E[标准语义排版]
+  D --> F[入库并生成目录]
+  E --> F
+```
+
+### 时序图（Sequence Diagram）
+```mermaid
+sequenceDiagram
+  participant AI as AI 客户端
+  participant MCP as MCP Server
+  participant DB as SQLite 知识库
+  AI->>MCP: batch_create_chapters
+  MCP->>DB: 写入多级章节树
+  DB-->>MCP: 返回 pageId 映射
+  MCP-->>AI: 创建完成
+```
+
+### 类图（Class Diagram）
+```mermaid
+classDiagram
+  class Source {
+    +string id
+    +string name
+    +listChapters()
+  }
+  class Chapter {
+    +string id
+    +string title
+    +string parentId
+  }
+  Source "1" --> "*" Chapter
+```
+
+### 状态图（State Diagram）
+```mermaid
+stateDiagram-v2
+  [*] --> Draft
+  Draft --> Reviewing: 提交复核
+  Reviewing --> Mastered: 标记掌握
+  Reviewing --> Draft: 需要复习
+```
+
+## 2. KaTeX 数学公式
+
+- 行内公式：`$E = mc^2$` 或 `\\(\\nabla \\cdot \\mathbf{E} = \\frac{\\rho}{\\varepsilon_0}\\)`
+- 块级公式：
+```markdown
+$$
+\\mathrm{Attention}(Q, K, V) = \\mathrm{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V
+$$
+```
+
+## 3. 五类提示框（Callout）
+
+使用 GitHub / Obsidian 风格引用语法，支持 `theorem`、`proof`、`tip`、`note`、`warning` 五类样式：
+
+```markdown
+> [!theorem] 勾股定理
+> 在直角三角形中，两条直角边长度的平方和等于斜边长度的平方：$a^2 + b^2 = c^2$。
+
+> [!proof]
+> 构造边长为 $a+b$ 的正方形，对比面积拆分即可得证。
+
+> [!tip]
+> 在阅读模式点击右上角可开启双语/批注视图，按颜色归类重点。
+
+> [!note]
+> 该参数在批归一化训练与推理阶段行为不同。
+
+> [!warning]
+> 避免在未归一化输入上使用过大学习率，否则容易梯度爆炸。
+```
+
+## 4. 折叠块（Details）
+
+用于隐藏推导细节、习题答案或长代码输出：
+
+```markdown
+<details>
+<summary>展开查看完整推导过程</summary>
+
+1. 先对损失函数求偏导 $\\frac{\\partial L}{\\partial W}$
+2. 应用链式法则展开中间梯度
+
+</details>
+```
+
+## 5. 表格与代码高亮
+
+使用标准 GFM 管道表格与带语言标记的围栏代码块（`python`、`typescript`、`bash`、`sql`、`json` 等）：
+
+```markdown
+| 指标 | 公式 | 适用场景 |
+| --- | :---: | --- |
+| MSE | $\\frac{1}{n}\\sum(y_i-\\hat{y}_i)^2$ | 回归任务 |
+| Cross-Entropy | $-\\sum y_i \\log \\hat{y}_i$ | 分类任务 |
+```
+
+## 6. 图片与媒体资源
+
+先调用 `upload_asset_base64` 将图片/SVG 存入资料源的 `assets/` 目录，再使用返回的 `/content/<sourceId>/assets/...` URL 插入 Markdown：
+
+```markdown
+![架构示意图](/content/my-book/assets/<sha256>.png)
+```
+
+## 7. 批量构建整本知识库推荐流程
+
+1. `create_source` 创建资料源（如 `id: "llm-notes"`, `kind: "book"`）
+2. `batch_create_chapters` 一次性提交树状或带 `key` / `parent_key` 的有序章节列表
+3. `update_reading_state` 写入章节导读笔记、书签与待复习标记
+4. `create_annotation` 添加关键概念高亮、标签或挖空复习卡片
+"""
+
+
+def _esc_html(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#39;")
+    )
+
+
+def _esc_attr(text: str) -> str:
+    return _esc_html(text).replace("\n", "&#10;").replace("\r", "&#13;")
+
+
+def _normalize_callout_type(raw: str) -> str | None:
+    key = (raw or "").strip().lower()
+    return _CALLOUT_ALIASES.get(key)
+
+
+def render_markdown_to_html(source: str) -> str:
+    """Server-side Markdown renderer aligned with src/lib/markdown.ts.
+
+    Produces semantic HTML including .rich-mermaid, .rich-callout, and
+    <details class="rich-details"> while preserving KaTeX delimiters verbatim.
+    """
+    normalized = (source or "").replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized.strip():
+        return ""
+
+    code_blocks: list[str] = []
+    raw_lines = normalized.split("\n")
+    processed_lines: list[str] = []
+    open_fence_re = re.compile(r"^[ \t]*(```|~~~)[ \t]*([a-zA-Z0-9_+-]*)[ \t]*$")
+    close_fence_re = re.compile(r"^[ \t]*(```|~~~)[ \t]*$")
+
+    li = 0
+    while li < len(raw_lines):
+        open_match = open_fence_re.match(raw_lines[li])
+        if open_match:
+            lang = (open_match.group(2) or "").strip().lower()
+            body_lines: list[str] = []
+            li += 1
+            while li < len(raw_lines) and not close_fence_re.match(raw_lines[li]):
+                body_lines.append(raw_lines[li])
+                li += 1
+            if li < len(raw_lines) and close_fence_re.match(raw_lines[li]):
+                li += 1
+            raw_code = "\n".join(body_lines)
+            idx = len(code_blocks)
+            if lang == "mermaid":
+                code_blocks.append(
+                    f'<div class="rich-mermaid" data-mermaid="{_esc_attr(raw_code.strip())}">'
+                    f'<pre class="rich-mermaid-source"><code class="language-mermaid">{_esc_html(raw_code)}</code></pre>'
+                    f"</div>"
+                )
+            else:
+                cls = f' class="language-{_esc_attr(lang)}"' if lang else ""
+                data_lang = f' data-lang="{_esc_attr(lang)}"' if lang else ""
+                code_blocks.append(
+                    f'<div class="code-copy-outer-scaffold"{data_lang}>'
+                    f'<button type="button" class="code-copy-button" aria-label="复制代码"></button>'
+                    f"<pre{data_lang}><code{cls}>{_esc_html(raw_code)}</code></pre></div>"
+                )
+            processed_lines.append(f"\uE000CODE{idx}\uE001")
+        else:
+            processed_lines.append(raw_lines[li])
+            li += 1
+
+    with_code = "\n".join(processed_lines)
+
+    # Protect inline code spans before math extraction.
+    inline_codes: list[str] = []
+
+    def _stash_icode(match: re.Match[str]) -> str:
+        val = match.group(1) if match.group(1) is not None else match.group(2)
+        idx = len(inline_codes)
+        inline_codes.append(f"<code>{_esc_html(val or '')}</code>")
+        return f"\uE000ICODE{idx}\uE001"
+
+    segments = re.split(r"(\uE000CODE\d+\uE001)", with_code)
+    with_icodes = "".join(
+        seg if re.fullmatch(r"\uE000CODE\d+\uE001", seg) else re.sub(r"``([^`\n]+?)``|`([^`\n]+)`", _stash_icode, seg)
+        for seg in segments
+    )
+
+    math_tokens: list[str] = []
+
+    def _stash_math(raw: str) -> str:
+        idx = len(math_tokens)
+        math_tokens.append(raw)
+        return f"\uE000MATH{idx}\uE001"
+
+    def _protect_math(text: str) -> str:
+        out = re.sub(r"\$\$[\s\S]+?\$\$", lambda m: _stash_math(m.group(0)), text)
+        out = re.sub(r"\\\[[\s\S]+?\\\]", lambda m: _stash_math(m.group(0)), out)
+        out = re.sub(
+            r"\\\([\s\S]+?\\\)",
+            lambda m: _stash_math(f"$${m.group(0)[2:-2]}$$" if "\n" in m.group(0) else m.group(0)),
+            out,
+        )
+        out = re.sub(r"(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$", lambda m: _stash_math(m.group(0)), out)
+        return out
+
+    protected = "".join(
+        seg if re.fullmatch(r"\uE000(?:CODE|ICODE)\d+\uE001", seg) else _protect_math(seg)
+        for seg in re.split(r"(\uE000(?:CODE|ICODE)\d+\uE001)", with_icodes)
+    )
+
+    def format_inline(raw: str) -> str:
+        text = _esc_html(raw)
+        text = re.sub(
+            r"!\[([^\]]*)\]\(([^)\s]+)\)",
+            lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}" />',
+            text,
+        )
+        text = re.sub(
+            r"\[([^\]]+)\]\(([^)\s]+)\)",
+            lambda m: f'<a href="{m.group(2)}" target="_blank" rel="noopener">{m.group(1)}</a>',
+            text,
+        )
+        text = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", text)
+        text = re.sub(r"(^|\s)__([^_\n]+)__(?=\s|$|[.,!?;:。，！？；：])", r"\1<strong>\2</strong>", text)
+        text = re.sub(r"\*([^*\n]+)\*", r"<em>\1</em>", text)
+        text = re.sub(r"(^|\s)_([^_\n]+)_(?=\s|$|[.,!?;:。，！？；：])", r"\1<em>\2</em>", text)
+        text = re.sub(r"~~([^~\n]+)~~", r"<del>\1</del>", text)
+        text = re.sub(r"&lt;(sup|sub)&gt;([^<>\n]{1,40})&lt;/\1&gt;", r"<\1>\2</\1>", text)
+        text = re.sub(r"\uE000ICODE(\d+)\uE001", lambda m: inline_codes[int(m.group(1))], text)
+        text = re.sub(r"\uE000MATH(\d+)\uE001", lambda m: _esc_html(math_tokens[int(m.group(1))]), text)
+        return text
+
+    def render_blocks(block_lines: list[str]) -> str:
+        blocks: list[str] = []
+        i = 0
+        n = len(block_lines)
+        while i < n:
+            line = block_lines[i]
+            if not line.strip():
+                i += 1
+                continue
+
+            code_match = re.fullmatch(r"\uE000CODE(\d+)\uE001", line.strip())
+            if code_match:
+                blocks.append(code_blocks[int(code_match.group(1))])
+                i += 1
+                continue
+
+            # <details> ... </details>
+            details_open = re.match(r"^\s*<details(\b[^>]*)?>\s*$", line, re.IGNORECASE)
+            if details_open:
+                attrs = details_open.group(1) or ""
+                is_open = bool(re.search(r"\bopen\b", attrs, re.IGNORECASE))
+                i += 1
+                summary_text = "展开详情"
+                inner_lines: list[str] = []
+                depth = 1
+                while i < n:
+                    cur = block_lines[i]
+                    if re.match(r"^\s*<details\b[^>]*>\s*$", cur, re.IGNORECASE):
+                        depth += 1
+                        inner_lines.append(cur)
+                        i += 1
+                        continue
+                    if re.match(r"^\s*</details>\s*$", cur, re.IGNORECASE):
+                        depth -= 1
+                        i += 1
+                        if depth == 0:
+                            break
+                        inner_lines.append(cur)
+                        continue
+                    if depth == 1 and not inner_lines:
+                        sum_match = re.match(r"^\s*<summary\b[^>]*>(.*?)</summary>\s*$", cur, re.IGNORECASE)
+                        if sum_match:
+                            summary_text = sum_match.group(1).strip() or "展开详情"
+                            i += 1
+                            continue
+                    inner_lines.append(cur)
+                    i += 1
+                inner_html = render_blocks(inner_lines) or "<p></p>"
+                open_attr = ' open="open"' if is_open else ""
+                blocks.append(
+                    f'<details class="rich-details"{open_attr}>'
+                    f'<summary class="rich-details-summary">{format_inline(summary_text)}</summary>'
+                    f'<div class="rich-details-body">{inner_html}</div>'
+                    f"</details>"
+                )
+                continue
+
+            if re.match(r"^\s*(?:---|\*\*\*|___)\s*$", line):
+                blocks.append("<hr />")
+                i += 1
+                continue
+
+            heading = re.match(r"^(#{1,4})\s+(.+)$", line)
+            if heading:
+                level = min(4, max(2, 2 if len(heading.group(1)) == 1 else len(heading.group(1))))
+                blocks.append(f"<h{level}>{format_inline(heading.group(2).strip())}</h{level}>")
+                i += 1
+                continue
+
+            # GFM Pipe Table
+            if (
+                "|" in line
+                and i + 1 < n
+                and re.match(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$", block_lines[i + 1])
+            ):
+                def _split_cells(row: str) -> list[str]:
+                    cleaned = row.strip().removeprefix("|").removesuffix("|")
+                    return [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", cleaned)]
+
+                headers = _split_cells(line)
+                aligns = []
+                for sep in _split_cells(block_lines[i + 1]):
+                    left = sep.startswith(":")
+                    right = sep.endswith(":")
+                    if left and right:
+                        aligns.append(' style="text-align:center"')
+                    elif right:
+                        aligns.append(' style="text-align:right"')
+                    else:
+                        aligns.append("")
+                i += 2
+                body_rows: list[list[str]] = []
+                while i < n and block_lines[i].strip() and "|" in block_lines[i]:
+                    body_rows.append(_split_cells(block_lines[i]))
+                    i += 1
+                thead = "<thead><tr>" + "".join(
+                    f"<th{aligns[idx] if idx < len(aligns) else ''}>{format_inline(h)}</th>"
+                    for idx, h in enumerate(headers)
+                ) + "</tr></thead>"
+                tbody = ""
+                if body_rows:
+                    tbody = "<tbody>" + "".join(
+                        "<tr>" + "".join(
+                            f"<td{aligns[idx] if idx < len(aligns) else ''}>{format_inline(r[idx] if idx < len(r) else '')}</td>"
+                            for idx in range(len(headers))
+                        ) + "</tr>"
+                        for r in body_rows
+                    ) + "</tbody>"
+                blocks.append(f"<table>{thead}{tbody}</table>")
+                continue
+
+            # Blockquote or GitHub/Obsidian Callout (> [!type] Optional Title)
+            if re.match(r"^\s*>\s?", line):
+                quote_lines: list[str] = []
+                while i < n and re.match(r"^\s*>\s?", block_lines[i]):
+                    quote_lines.append(re.sub(r"^\s*>\s?", "", block_lines[i]))
+                    i += 1
+                callout_match = re.match(r"^\s*\[!([a-zA-Z]+)\]\s*(.*)$", quote_lines[0]) if quote_lines else None
+                callout_type = _normalize_callout_type(callout_match.group(1)) if callout_match else None
+                if callout_match and callout_type:
+                    title_tail = callout_match.group(2).strip()
+                    inner_quote_lines = quote_lines[1:]
+                    parts_html: list[str] = []
+                    if title_tail:
+                        parts_html.append(f"<p><strong>{format_inline(title_tail)}</strong></p>")
+                    body_html = render_blocks(inner_quote_lines)
+                    if body_html:
+                        parts_html.append(body_html)
+                    if not parts_html:
+                        parts_html.append("<p></p>")
+                    blocks.append(f'<div class="rich-callout" data-callout="{callout_type}">{"".join(parts_html)}</div>')
+                else:
+                    blocks.append(f"<blockquote><p>{'<br />'.join(format_inline(q) for q in quote_lines)}</p></blockquote>")
+                continue
+
+            # Lists
+            ul_match = re.match(r"^([ \t]*)[-*+]\s+(.*)$", line)
+            ol_match = re.match(r"^([ \t]*)(\d+)\.\s+(.*)$", line)
+            if ul_match or ol_match:
+                ordered = bool(ol_match)
+                items: list[str] = []
+                start_num = int(ol_match.group(2)) if ol_match else 1
+                while i < n:
+                    cur = block_lines[i]
+                    m = re.match(r"^([ \t]*)(\d+)\.\s+(.*)$", cur) if ordered else re.match(r"^([ \t]*)[-*+]\s+(.*)$", cur)
+                    if not m:
+                        break
+                    text_part = m.group(3) if ordered else m.group(2)
+                    items.append(f"<li>{format_inline(text_part)}</li>")
+                    i += 1
+                if ordered:
+                    start_attr = f' start="{start_num}"' if start_num > 1 else ""
+                    blocks.append(f"<ol{start_attr}>{''.join(items)}</ol>")
+                else:
+                    blocks.append(f"<ul>{''.join(items)}</ul>")
+                continue
+
+            # Paragraph
+            para: list[str] = []
+            while (
+                i < n
+                and block_lines[i].strip()
+                and not re.fullmatch(r"\uE000CODE\d+\uE001", block_lines[i].strip())
+                and not re.match(r"^\s*<details(\b[^>]*)?>\s*$", block_lines[i], re.IGNORECASE)
+                and not re.match(r"^(#{1,4})\s+.+$", block_lines[i])
+                and not re.match(r"^\s*>\s?", block_lines[i])
+                and not re.match(r"^\s*[-*+]\s+", block_lines[i])
+                and not re.match(r"^\s*\d+\.\s+", block_lines[i])
+                and not re.match(r"^\s*(?:---|\*\*\*|___)\s*$", block_lines[i])
+            ):
+                para.append(format_inline(block_lines[i]))
+                i += 1
+            if not para and i < n:
+                para.append(format_inline(block_lines[i]))
+                i += 1
+            blocks.append(f"<p>{'<br />'.join(para)}</p>")
+        return "\n".join(blocks)
+
+    return render_blocks(protected.split("\n"))
+
+
+def encode_chapter_body(content: str, fmt: str = "markdown") -> str:
+    fmt_clean = (fmt or "markdown").strip().lower()
+    if fmt_clean not in ("markdown", "html"):
+        raise ValueError("format 参数仅支持 'markdown' 或 'html'")
+    if fmt_clean == "html":
+        return content or ""
+    rendered = render_markdown_to_html(content or "")
+    return markdown_wrapper(content or "", rendered)
+
+
+def _extract_chapter_raw_html(chapters: Chapters, source_id: str, page: dict[str, Any]) -> str:
+    if page.get("edited"):
+        try:
+            return chapters.body(source_id, page["id"]).get("body", "")
+        except LookupError:
+            pass
+    local_path = page.get("localPath")
+    folder = page.get("snapshotFolder") or source_id
+    if local_path:
+        candidate = (chapters.root / folder / local_path).resolve()
+        root_resolved = chapters.root.resolve()
+        if candidate.is_relative_to(root_resolved) and candidate.is_file():
+            try:
+                return candidate.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                return ""
+    return ""
+
+
+def _extract_markdown_and_format(raw_html: str) -> tuple[str, str]:
+    if not raw_html or not raw_html.strip():
+        return "", "markdown"
+    soup = BeautifulSoup(raw_html, "html.parser")
+    top_tags = [c for c in soup.contents if getattr(c, "name", None)]
+    if len(top_tags) == 1:
+        first = top_tags[0]
+        classes = set(first.get("class") or [])
+        if "personal-markdown" in classes and first.has_attr("data-markdown"):
+            return str(first.get("data-markdown") or ""), "markdown"
+    return html_to_markdown(raw_html), "html"
+
+
+def _strip_text(raw_html: str) -> str:
+    if not raw_html:
+        return ""
+    md, fmt = _extract_markdown_and_format(raw_html)
+    if fmt == "markdown":
+        return md
+    return BeautifulSoup(raw_html, "html.parser").get_text(" ", strip=True)
+
+
+def _slugify_source_id(url: str, fallback: str = "web-source") -> str:
+    parsed = urlsplit(url)
+    host = (parsed.hostname or fallback).lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", host).strip("-")
+    if not slug or not slug[0].isalnum():
+        slug = fallback
+    return slug[:48]
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    category: str
+    description: str
+    input_schema: dict[str, Any]
+    handler: Callable[["McpRuntime", dict[str, Any]], Any]
+
+    def mcp_descriptor(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+        }
+
+    def ui_descriptor(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "category": self.category,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+        }
+
+
+@dataclass
+class McpRuntime:
+    store: TaskStore
+    chapters: Chapters
+    imports: ImportQueue
+    root: Path
+
+
+# ---------------------------------------------------------------------------
+# Tool handlers
+# ---------------------------------------------------------------------------
+
+def _tool_list_sources(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    include_archived = bool(args.get("include_archived", False))
+    active = rt.store.list_sources(archived=False)
+    for item in active:
+        item["chapterCount"] = len(rt.chapters.list(item["id"])["pages"])
+    result: dict[str, Any] = {"sources": active}
+    if include_archived:
+        result["archivedSources"] = rt.store.list_sources(archived=True)
+    return result
+
+
+def _tool_create_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "id": args["id"],
+        "name": args["name"],
+        "homepage": args.get("homepage", ""),
+        "description": args.get("description", ""),
+        "kind": args.get("kind", "book"),
+        "adapter": args.get("adapter", "auto"),
+        "importMode": args.get("import_mode", "auto"),
+    }
+    source = SourceConfig.from_dict(payload)
+    if rt.store.get_source(source.id):
+        raise ValueError(f"资料源 '{source.id}' 已存在")
+    rt.imports.save_source(source, edit=False)
+    invalidate_source_frameworks_cache(source.id)
+    return {"source": source.as_dict()}
+
+
+def _tool_update_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    existing = rt.store.get_source(source_id)
+    if not existing:
+        raise LookupError("资料源不存在")
+    merged = dict(existing)
+    for arg_key, cfg_key in (
+        ("name", "name"),
+        ("homepage", "homepage"),
+        ("description", "description"),
+        ("kind", "kind"),
+        ("enabled", "enabled"),
+        ("adapter", "adapter"),
+        ("import_mode", "importMode"),
+    ):
+        if arg_key in args and args[arg_key] is not None:
+            merged[cfg_key] = args[arg_key]
+    source = SourceConfig.from_dict(merged)
+    rt.imports.save_source(source, edit=True)
+    invalidate_source_frameworks_cache(source.id)
+    return {"source": source.as_dict()}
+
+
+def _tool_archive_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    rt.imports.archive_source(source_id)
+    invalidate_source_frameworks_cache(source_id)
+    return {"archived": True, "sourceId": source_id}
+
+
+def _tool_restore_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    with rt.imports.lock:
+        rt.store.set_archived(source_id, False)
+        invalidate_source_frameworks_cache(source_id)
+        return {"restored": True, "source": rt.store.get_source(source_id)}
+
+
+def _tool_list_trash(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    archived_sources = list_source_trash(rt.store, rt.root, rt.store.path.parent)
+    deleted_chapters: list[dict[str, Any]] = []
+    source_id = args.get("source_id")
+    if source_id:
+        if not rt.store.get_source(source_id):
+            raise LookupError("资料源不存在")
+        deleted_chapters = rt.chapters.list(source_id)["trash"]
+    return {
+        "archivedSources": archived_sources,
+        "deletedChapters": deleted_chapters,
+    }
+
+
+def _tool_purge_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    return rt.imports.purge_source(source_id)
+
+
+def _require_active_source(rt: McpRuntime, source_id: str) -> dict[str, Any]:
+    source = rt.store.get_source(source_id)
+    if not source or rt.store.is_archived(source_id):
+        raise LookupError("资料源不存在或已移入回收站")
+    return source
+
+
+def _tool_list_chapters(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    _require_active_source(rt, source_id)
+    data = rt.chapters.list(source_id)
+    res: dict[str, Any] = {
+        "sourceId": source_id,
+        "pages": data["pages"],
+        "count": len(data["pages"]),
+    }
+    if args.get("include_trash"):
+        res["trash"] = data["trash"]
+    return res
+
+
+def _tool_get_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    _require_active_source(rt, source_id)
+    catalog = rt.chapters.list(source_id)["pages"]
+    page = next((p for p in catalog if p["id"] == page_id), None)
+    if not page:
+        raise LookupError("章节不存在")
+    raw_html = _extract_chapter_raw_html(rt.chapters, source_id, page)
+    markdown, fmt = _extract_markdown_and_format(raw_html)
+    result: dict[str, Any] = {
+        "id": page["id"],
+        "sourceId": source_id,
+        "title": page["title"],
+        "parentId": page.get("parentId"),
+        "order": page.get("order"),
+        "revision": page.get("revision", 0),
+        "edited": bool(page.get("edited")),
+        "format": fmt,
+        "markdown": markdown,
+    }
+    if args.get("include_html"):
+        result["html"] = raw_html
+    return result
+
+
+def _tool_search_library(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    query = str(args.get("query") or "").strip()
+    if not query:
+        raise ValueError("query 不能为空")
+    needle = query.lower()
+    source_filter = args.get("source_id")
+    limit = max(1, min(100, int(args.get("limit") or 20)))
+
+    if source_filter:
+        sources = [_require_active_source(rt, source_filter)]
+    else:
+        sources = rt.store.list_sources(archived=False)
+
+    matches: list[dict[str, Any]] = []
+    for src in sources:
+        sid = src["id"]
+        pages = rt.chapters.list(sid)["pages"]
+        for page in pages:
+            title = str(page.get("title") or "")
+            raw_html = _extract_chapter_raw_html(rt.chapters, sid, page)
+            text = _strip_text(raw_html)
+            title_hit = needle in title.lower()
+            body_idx = text.lower().find(needle)
+            if not title_hit and body_idx < 0:
+                continue
+            if body_idx >= 0:
+                start = max(0, body_idx - 80)
+                end = min(len(text), body_idx + len(query) + 120)
+                snippet = text[start:end].replace("\n", " ").strip()
+            else:
+                snippet = text[:200].replace("\n", " ").strip()
+            matches.append({
+                "sourceId": sid,
+                "sourceName": src.get("name", sid),
+                "pageId": page["id"],
+                "title": title,
+                "parentId": page.get("parentId"),
+                "matchedIn": "title+body" if (title_hit and body_idx >= 0) else ("title" if title_hit else "body"),
+                "snippet": snippet,
+            })
+            if len(matches) >= limit:
+                return {"query": query, "count": len(matches), "matches": matches}
+    return {"query": query, "count": len(matches), "matches": matches}
+
+
+def _tool_create_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    _require_active_source(rt, source_id)
+    title = args["title"]
+    content = args.get("content", "")
+    fmt = args.get("format", "markdown")
+    body = encode_chapter_body(content, fmt)
+    payload: dict[str, Any] = {
+        "title": title,
+        "body": body,
+    }
+    if "parent_id" in args and args["parent_id"] is not None:
+        payload["parentId"] = args["parent_id"]
+    if "after_id" in args and args["after_id"] is not None:
+        payload["afterId"] = args["after_id"]
+    res = rt.chapters.change(source_id, None, "create", payload)
+    invalidate_source_frameworks_cache(source_id)
+    return {
+        "id": res["id"],
+        "sourceId": source_id,
+        "title": title.strip() if isinstance(title, str) else title,
+        "parentId": payload.get("parentId"),
+        "format": (fmt or "markdown").lower(),
+    }
+
+
+def _tool_batch_create_chapters(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    _require_active_source(rt, source_id)
+    items = args.get("chapters")
+    if not isinstance(items, list) or not items:
+        raise ValueError("chapters 必须是非空数组")
+    default_format = args.get("default_format", "markdown")
+
+    id_map: dict[str, str] = {}
+    created: list[dict[str, Any]] = []
+
+    def _create_one(item: dict[str, Any], inherited_parent: str | None) -> None:
+        if not isinstance(item, dict):
+            raise ValueError("chapters 每一项必须是对象")
+        title = item.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("章节标题不能为空")
+        fmt = item.get("format", default_format)
+        body = encode_chapter_body(str(item.get("content") or ""), fmt)
+
+        parent_id = inherited_parent
+        if "parent_key" in item and item["parent_key"]:
+            pkey = str(item["parent_key"])
+            if pkey not in id_map:
+                raise ValueError(f"parent_key '{pkey}' 尚未创建，请按父节点先于子节点的顺序排列")
+            parent_id = id_map[pkey]
+        elif "parent_id" in item and item["parent_id"] is not None:
+            parent_id = item["parent_id"]
+
+        payload: dict[str, Any] = {"title": title, "body": body}
+        if parent_id is not None:
+            payload["parentId"] = parent_id
+        res = rt.chapters.change(source_id, None, "create", payload)
+        new_id = res["id"]
+        key = item.get("key")
+        if key is not None and str(key).strip():
+            id_map[str(key).strip()] = new_id
+        created.append({
+            "key": str(key).strip() if key is not None and str(key).strip() else None,
+            "id": new_id,
+            "title": title.strip(),
+            "parentId": parent_id,
+        })
+        children = item.get("children")
+        if isinstance(children, list):
+            for child in children:
+                _create_one(child, new_id)
+
+    for root_item in items:
+        _create_one(root_item, None)
+
+    invalidate_source_frameworks_cache(source_id)
+    return {
+        "sourceId": source_id,
+        "createdCount": len(created),
+        "idMap": id_map,
+        "chapters": created,
+    }
+
+
+def _tool_update_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    _require_active_source(rt, source_id)
+    payload: dict[str, Any] = {}
+    if "title" in args and args["title"] is not None:
+        payload["title"] = args["title"]
+    if "content" in args and args["content"] is not None:
+        payload["body"] = encode_chapter_body(args["content"], args.get("format", "markdown"))
+    if "parent_id" in args:
+        payload["parentId"] = args["parent_id"]
+    if "after_id" in args and args["after_id"] is not None:
+        payload["afterId"] = args["after_id"]
+    if not payload:
+        raise ValueError("请至少提供一个要更新的字段（title/content/parent_id/after_id）")
+    res = rt.chapters.change(source_id, page_id, "update", payload)
+    invalidate_source_frameworks_cache(source_id)
+    return {"id": res["id"], "sourceId": source_id, "updated": True}
+
+
+def _tool_append_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    addition = args.get("content")
+    if not isinstance(addition, str) or not addition:
+        raise ValueError("content 必须是非空字符串")
+    separator = args.get("separator", "\n\n")
+    fmt = (args.get("format") or "markdown").strip().lower()
+    _require_active_source(rt, source_id)
+    catalog = rt.chapters.list(source_id)["pages"]
+    page = next((p for p in catalog if p["id"] == page_id), None)
+    if not page:
+        raise LookupError("章节不存在")
+
+    raw_html = _extract_chapter_raw_html(rt.chapters, source_id, page)
+    existing_md, existing_fmt = _extract_markdown_and_format(raw_html)
+    if fmt == "markdown":
+        combined_md = f"{existing_md}{separator}{addition}" if existing_md.strip() else addition
+        new_body = encode_chapter_body(combined_md, "markdown")
+    elif fmt == "html":
+        base_html = raw_html if existing_fmt == "html" else render_markdown_to_html(existing_md)
+        new_body = f"{base_html}\n{addition}" if base_html.strip() else addition
+    else:
+        raise ValueError("format 参数仅支持 'markdown' 或 'html'")
+
+    res = rt.chapters.change(source_id, page_id, "update", {"body": new_body})
+    invalidate_source_frameworks_cache(source_id)
+    return {"id": res["id"], "sourceId": source_id, "appended": True, "format": fmt}
+
+
+def _tool_delete_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    _require_active_source(rt, source_id)
+    res = rt.chapters.change(source_id, page_id, "delete", {})
+    invalidate_source_frameworks_cache(source_id)
+    return {"id": res["id"], "sourceId": source_id, "deleted": True}
+
+
+def _tool_restore_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    _require_active_source(rt, source_id)
+    res = rt.chapters.change(source_id, page_id, "restore", {})
+    invalidate_source_frameworks_cache(source_id)
+    return {"id": res["id"], "sourceId": source_id, "restored": True}
+
+
+def _tool_get_reading_state(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    _require_active_source(rt, source_id)
+    page_id = args.get("page_id")
+    if page_id:
+        return rt.chapters.reading_state(source_id, page_id)
+    return rt.chapters.list_reading_states(source_id)
+
+
+def _tool_update_reading_state(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    _require_active_source(rt, source_id)
+    changes = {
+        k: args[k]
+        for k in ("note", "progress", "bookmarked", "review_flag")
+        if k in args and args[k] is not None
+    }
+    if not changes:
+        raise ValueError("请至少提供 note、progress、bookmarked 或 review_flag 中的一项")
+    return rt.chapters.reading_state(source_id, page_id, changes)
+
+
+def _tool_list_annotations(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    _require_active_source(rt, source_id)
+    page_id = args.get("page_id")
+    color = args.get("color") or None
+    tag = args.get("tag") or None
+    query = args.get("query") or None
+    notes = rt.store.list_source_notes(source_id, color=color, tag=tag, query=query)
+    if page_id:
+        notes = [n for n in notes if n["page_id"] == page_id]
+    return {"sourceId": source_id, "count": len(notes), "annotations": notes}
+
+
+def _tool_create_annotation(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    _require_active_source(rt, source_id)
+    with rt.imports.lock:
+        rt.chapters.require_visible(source_id, page_id)
+        page_title = args.get("page_title")
+        if not page_title:
+            pages = rt.chapters.list(source_id)["pages"]
+            matched = next((p for p in pages if p["id"] == page_id), None)
+            page_title = matched["title"] if matched else ""
+        note_payload = {
+            "id": args.get("id") or f"note-{uuid.uuid4()}",
+            "source_id": source_id,
+            "page_id": page_id,
+            "page_title": page_title,
+            "quote": args.get("quote", ""),
+            "content": args.get("content", ""),
+            "color": args.get("color", "amber"),
+            "style": args.get("style", "highlight"),
+            "tags": args.get("tags", []),
+            "cloze": bool(args.get("cloze", False)),
+            "anchor": args.get("anchor"),
+        }
+        saved = rt.store.save_note(note_payload)
+    return {"annotation": saved}
+
+
+def _tool_update_annotation(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    annotation_id = args["annotation_id"]
+    existing = rt.store.get_note(annotation_id)
+    if not existing:
+        raise LookupError("标注不存在")
+    changes = {
+        k: args[k]
+        for k in ("quote", "content", "color", "style", "tags", "cloze", "page_title", "anchor")
+        if k in args
+    }
+    if not changes:
+        raise ValueError("请至少提供一个要更新的标注字段")
+    with rt.imports.lock:
+        rt.chapters.require_visible(existing["source_id"], existing["page_id"])
+        saved = rt.store.update_note(annotation_id, changes)
+    return {"annotation": saved}
+
+
+def _tool_delete_annotation(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    annotation_id = args["annotation_id"]
+    rt.store.delete_note(annotation_id)
+    return {"deleted": True, "id": annotation_id}
+
+
+def _tool_upload_asset_base64(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    filename = str(args.get("filename") or "")
+    raw = str(args.get("data_base64") or "").strip()
+    if not raw:
+        raise ValueError("data_base64 不能为空")
+    header = ""
+    encoded = raw
+    if encoded.startswith("data:"):
+        header, _, encoded = encoded.partition(",")
+    content_type = str(args.get("content_type") or (header[5:].split(";", 1)[0] if header.startswith("data:") else ""))
+    try:
+        binary = base64.b64decode(encoded, validate=False)
+    except Exception as exc:
+        raise ValueError("data_base64 不是有效的 Base64 数据") from exc
+    return save_source_asset(
+        rt.store,
+        rt.root,
+        source_id,
+        filename=filename,
+        content_type=content_type,
+        data=binary,
+    )
+
+
+def _tool_import_url(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    url = str(args.get("url") or "").strip()
+    if not url:
+        raise ValueError("url 不能为空")
+    source_id = str(args.get("source_id") or "").strip() or _slugify_source_id(url)
+    existing = rt.store.get_source(source_id)
+    if existing:
+        cfg_dict = dict(existing)
+        cfg_dict["homepage"] = url
+        if args.get("name"):
+            cfg_dict["name"] = args["name"]
+        if "description" in args and args["description"] is not None:
+            cfg_dict["description"] = args["description"]
+        if args.get("import_mode"):
+            cfg_dict["importMode"] = args["import_mode"]
+        if args.get("crawl_pattern"):
+            cfg_dict["crawlPattern"] = args["crawl_pattern"]
+    else:
+        cfg_dict = {
+            "id": source_id,
+            "name": args.get("name") or urlsplit(url).hostname or source_id,
+            "homepage": url,
+            "description": args.get("description", ""),
+            "kind": args.get("kind", "website"),
+            "importMode": args.get("import_mode", "auto"),
+            "crawlPattern": args.get("crawl_pattern", "**"),
+        }
+    source = SourceConfig.from_dict(cfg_dict)
+    invalidate_source_frameworks_cache(source.id)
+    task = rt.imports.start(source)
+    return {"task": task, "sourceId": source.id}
+
+
+def _tool_list_import_tasks(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    _, tasks = rt.imports.snapshot()
+    items = list(tasks) if isinstance(tasks, list) else []
+    source_id = args.get("source_id")
+    status = args.get("status")
+    if source_id:
+        items = [t for t in items if t.get("sourceId") == source_id]
+    if status:
+        items = [t for t in items if t.get("status") == status]
+    limit = max(1, min(200, int(args.get("limit") or 50)))
+    items = items[:limit]
+    return {"count": len(items), "tasks": items}
+
+
+def _tool_export_source_markdown(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args.get("page_id")
+    framework = args.get("framework")
+    variant = args.get("variant")
+    if page_id:
+        filename, md_text = export_chapter_markdown(rt.store, rt.chapters, source_id, page_id, framework, variant)
+    else:
+        filename, md_text = export_source_markdown(rt.store, rt.chapters, source_id, framework, variant)
+    return {
+        "sourceId": source_id,
+        "pageId": page_id,
+        "filename": filename,
+        "markdown": md_text,
+    }
+
+
+def _tool_get_authoring_guide(_rt: McpRuntime, _args: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "guide": AUTHORING_GUIDE_MARKDOWN,
+        "supportedFeatures": {
+            "mermaid": ["flowchart", "sequenceDiagram", "classDiagram", "stateDiagram-v2", "erDiagram", "mindmap"],
+            "katex": ["inline ($...$, \\(...\\))", "display ($$...$$, \\[...\\])"],
+            "callouts": ["theorem", "proof", "tip", "note", "warning"],
+            "details": "<details><summary>...</summary>...</details>",
+            "tables": "GFM pipe tables",
+            "assets": "upload_asset_base64 -> /content/<sourceId>/assets/<sha256>.<ext>",
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Tool Registry (single source of truth for MCP tools/list & /api/mcp/config)
+# ---------------------------------------------------------------------------
+
+TOOL_SPECS: tuple[ToolSpec, ...] = (
+    # 1. Sources
+    ToolSpec(
+        name="list_sources",
+        category="sources",
+        description="列出当前知识库中的所有资料源（可选包含回收站中的已归档资料源）。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "include_archived": {"type": "boolean", "description": "是否同时返回已归档资料源，默认 false"},
+            },
+        },
+        handler=_tool_list_sources,
+    ),
+    ToolSpec(
+        name="create_source",
+        category="sources",
+        description="创建一个新的知识库/资料源（可用于 AI 生成全新教程、读书笔记或知识体系）。",
+        input_schema={
+            "type": "object",
+            "required": ["id", "name"],
+            "properties": {
+                "id": {"type": "string", "description": "唯一目录标识，如 'pytorch-notes'（字母数字下划线短横线）"},
+                "name": {"type": "string", "description": "资料源名称"},
+                "homepage": {"type": "string", "description": "可选在线地址（http/https），纯本地知识库可留空"},
+                "description": {"type": "string", "description": "资料源简介"},
+                "kind": {"type": "string", "description": "类型，如 book / website / paper / notes，默认 book"},
+            },
+        },
+        handler=_tool_create_source,
+    ),
+    ToolSpec(
+        name="update_source",
+        category="sources",
+        description="更新已有资料源的名称、简介、在线地址或启用状态。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {
+                "source_id": {"type": "string", "description": "资料源 ID"},
+                "name": {"type": "string"},
+                "homepage": {"type": "string"},
+                "description": {"type": "string"},
+                "kind": {"type": "string"},
+                "enabled": {"type": "boolean"},
+            },
+        },
+        handler=_tool_update_source,
+    ),
+    ToolSpec(
+        name="archive_source",
+        category="sources",
+        description="将指定资料源移入回收站（软删除，可恢复）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {"source_id": {"type": "string"}},
+        },
+        handler=_tool_archive_source,
+    ),
+    ToolSpec(
+        name="restore_source",
+        category="sources",
+        description="从回收站恢复已归档的资料源。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {"source_id": {"type": "string"}},
+        },
+        handler=_tool_restore_source,
+    ),
+    ToolSpec(
+        name="list_trash",
+        category="sources",
+        description="查看回收站中的已归档资料源，以及可选查看某个资料源下已软删除的章节。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "source_id": {"type": "string", "description": "可选：同时列出该资料源下的已删除章节"},
+            },
+        },
+        handler=_tool_list_trash,
+    ),
+    ToolSpec(
+        name="purge_source",
+        category="sources",
+        description="彻底删除已在回收站中的资料源及其磁盘文件与数据库记录（不可撤销）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {"source_id": {"type": "string"}},
+        },
+        handler=_tool_purge_source,
+    ),
+    # 2. Chapters
+    ToolSpec(
+        name="list_chapters",
+        category="chapters",
+        description="获取指定资料源的完整章节目录树。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "include_trash": {"type": "boolean", "description": "是否包含已软删除章节"},
+            },
+        },
+        handler=_tool_list_chapters,
+    ),
+    ToolSpec(
+        name="get_chapter",
+        category="chapters",
+        description="读取指定章节的标题、元数据与 Markdown 正文（可选返回原始 HTML）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+                "include_html": {"type": "boolean"},
+            },
+        },
+        handler=_tool_get_chapter,
+    ),
+    ToolSpec(
+        name="search_library",
+        category="chapters",
+        description="跨资料源或单资料源全文关键词检索，返回匹配章节与上下文摘要。",
+        input_schema={
+            "type": "object",
+            "required": ["query"],
+            "properties": {
+                "query": {"type": "string", "description": "检索关键词"},
+                "source_id": {"type": "string", "description": "可选：限定在某个资料源内检索"},
+                "limit": {"type": "integer", "description": "返回最大条数（1-100，默认 20）"},
+            },
+        },
+        handler=_tool_search_library,
+    ),
+    ToolSpec(
+        name="create_chapter",
+        category="chapters",
+        description="在资料源中新建章节，支持 Markdown（含 Mermaid 流程图、KaTeX 公式、Callout 提示框、折叠块、表格）或 HTML，并支持 parent_id 树状挂载。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "title"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "title": {"type": "string"},
+                "content": {"type": "string", "description": "章节正文（Markdown 或 HTML）"},
+                "format": {"type": "string", "enum": ["markdown", "html"], "description": "默认 markdown"},
+                "parent_id": {"type": "string", "description": "可选上级章节 ID"},
+                "after_id": {"type": "string", "description": "可选插入到指定同级章节之后"},
+            },
+        },
+        handler=_tool_create_chapter,
+    ),
+    ToolSpec(
+        name="batch_create_chapters",
+        category="chapters",
+        description="一次批量创建多级章节目录树（支持嵌套 children 或扁平 key + parent_key 引用），返回新建的 key -> pageId 映射。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "chapters"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "default_format": {"type": "string", "enum": ["markdown", "html"]},
+                "chapters": {
+                    "type": "array",
+                    "description": "章节列表，每项支持 key, parent_key, parent_id, title, content, format, children",
+                    "items": {"type": "object"},
+                },
+            },
+        },
+        handler=_tool_batch_create_chapters,
+    ),
+    ToolSpec(
+        name="update_chapter",
+        category="chapters",
+        description="更新已有章节的标题、正文内容或目录层级。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+                "title": {"type": "string"},
+                "content": {"type": "string"},
+                "format": {"type": "string", "enum": ["markdown", "html"]},
+                "parent_id": {"type": ["string", "null"]},
+                "after_id": {"type": "string"},
+            },
+        },
+        handler=_tool_update_chapter,
+    ),
+    ToolSpec(
+        name="append_chapter",
+        category="chapters",
+        description="向已有章节末尾追加 Markdown 或 HTML 内容。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id", "content"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+                "content": {"type": "string"},
+                "format": {"type": "string", "enum": ["markdown", "html"]},
+                "separator": {"type": "string", "description": "拼接分隔符，默认 '\\n\\n'"},
+            },
+        },
+        handler=_tool_append_chapter,
+    ),
+    ToolSpec(
+        name="delete_chapter",
+        category="chapters",
+        description="将指定章节软删除移入章节回收站。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+            },
+        },
+        handler=_tool_delete_chapter,
+    ),
+    ToolSpec(
+        name="restore_chapter",
+        category="chapters",
+        description="从回收站恢复已软删除的章节。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+            },
+        },
+        handler=_tool_restore_chapter,
+    ),
+    # 3. Reading state & annotations
+    ToolSpec(
+        name="get_reading_state",
+        category="annotations",
+        description="获取单章或整本资料源的阅读进度、章节笔记、书签与待复习状态。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string", "description": "省略则返回该资料源全部章节状态"},
+            },
+        },
+        handler=_tool_get_reading_state,
+    ),
+    ToolSpec(
+        name="update_reading_state",
+        category="annotations",
+        description="更新章节学习进度（0-100）、章节笔记、书签（bookmarked）与待复习标记（review_flag）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+                "note": {"type": "string"},
+                "progress": {"type": "integer", "minimum": 0, "maximum": 100},
+                "bookmarked": {"type": "boolean"},
+                "review_flag": {"type": "boolean"},
+            },
+        },
+        handler=_tool_update_reading_state,
+    ),
+    ToolSpec(
+        name="list_annotations",
+        category="annotations",
+        description="列出单章或整本资料源的高亮/下划线/便利贴/挖空标注，支持按颜色、标签、关键词筛选。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+                "color": {"type": "string", "enum": ["amber", "sage", "sky", "rose"]},
+                "tag": {"type": "string"},
+                "query": {"type": "string"},
+            },
+        },
+        handler=_tool_list_annotations,
+    ),
+    ToolSpec(
+        name="create_annotation",
+        category="annotations",
+        description="在指定章节创建标注（支持高亮/下划线/波浪线、四色主题、便利贴笔记、标签与挖空模式）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id", "quote"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+                "quote": {"type": "string", "description": "标注引用的原文片段"},
+                "content": {"type": "string", "description": "便利贴批注内容"},
+                "color": {"type": "string", "enum": ["amber", "sage", "sky", "rose"]},
+                "style": {"type": "string", "enum": ["highlight", "underline", "wavy"]},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "cloze": {"type": "boolean", "description": "是否设为挖空复习卡"},
+                "page_title": {"type": "string"},
+                "anchor": {"type": "object"},
+            },
+        },
+        handler=_tool_create_annotation,
+    ),
+    ToolSpec(
+        name="update_annotation",
+        category="annotations",
+        description="更新已有标注的批注内容、颜色、样式、标签或挖空状态。",
+        input_schema={
+            "type": "object",
+            "required": ["annotation_id"],
+            "properties": {
+                "annotation_id": {"type": "string"},
+                "quote": {"type": "string"},
+                "content": {"type": "string"},
+                "color": {"type": "string", "enum": ["amber", "sage", "sky", "rose"]},
+                "style": {"type": "string", "enum": ["highlight", "underline", "wavy"]},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "cloze": {"type": "boolean"},
+            },
+        },
+        handler=_tool_update_annotation,
+    ),
+    ToolSpec(
+        name="delete_annotation",
+        category="annotations",
+        description="删除指定 ID 的标注。",
+        input_schema={
+            "type": "object",
+            "required": ["annotation_id"],
+            "properties": {"annotation_id": {"type": "string"}},
+        },
+        handler=_tool_delete_annotation,
+    ),
+    # 4. Media, import, export & guide
+    ToolSpec(
+        name="upload_asset_base64",
+        category="media_io",
+        description="上传 Base64 编码的图片/SVG/音视频到资料源 assets/ 目录，返回可直接写入 Markdown 的 /content/<sourceId>/assets/... URL。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "filename", "data_base64"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "filename": {"type": "string", "description": "文件名，含扩展名，如 diagram.svg / chart.png"},
+                "data_base64": {"type": "string", "description": "纯 Base64 或 data URL"},
+                "content_type": {"type": "string", "description": "可选 MIME 类型"},
+            },
+        },
+        handler=_tool_upload_asset_base64,
+    ),
+    ToolSpec(
+        name="import_url",
+        category="media_io",
+        description="提交一个在线网页/文档站点抓取任务到导入队列。",
+        input_schema={
+            "type": "object",
+            "required": ["url"],
+            "properties": {
+                "url": {"type": "string", "description": "http:// 或 https:// 起始地址"},
+                "source_id": {"type": "string"},
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+                "kind": {"type": "string"},
+                "import_mode": {"type": "string", "enum": ["auto", "direct", "browser"]},
+                "crawl_pattern": {"type": "string"},
+            },
+        },
+        handler=_tool_import_url,
+    ),
+    ToolSpec(
+        name="list_import_tasks",
+        category="media_io",
+        description="查看导入队列与历史任务状态。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "source_id": {"type": "string"},
+                "status": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+        },
+        handler=_tool_list_import_tasks,
+    ),
+    ToolSpec(
+        name="export_source_markdown",
+        category="media_io",
+        description="导出整本资料源或指定单章的完整 Markdown（包含章节笔记与公式）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string", "description": "可选：仅导出该章节"},
+                "framework": {"type": "string"},
+                "variant": {"type": "string"},
+            },
+        },
+        handler=_tool_export_source_markdown,
+    ),
+    ToolSpec(
+        name="get_authoring_guide",
+        category="media_io",
+        description="获取当前版本支持的 Mermaid 图表、KaTeX 公式、五类 Callout 提示框、折叠块、表格与资源嵌入完整写作规范与示例。",
+        input_schema={"type": "object", "properties": {}},
+        handler=_tool_get_authoring_guide,
+    ),
+)
+
+TOOL_MAP: dict[str, ToolSpec] = {spec.name: spec for spec in TOOL_SPECS}
+
+RESOURCES_LIST: list[dict[str, Any]] = [
+    {
+        "uri": "learning-library://guide/authoring",
+        "name": "Learning Library Authoring Guide",
+        "description": "Mermaid 图表、KaTeX 公式、5 类 Callout 提示框、折叠块与批量建库写作规范",
+        "mimeType": "text/markdown",
+    },
+    {
+        "uri": "learning-library://sources",
+        "name": "Active Knowledge Sources",
+        "description": "当前知识库中全部活跃资料源的实时 JSON 目录",
+        "mimeType": "application/json",
+    },
+]
+
+PROMPTS_LIST: list[dict[str, Any]] = [
+    {
+        "name": "create_knowledge_base",
+        "description": "引导 AI 创建结构化多级知识库（含 Mermaid 流程图、KaTeX 公式与 Callout 提示框）",
+        "arguments": [
+            {"name": "topic", "description": "知识库主题", "required": True},
+            {"name": "source_id", "description": "目标资料源 ID", "required": False},
+        ],
+    },
+    {
+        "name": "summarize_chapter_notes",
+        "description": "阅读章节并生成章节笔记、重点高亮标注与挖空复习卡",
+        "arguments": [
+            {"name": "source_id", "description": "资料源 ID", "required": True},
+            {"name": "page_id", "description": "章节 ID", "required": True},
+        ],
+    },
+]
+
+
+def list_tool_descriptors_for_ui() -> list[dict[str, Any]]:
+    """Dynamic tool catalog for GET /api/mcp/config so frontend stays in sync."""
+    return [spec.ui_descriptor() for spec in TOOL_SPECS]
+
+
+def _jsonrpc_result(req_id: Any, result: Any) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> dict[str, Any]:
+    err: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": err}
+
+
+def _handle_single_rpc(rt: McpRuntime, payload: Any) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return _jsonrpc_error(None, -32600, "Invalid Request")
+    if payload.get("jsonrpc") != "2.0" or not isinstance(payload.get("method"), str):
+        return _jsonrpc_error(payload.get("id"), -32600, "Invalid Request")
+
+    method = payload["method"]
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    has_id = "id" in payload
+    req_id = payload.get("id")
+
+    # Notifications (no id) require no JSON-RPC response body.
+    if method == "notifications/initialized" or (method.startswith("notifications/") and not has_id):
+        return None if not has_id else _jsonrpc_result(req_id, {})
+
+    if method == "initialize":
+        requested = str(params.get("protocolVersion") or "")
+        version = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+        return _jsonrpc_result(
+            req_id,
+            {
+                "protocolVersion": version,
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {"subscribe": False, "listChanged": False},
+                    "prompts": {"listChanged": False},
+                },
+                "serverInfo": SERVER_INFO,
+                "instructions": "调用 get_authoring_guide 或读取 learning-library://guide/authoring 以获取 Mermaid、KaTeX、Callout 提示框与折叠块写作规范。",
+            },
+        )
+
+    if method == "ping":
+        return _jsonrpc_result(req_id, {})
+
+    if method == "tools/list":
+        return _jsonrpc_result(req_id, {"tools": [spec.mcp_descriptor() for spec in TOOL_SPECS]})
+
+    if method == "tools/call":
+        tool_name = params.get("name")
+        arguments = params.get("arguments")
+        if not isinstance(tool_name, str) or tool_name not in TOOL_MAP:
+            return _jsonrpc_error(req_id, -32602, f"Unknown tool: {tool_name}")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return _jsonrpc_error(req_id, -32602, "Tool arguments must be an object")
+        spec = TOOL_MAP[tool_name]
+        try:
+            data = spec.handler(rt, arguments)
+            return _jsonrpc_result(
+                req_id,
+                {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(data, ensure_ascii=False, indent=2),
+                        }
+                    ],
+                    "structuredContent": data,
+                    "isError": False,
+                },
+            )
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            LookupError,
+            ChapterConflict,
+            NoteConflict,
+            ImportConflict,
+            AssetUploadError,
+            FrameworkSelectionRequired,
+        ) as exc:
+            err_payload = {"error": str(exc)}
+            return _jsonrpc_result(
+                req_id,
+                {
+                    "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
+                    "structuredContent": err_payload,
+                    "isError": True,
+                },
+            )
+        except Exception as exc:
+            err_payload = {"error": f"Tool execution failed: {exc}"}
+            return _jsonrpc_result(
+                req_id,
+                {
+                    "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
+                    "structuredContent": err_payload,
+                    "isError": True,
+                },
+            )
+
+    if method == "resources/list":
+        return _jsonrpc_result(req_id, {"resources": RESOURCES_LIST})
+
+    if method == "resources/read":
+        uri = str(params.get("uri") or "").strip()
+        if uri == "learning-library://guide/authoring":
+            return _jsonrpc_result(
+                req_id,
+                {
+                    "contents": [
+                        {
+                            "uri": uri,
+                            "mimeType": "text/markdown",
+                            "text": AUTHORING_GUIDE_MARKDOWN,
+                        }
+                    ]
+                },
+            )
+        if uri == "learning-library://sources":
+            sources_data = _tool_list_sources(rt, {})
+            return _jsonrpc_result(
+                req_id,
+                {
+                    "contents": [
+                        {
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": json.dumps(sources_data, ensure_ascii=False, indent=2),
+                        }
+                    ]
+                },
+            )
+        return _jsonrpc_error(req_id, -32602, f"Unknown resource URI: {uri}")
+
+    if method == "prompts/list":
+        return _jsonrpc_result(req_id, {"prompts": PROMPTS_LIST})
+
+    if method == "prompts/get":
+        name = str(params.get("name") or "").strip()
+        pargs = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        if name == "create_knowledge_base":
+            topic = pargs.get("topic") or "目标主题"
+            sid = pargs.get("source_id") or "custom-kb"
+            text = (
+                f"请围绕主题「{topic}」在 learning-library 中构建一套结构化知识库（source_id={sid}）。\n"
+                "1. 先调用 get_authoring_guide 确认 Mermaid、KaTeX、Callout 提示框与折叠块写法；\n"
+                "2. 调用 create_source 创建资料源；\n"
+                "3. 调用 batch_create_chapters 一次生成多级目录与章节，每个核心章节包含原理流程图（mermaid）、核心公式与 > [!theorem] / > [!tip] 提示框；\n"
+                "4. 为重点章节写入阅读导读笔记（update_reading_state）和关键概念挖空标注（create_annotation）。"
+            )
+            return _jsonrpc_result(
+                req_id,
+                {
+                    "description": "创建结构化多级知识库",
+                    "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+                },
+            )
+        if name == "summarize_chapter_notes":
+            sid = pargs.get("source_id") or "<source_id>"
+            pid = pargs.get("page_id") or "<page_id>"
+            text = (
+                f"请调用 get_chapter(source_id='{sid}', page_id='{pid}') 阅读章节全文，然后：\n"
+                "1. 使用 update_reading_state 写入结构化章节总结笔记，并视情况设置 bookmarked / review_flag；\n"
+                "2. 使用 create_annotation 为核心定义和易错点添加高亮、标签与挖空卡片。"
+            )
+            return _jsonrpc_result(
+                req_id,
+                {
+                    "description": "章节总结与标注生成",
+                    "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+                },
+            )
+        return _jsonrpc_error(req_id, -32602, f"Unknown prompt: {name}")
+
+    return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
+
+
+def handle_mcp_jsonrpc(rt: McpRuntime, payload: Any) -> tuple[int, Any]:
+    """Process a single or batched MCP JSON-RPC 2.0 request.
+
+    Returns (http_status, response_body_or_None).
+    """
+    if isinstance(payload, list):
+        if not payload:
+            return 400, _jsonrpc_error(None, -32600, "Invalid Request")
+        responses = []
+        for item in payload:
+            resp = _handle_single_rpc(rt, item)
+            if resp is not None:
+                responses.append(resp)
+        if not responses:
+            return 202, None
+        return 200, responses
+
+    resp = _handle_single_rpc(rt, payload)
+    if resp is None:
+        return 202, None
+    return 200, resp

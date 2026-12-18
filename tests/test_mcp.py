@@ -1,0 +1,474 @@
+import base64
+import http.client
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from server import import_server
+from server.chapters import Chapters
+from server.import_queue import ImportQueue
+from server.mcp_server import TOOL_SPECS
+from server.task_store import TaskStore
+from server.trash import TrashCleaner
+
+
+class McpServerTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.content_root = self.root / "content"
+        self.content_root.mkdir(parents=True)
+        self.store = TaskStore(self.root / "tasks.sqlite")
+        self.chapters = Chapters(self.store, self.content_root)
+        self.imports = ImportQueue(self.store, self.content_root, workers=1, manual_login=False)
+        self.trash = TrashCleaner(self.store, self.chapters, self.imports)
+
+        self._orig_store = import_server.STORE
+        self._orig_root = import_server.ROOT
+        self._orig_chapters = import_server.CHAPTERS
+        self._orig_imports = import_server.IMPORTS
+        self._orig_trash = import_server.TRASH_CLEANER
+
+        import_server.STORE = self.store
+        import_server.ROOT = self.content_root
+        import_server.CHAPTERS = self.chapters
+        import_server.IMPORTS = self.imports
+        import_server.TRASH_CLEANER = self.trash
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), import_server.Handler)
+        self.port = self.server.server_port
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        import_server.STORE = self._orig_store
+        import_server.ROOT = self._orig_root
+        import_server.CHAPTERS = self._orig_chapters
+        import_server.IMPORTS = self._orig_imports
+        import_server.TRASH_CLEANER = self._orig_trash
+        self._tmp.cleanup()
+
+    def _request(self, method: str, path: str, body=None, headers: dict[str, str] | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        hdrs = dict(headers or {})
+        raw_body = None
+        if body is not None:
+            raw_body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+            hdrs["Content-Length"] = str(len(raw_body))
+        try:
+            conn.request(method, path, body=raw_body, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            parsed = json.loads(raw.decode("utf-8")) if raw else None
+            return resp.status, parsed, resp_headers
+        finally:
+            conn.close()
+
+    def _get_token(self) -> str:
+        status, cfg, _ = self._request("GET", "/api/mcp/config")
+        self.assertEqual(status, 200)
+        return cfg["token"]
+
+    def _mcp_rpc(self, token: str | None, method: str, params: dict | None = None, req_id=1, header_mode="bearer"):
+        payload = {"jsonrpc": "2.0", "method": method}
+        if req_id is not None:
+            payload["id"] = req_id
+        if params is not None:
+            payload["params"] = params
+        headers: dict[str, str] = {}
+        if token is not None:
+            if header_mode == "api_key":
+                headers["X-API-Key"] = token
+            else:
+                headers["Authorization"] = f"Bearer {token}"
+        return self._request("POST", "/mcp", body=payload, headers=headers)
+
+    def _call_tool(self, token: str, name: str, arguments: dict | None = None):
+        status, resp, _ = self._mcp_rpc(
+            token,
+            "tools/call",
+            {"name": name, "arguments": arguments or {}},
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("error", resp)
+        result = resp["result"]
+        self.assertFalse(result.get("isError"), f"Tool {name} failed: {result}")
+        return result["structuredContent"]
+
+    def test_auth_disable_and_token_rotation(self):
+        status, cfg, _ = self._request("GET", "/api/mcp/config")
+        self.assertEqual(status, 200)
+        self.assertTrue(cfg["enabled"])
+        self.assertTrue(cfg["token"].startswith("ll_mcp_"))
+        self.assertEqual(cfg["callCount"], 0)
+        self.assertEqual(len(cfg["tools"]), len(TOOL_SPECS))
+        self.assertEqual(cfg["stdioCommand"], "python3 -m server.mcp_stdio")
+        self.assertTrue(cfg["endpointUrl"].endswith("/mcp"))
+        token1 = cfg["token"]
+
+        # Missing key -> 401 with WWW-Authenticate: Bearer
+        st, body, hdrs = self._mcp_rpc(None, "ping")
+        self.assertEqual(st, 401)
+        self.assertEqual(body["error"], "Invalid or missing MCP API key")
+        self.assertEqual(hdrs.get("www-authenticate"), "Bearer")
+
+        # Wrong key -> 401
+        st, body, _ = self._mcp_rpc("ll_mcp_wrong_token", "ping")
+        self.assertEqual(st, 401)
+
+        # Valid key via Bearer & X-API-Key -> 200
+        st, body, _ = self._mcp_rpc(token1, "ping")
+        self.assertEqual(st, 200)
+        self.assertEqual(body["result"], {})
+
+        st, body, _ = self._mcp_rpc(token1, "ping", header_mode="api_key")
+        self.assertEqual(st, 200)
+
+        # CORS preflight and GET /mcp 405
+        st, _, hdrs = self._request("OPTIONS", "/mcp")
+        self.assertEqual(st, 204)
+        self.assertEqual(hdrs.get("access-control-allow-origin"), "*")
+
+        st, body, hdrs = self._request("GET", "/mcp", headers={"Authorization": f"Bearer {token1}"})
+        self.assertEqual(st, 405)
+        self.assertIn("POST", hdrs.get("allow", ""))
+        self.assertEqual(body["server"]["name"], "learning-library")
+
+        # Disable MCP -> 403
+        st, cfg2, _ = self._request("PUT", "/api/mcp/config", body={"enabled": False})
+        self.assertEqual(st, 200)
+        self.assertFalse(cfg2["enabled"])
+
+        st, body, _ = self._mcp_rpc(token1, "ping")
+        self.assertEqual(st, 403)
+        self.assertEqual(body["error"], "MCP service is disabled")
+
+        # Re-enable and rotate token
+        st, _, _ = self._request("PUT", "/api/mcp/config", body={"enabled": True})
+        self.assertEqual(st, 200)
+
+        st, cfg3, _ = self._request("POST", "/api/mcp/token/rotate", body={})
+        self.assertEqual(st, 200)
+        token2 = cfg3["token"]
+        self.assertTrue(token2.startswith("ll_mcp_"))
+        self.assertNotEqual(token1, token2)
+        self.assertGreaterEqual(cfg3["callCount"], 2)
+        self.assertIsNotNone(cfg3["lastUsedAt"])
+
+        # Old token immediately 401, new token 200
+        st, _, _ = self._mcp_rpc(token1, "ping")
+        self.assertEqual(st, 401)
+
+        st, body, _ = self._mcp_rpc(token2, "ping")
+        self.assertEqual(st, 200)
+        self.assertEqual(body["result"], {})
+
+    def test_mcp_protocol_methods(self):
+        token = self._get_token()
+
+        # initialize with 2025-03-26 and 2024-11-05
+        for ver in ("2025-03-26", "2024-11-05"):
+            st, body, _ = self._mcp_rpc(token, "initialize", {"protocolVersion": ver})
+            self.assertEqual(st, 200)
+            self.assertEqual(body["result"]["protocolVersion"], ver)
+            self.assertEqual(body["result"]["serverInfo"]["name"], "learning-library")
+
+        # notifications/initialized without id -> 202
+        st, body, _ = self._mcp_rpc(token, "notifications/initialized", req_id=None)
+        self.assertEqual(st, 202)
+        self.assertIsNone(body)
+
+        # tools/list
+        st, body, _ = self._mcp_rpc(token, "tools/list")
+        self.assertEqual(st, 200)
+        tool_names = {t["name"] for t in body["result"]["tools"]}
+        self.assertEqual(len(tool_names), len(TOOL_SPECS))
+        self.assertIn("batch_create_chapters", tool_names)
+        self.assertIn("get_authoring_guide", tool_names)
+
+        # resources/list & resources/read
+        st, body, _ = self._mcp_rpc(token, "resources/list")
+        self.assertEqual(st, 200)
+        uris = {r["uri"] for r in body["result"]["resources"]}
+        self.assertIn("learning-library://guide/authoring", uris)
+        self.assertIn("learning-library://sources", uris)
+
+        st, body, _ = self._mcp_rpc(token, "resources/read", {"uri": "learning-library://guide/authoring"})
+        self.assertEqual(st, 200)
+        guide_text = body["result"]["contents"][0]["text"]
+        self.assertIn("```mermaid", guide_text)
+        self.assertIn("[!theorem]", guide_text)
+
+        st, body, _ = self._mcp_rpc(token, "resources/read", {"uri": "learning-library://sources"})
+        self.assertEqual(st, 200)
+        parsed_sources = json.loads(body["result"]["contents"][0]["text"])
+        self.assertIn("sources", parsed_sources)
+
+        # prompts/list & prompts/get
+        st, body, _ = self._mcp_rpc(token, "prompts/list")
+        self.assertEqual(st, 200)
+        self.assertTrue(len(body["result"]["prompts"]) >= 2)
+
+        st, body, _ = self._mcp_rpc(
+            token,
+            "prompts/get",
+            {"name": "create_knowledge_base", "arguments": {"topic": "Transformer 原理", "source_id": "tf-kb"}},
+        )
+        self.assertEqual(st, 200)
+        self.assertIn("Transformer 原理", body["result"]["messages"][0]["content"]["text"])
+
+    def test_end_to_end_ai_knowledge_base_lifecycle(self):
+        token = self._get_token()
+
+        # 1. Create & update source
+        created_src = self._call_tool(
+            token,
+            "create_source",
+            {"id": "ai-kb-demo", "name": "AI 生成知识库", "description": "MCP 端到端测试", "kind": "book"},
+        )
+        self.assertEqual(created_src["source"]["id"], "ai-kb-demo")
+
+        updated_src = self._call_tool(
+            token,
+            "update_source",
+            {"source_id": "ai-kb-demo", "description": "更新后的简介"},
+        )
+        self.assertEqual(updated_src["source"]["description"], "更新后的简介")
+
+        # 2. Batch create nested chapters with Mermaid, KaTeX, Callouts, and Details
+        md_intro = """# 注意力机制总览
+
+核心公式为：
+
+$$
+\\mathrm{Attention}(Q, K, V) = \\mathrm{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V
+$$
+
+```mermaid
+flowchart LR
+  Q[Query] --> Dot[点积缩放]
+  K[Key] --> Dot
+  Dot --> Softmax --> Weighted[加权求和]
+  V[Value] --> Weighted
+```
+
+> [!theorem] 缩放因子定理
+> 当 $d_k$ 较大时，除以 $\\sqrt{d_k}$ 可保持点积方差稳定。
+
+> [!tip]
+> 可以在编辑器中直接切换 Markdown 与富文本模式查看 SVG 流程图。
+
+<details>
+<summary>展开查看推导细节</summary>
+
+假设 $q_i, k_i \\sim \\mathcal{N}(0, 1)$ 独立同分布，则 $\\mathrm{Var}(q \\cdot k) = d_k$。
+
+</details>
+"""
+        batch = self._call_tool(
+            token,
+            "batch_create_chapters",
+            {
+                "source_id": "ai-kb-demo",
+                "chapters": [
+                    {
+                        "key": "ch1",
+                        "title": "第一章：注意力机制",
+                        "content": md_intro,
+                        "children": [
+                            {
+                                "key": "ch1_1",
+                                "title": "1.1 多头注意力",
+                                "content": "多头注意力允许模型在不同子空间并行捕获特征。",
+                            }
+                        ],
+                    },
+                    {
+                        "key": "ch1_2",
+                        "parent_key": "ch1",
+                        "title": "1.2 位置编码",
+                        "content": "RoPE 旋转位置编码通过复数旋转注入相对位置信息。",
+                    },
+                ],
+            },
+        )
+        self.assertEqual(batch["createdCount"], 3)
+        ch1_id = batch["idMap"]["ch1"]
+        ch1_1_id = batch["idMap"]["ch1_1"]
+        ch1_2_id = batch["idMap"]["ch1_2"]
+
+        # Verify hierarchy & rendered semantic HTML
+        ch1_detail = self._call_tool(
+            token,
+            "get_chapter",
+            {"source_id": "ai-kb-demo", "page_id": ch1_id, "include_html": True},
+        )
+        self.assertEqual(ch1_detail["format"], "markdown")
+        self.assertIn("flowchart LR", ch1_detail["markdown"])
+        self.assertIn('class="rich-mermaid"', ch1_detail["html"])
+        self.assertIn('data-mermaid="flowchart LR', ch1_detail["html"])
+        self.assertIn('class="rich-callout" data-callout="theorem"', ch1_detail["html"])
+        self.assertIn('class="rich-callout" data-callout="tip"', ch1_detail["html"])
+        self.assertIn('<details class="rich-details">', ch1_detail["html"])
+
+        chapters_list = self._call_tool(token, "list_chapters", {"source_id": "ai-kb-demo"})
+        self.assertEqual(chapters_list["count"], 3)
+        parent_map = {p["id"]: p["parentId"] for p in chapters_list["pages"]}
+        self.assertIsNone(parent_map[ch1_id])
+        self.assertEqual(parent_map[ch1_1_id], ch1_id)
+        self.assertEqual(parent_map[ch1_2_id], ch1_id)
+
+        # Append content & verify
+        self._call_tool(
+            token,
+            "append_chapter",
+            {"source_id": "ai-kb-demo", "page_id": ch1_2_id, "content": "> [!warning]\n> 注意外推长度限制。"},
+        )
+        ch1_2_detail = self._call_tool(
+            token,
+            "get_chapter",
+            {"source_id": "ai-kb-demo", "page_id": ch1_2_id, "include_html": True},
+        )
+        self.assertIn("注意外推长度限制", ch1_2_detail["markdown"])
+        self.assertIn('data-callout="warning"', ch1_2_detail["html"])
+
+        # 3. Search library
+        search_res = self._call_tool(token, "search_library", {"query": "RoPE", "source_id": "ai-kb-demo"})
+        self.assertEqual(search_res["count"], 1)
+        self.assertEqual(search_res["matches"][0]["pageId"], ch1_2_id)
+
+        # 4. Reading state (note + progress + bookmarked + review_flag)
+        state_res = self._call_tool(
+            token,
+            "update_reading_state",
+            {
+                "source_id": "ai-kb-demo",
+                "page_id": ch1_id,
+                "note": "重点掌握缩放因子与 softmax 梯度关系",
+                "progress": 85,
+                "bookmarked": True,
+                "review_flag": True,
+            },
+        )
+        self.assertTrue(state_res["state"]["bookmarked"])
+        self.assertTrue(state_res["state"]["review_flag"])
+        self.assertEqual(state_res["state"]["progress"], 85)
+
+        got_state = self._call_tool(token, "get_reading_state", {"source_id": "ai-kb-demo", "page_id": ch1_id})
+        self.assertEqual(got_state["state"]["note"], "重点掌握缩放因子与 softmax 梯度关系")
+
+        # 5. Annotations (multi-color + tags + cloze)
+        ann1 = self._call_tool(
+            token,
+            "create_annotation",
+            {
+                "source_id": "ai-kb-demo",
+                "page_id": ch1_id,
+                "quote": "除以 $\\sqrt{d_k}$ 可保持点积方差稳定",
+                "content": "核心考点",
+                "color": "rose",
+                "style": "underline",
+                "tags": ["核心", "公式"],
+                "cloze": True,
+            },
+        )["annotation"]
+        self.assertEqual(ann1["color"], "rose")
+        self.assertEqual(ann1["style"], "underline")
+        self.assertTrue(ann1["cloze"])
+        self.assertEqual(ann1["tags"], ["核心", "公式"])
+
+        listed_anns = self._call_tool(
+            token,
+            "list_annotations",
+            {"source_id": "ai-kb-demo", "color": "rose", "tag": "核心"},
+        )
+        self.assertEqual(listed_anns["count"], 1)
+
+        updated_ann = self._call_tool(
+            token,
+            "update_annotation",
+            {"annotation_id": ann1["id"], "color": "sky", "content": "已掌握"},
+        )["annotation"]
+        self.assertEqual(updated_ann["color"], "sky")
+        self.assertEqual(updated_ann["content"], "已掌握")
+
+        # 6. Upload asset via base64
+        svg_bytes = b'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>'
+        asset = self._call_tool(
+            token,
+            "upload_asset_base64",
+            {
+                "source_id": "ai-kb-demo",
+                "filename": "arch.svg",
+                "data_base64": base64.b64encode(svg_bytes).decode("ascii"),
+                "content_type": "image/svg+xml",
+            },
+        )
+        self.assertTrue(asset["url"].startswith("/content/ai-kb-demo/assets/"))
+        self.assertTrue(asset["url"].endswith(".svg"))
+
+        # 7. Export markdown
+        exported = self._call_tool(token, "export_source_markdown", {"source_id": "ai-kb-demo"})
+        self.assertIn("第一章：注意力机制", exported["markdown"])
+        self.assertIn("flowchart LR", exported["markdown"])
+        self.assertIn("RoPE 旋转位置编码", exported["markdown"])
+
+        # 8. Delete & restore chapter, then archive & purge source
+        self._call_tool(token, "delete_chapter", {"source_id": "ai-kb-demo", "page_id": ch1_1_id})
+        trash_info = self._call_tool(token, "list_trash", {"source_id": "ai-kb-demo"})
+        self.assertEqual(len(trash_info["deletedChapters"]), 1)
+
+        self._call_tool(token, "restore_chapter", {"source_id": "ai-kb-demo", "page_id": ch1_1_id})
+        self._call_tool(token, "delete_annotation", {"annotation_id": ann1["id"]})
+
+        self._call_tool(token, "archive_source", {"source_id": "ai-kb-demo"})
+        self._call_tool(token, "restore_source", {"source_id": "ai-kb-demo"})
+        self._call_tool(token, "archive_source", {"source_id": "ai-kb-demo"})
+        purged = self._call_tool(token, "purge_source", {"source_id": "ai-kb-demo"})
+        self.assertEqual(purged["id"], "ai-kb-demo")
+        self.assertIsNone(self.store.get_source("ai-kb-demo"))
+
+    def test_mcp_stdio_bridge(self):
+        token = self._get_token()
+        env = {
+            **os.environ,
+            "LEARNING_LIBRARY_MCP_TOKEN": token,
+            "LEARNING_LIBRARY_URL": f"http://127.0.0.1:{self.port}/mcp",
+        }
+        stdin_payload = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+        ]) + "\n"
+
+        proc = subprocess.run(
+            [sys.executable, "-m", "server.mcp_stdio"],
+            input=stdin_payload,
+            text=True,
+            capture_output=True,
+            env=env,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["id"], 1)
+        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "learning-library")
+        self.assertEqual(lines[1]["id"], 2)
+        self.assertEqual(lines[1]["result"], {})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -557,3 +557,35 @@ class TaskStore:
     def delete_note(self, note_id: str) -> None:
         with self.lock, self.db() as conn:
             conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
+
+    def get_meta(self, key: str, default: str | None = None) -> str | None:
+        with self.db() as conn:
+            row = conn.execute("SELECT value FROM app_meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def get_meta_many(self, keys: tuple[str, ...] | list[str]) -> dict[str, str]:
+        if not keys:
+            return {}
+        placeholders = ",".join("?" * len(keys))
+        with self.db() as conn:
+            rows = conn.execute(
+                f"SELECT key, value FROM app_meta WHERE key IN ({placeholders})",
+                tuple(keys),
+            ).fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.lock, self.db() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta(key, value) VALUES(?, ?)",
+                (key, str(value)),
+            )
+
+    def set_meta_many(self, pairs: dict[str, str]) -> None:
+        if not pairs:
+            return
+        with self.lock, self.db() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO app_meta(key, value) VALUES(?, ?)",
+                [(k, str(v)) for k, v in pairs.items()],
+            )

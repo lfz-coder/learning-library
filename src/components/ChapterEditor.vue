@@ -7,6 +7,7 @@ import { extractMarkdownSource, hasComplexRichHtml, htmlToMarkdown, renderMarkdo
 import { detectChapterFrameworks, extractFrameworkView, mergeFrameworkView, variantStorageKey } from '../lib/frameworkScope'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
+import { renderMermaidBlocks } from '../lib/mermaid'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import FormulaTools from './FormulaTools.vue'
@@ -214,6 +215,7 @@ watchEffect(() => {
   previewEl.value.innerHTML = renderMarkdownToHtml(markdownBody.value)
   typesetSnapshot(previewEl.value)
   highlightCodeBlocks(previewEl.value)
+  void renderMermaidBlocks(previewEl.value)
 })
 
 const parentSelectOptions = computed(() => [

@@ -37,6 +37,22 @@ from .management import manage
 from .live_preview import live_preview
 from .import_control import BrowserSessionError
 from .import_queue import ImportConflict, ImportQueue
+from .mcp_auth import (
+    McpAuthError,
+    authenticate_mcp_request,
+    build_mcp_config_payload,
+    ensure_mcp_config,
+    record_mcp_call,
+    rotate_mcp_token,
+    set_mcp_enabled,
+)
+from .mcp_server import (
+    McpRuntime,
+    SERVER_INFO,
+    SUPPORTED_PROTOCOL_VERSIONS,
+    handle_mcp_jsonrpc,
+    list_tool_descriptors_for_ui,
+)
 from .models import SourceConfig
 from .task_store import (
     NoteConflict,
@@ -107,9 +123,19 @@ class Handler(BaseHTTPRequestHandler):
             for chunk in iter(lambda: handle.read(256 * 1024), b""):
                 self.wfile.write(chunk)
 
-    def send_json(self, status: int, payload: object, *, etag: str | None = None) -> None:
-        if status == 204:
-            self.send_response(204)
+    def send_json(
+        self,
+        status: int,
+        payload: object,
+        *,
+        etag: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        if status == 204 or (status == 202 and payload is None):
+            self.send_response(status)
+            if extra_headers:
+                for key, value in extra_headers.items():
+                    self.send_header(key, value)
             self.send_header("content-length", "0")
             self.end_headers()
             return
@@ -119,9 +145,136 @@ class Handler(BaseHTTPRequestHandler):
         if etag:
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", "private, no-store")
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    @staticmethod
+    def _mcp_cors_headers() -> dict[str, str]:
+        return {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, Accept, MCP-Protocol-Version, Mcp-Session-Id",
+        }
+
+    def _mcp_endpoint_url(self) -> str:
+        override = (os.environ.get("LEARNING_MCP_ENDPOINT_URL") or "").strip()
+        if override:
+            return override
+        return f"http://127.0.0.1:{self.server.server_port}/mcp"
+
+    def handle_mcp_admin(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if path == "/api/mcp/config":
+            if method == "GET":
+                payload = build_mcp_config_payload(
+                    STORE,
+                    endpoint_url=self._mcp_endpoint_url(),
+                    tools=list_tool_descriptors_for_ui(),
+                )
+                self.send_json(200, payload)
+                return True
+            if method == "PUT":
+                try:
+                    data = self.read_json()
+                    if "enabled" not in data or not isinstance(data["enabled"], bool):
+                        raise ValueError("请提供布尔类型的 enabled 字段")
+                    set_mcp_enabled(STORE, data["enabled"])
+                    payload = build_mcp_config_payload(
+                        STORE,
+                        endpoint_url=self._mcp_endpoint_url(),
+                        tools=list_tool_descriptors_for_ui(),
+                    )
+                    self.send_json(200, payload)
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                return True
+        if path == "/api/mcp/token/rotate" and method == "POST":
+            rotate_mcp_token(STORE)
+            payload = build_mcp_config_payload(
+                STORE,
+                endpoint_url=self._mcp_endpoint_url(),
+                tools=list_tool_descriptors_for_ui(),
+            )
+            self.send_json(200, payload)
+            return True
+        return False
+
+    def handle_mcp_endpoint(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if path != "/mcp":
+            return False
+        cors = self._mcp_cors_headers()
+        if method == "OPTIONS":
+            self.send_json(204, None, extra_headers=cors)
+            return True
+        try:
+            authenticate_mcp_request(STORE, self.headers)
+        except McpAuthError as exc:
+            headers = {**cors, **exc.headers}
+            self.send_json(exc.status, {"error": str(exc)}, extra_headers=headers)
+            return True
+
+        if method == "GET":
+            self.send_json(
+                405,
+                {
+                    "error": "Method Not Allowed: send JSON-RPC 2.0 requests via POST /mcp",
+                    "server": SERVER_INFO,
+                    "protocolVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
+                },
+                extra_headers={**cors, "Allow": "POST, OPTIONS"},
+            )
+            return True
+
+        if method != "POST":
+            self.send_json(
+                405,
+                {"error": "Method Not Allowed"},
+                extra_headers={**cors, "Allow": "POST, OPTIONS"},
+            )
+            return True
+
+        try:
+            length = int(self.headers.get("content-length", "0") or 0)
+        except (TypeError, ValueError):
+            self.send_json(
+                400,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid Content-Length"}},
+                extra_headers=cors,
+            )
+            return True
+        if length < 0 or length > MAX_JSON_BYTES:
+            self.send_json(
+                413 if length > MAX_JSON_BYTES else 400,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request size"}},
+                extra_headers=cors,
+            )
+            return True
+        try:
+            raw_body = self.rfile.read(length) if length > 0 else b""
+            rpc_payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+            self.send_json(
+                400,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}},
+                extra_headers=cors,
+            )
+            return True
+
+        record_mcp_call(STORE)
+        rt = McpRuntime(STORE, CHAPTERS, IMPORTS, ROOT)
+        status, resp_payload = handle_mcp_jsonrpc(rt, rpc_payload)
+        self.send_json(status, resp_payload, extra_headers=cors)
+        return True
+
+    def do_OPTIONS(self) -> None:
+        if self.handle_mcp_endpoint("OPTIONS"):
+            return
+        self.send_json(204, None)
 
     def read_json(self, max_bytes: int | None = None) -> dict:
         limit = MAX_JSON_BYTES if max_bytes is None else max_bytes
@@ -323,6 +476,10 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_POST(self) -> None:
+        if self.handle_mcp_endpoint("POST"):
+            return
+        if self.handle_mcp_admin("POST"):
+            return
         if self.handle_import("POST"):
             return
         if self.handle_convert("POST"):
@@ -505,6 +662,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         METRICS["requests"] += 1
+        if self.handle_mcp_endpoint("GET"):
+            return
+        if self.handle_mcp_admin("GET"):
+            return
         if self.handle_import("GET"):
             return
         if self.handle_convert("GET"):
@@ -633,6 +794,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(404, {"error": "Not found"})
 
     def do_PUT(self) -> None:
+        if self.handle_mcp_admin("PUT"):
+            return
         if self.handle_import("PUT"):
             return
         if manage(self, "PUT", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
@@ -662,6 +825,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    ensure_mcp_config(STORE)
     http = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("LEARNING_PORT", "8787"))), Handler)
     IMPORTS.recover()
     TRASH_CLEANER.run_once(force=True)

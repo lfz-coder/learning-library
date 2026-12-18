@@ -47,11 +47,18 @@ export function renderMarkdownToHtml(source: string): string {
         li++ // consume closing fence
       }
       const idx = codeBlocks.length
-      const cls = lang ? ` class="language-${escapeAttr(lang)}"` : ''
-      const dataLang = lang ? ` data-lang="${escapeAttr(lang)}"` : ''
-      codeBlocks.push(
-        `<div class="code-copy-outer-scaffold"${dataLang}><button type="button" class="code-copy-button" aria-label="复制代码"></button><pre${dataLang}><code${cls}>${escapeHtml(bodyLines.join('\n'))}</code></pre></div>`,
-      )
+      const rawCode = bodyLines.join('\n')
+      if (lang === 'mermaid') {
+        codeBlocks.push(
+          `<div class="rich-mermaid" data-mermaid="${escapeAttr(rawCode.trim())}"><pre class="rich-mermaid-source"><code class="language-mermaid">${escapeHtml(rawCode)}</code></pre></div>`,
+        )
+      } else {
+        const cls = lang ? ` class="language-${escapeAttr(lang)}"` : ''
+        const dataLang = lang ? ` data-lang="${escapeAttr(lang)}"` : ''
+        codeBlocks.push(
+          `<div class="code-copy-outer-scaffold"${dataLang}><button type="button" class="code-copy-button" aria-label="复制代码"></button><pre${dataLang}><code${cls}>${escapeHtml(rawCode)}</code></pre></div>`,
+        )
+      }
       processedLines.push(`\uE000CODE${idx}\uE001`)
     } else {
       processedLines.push(rawLines[li])
@@ -119,202 +126,285 @@ export function renderMarkdownToHtml(source: string): string {
     return text
   }
 
-  const lines = protectedMarkdown.split('\n')
-  const blocks: string[] = []
-  let i = 0
+  const CALLOUT_ALIASES: Record<string, string> = {
+    theorem: 'theorem',
+    lemma: 'theorem',
+    proposition: 'theorem',
+    corollary: 'theorem',
+    definition: 'theorem',
+    proof: 'proof',
+    tip: 'tip',
+    hint: 'tip',
+    example: 'tip',
+    note: 'note',
+    info: 'note',
+    important: 'note',
+    abstract: 'note',
+    warning: 'warning',
+    caution: 'warning',
+    danger: 'warning',
+    attention: 'warning',
+  }
 
-  while (i < lines.length) {
-    const line = lines[i]
-    if (!line.trim()) {
-      i++
-      continue
-    }
+  const parseBlocks = (blockLines: string[]): string[] => {
+    const blocks: string[] = []
+    let i = 0
 
-    const codeMatch = line.trim().match(/^\uE000CODE(\d+)\uE001$/)
-    if (codeMatch) {
-      blocks.push(codeBlocks[Number(codeMatch[1])] ?? '')
-      i++
-      continue
-    }
-
-    // Horizontal rule
-    if (/^\s*(?:---|\*\*\*|___)\s*$/.test(line)) {
-      blocks.push('<hr />')
-      i++
-      continue
-    }
-
-    // Heading (# .. ####)
-    const heading = line.match(/^(#{1,4})\s+(.+)$/)
-    if (heading) {
-      const level = Math.min(4, Math.max(2, heading[1].length === 1 ? 2 : heading[1].length))
-      blocks.push(`<h${level}>${formatInline(heading[2].trim())}</h${level}>`)
-      i++
-      continue
-    }
-
-    // GFM Pipe Table (header row + separator row like | --- | :---: | ---: |)
-    if (
-      line.includes('|') &&
-      i + 1 < lines.length &&
-      /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1])
-    ) {
-      const splitCells = (row: string) =>
-        row
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split(/(?<!\\)\|/)
-          .map(c => c.replace(/\\\|/g, '|').trim())
-      const headers = splitCells(line)
-      const aligns = splitCells(lines[i + 1]).map(sep => {
-        const left = sep.startsWith(':')
-        const right = sep.endsWith(':')
-        if (left && right) return ' style="text-align:center"'
-        if (right) return ' style="text-align:right"'
-        return ''
-      })
-      i += 2
-      const bodyRows: string[][] = []
-      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-        bodyRows.push(splitCells(lines[i]))
+    while (i < blockLines.length) {
+      const line = blockLines[i]
+      if (!line.trim()) {
         i++
+        continue
       }
-      const thead = `<thead><tr>${headers.map((h, idx) => `<th${aligns[idx] ?? ''}>${formatInline(h)}</th>`).join('')}</tr></thead>`
-      const tbody = bodyRows.length
-        ? `<tbody>${bodyRows
-            .map(r => `<tr>${headers.map((_, idx) => `<td${aligns[idx] ?? ''}>${formatInline(r[idx] ?? '')}</td>`).join('')}</tr>`)
-            .join('')}</tbody>`
-        : ''
-      blocks.push(`<table>${thead}${tbody}</table>`)
-      continue
-    }
 
-    // Blockquote
-    if (/^\s*>\s?/.test(line)) {
-      const quoteLines: string[] = []
-      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
-        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''))
+      const codeMatch = line.trim().match(/^\uE000CODE(\d+)\uE001$/)
+      if (codeMatch) {
+        blocks.push(codeBlocks[Number(codeMatch[1])] ?? '')
         i++
+        continue
       }
-      blocks.push(`<blockquote><p>${quoteLines.map(formatInline).join('<br />')}</p></blockquote>`)
-      continue
-    }
 
-    // Unordered & Ordered lists (supports continuation lines, nested indented lists, and <ol start="N">)
-    const ulMatch = line.match(/^([ \t]*)[-*+]\s+(.*)$/)
-    const olMatch = line.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
-    if (ulMatch || olMatch) {
-      const parseList = (minIndent: number, ordered: boolean): string => {
-        const items: string[] = []
-        let startNum = 1
-        let isFirst = true
-        while (i < lines.length) {
-          const cur = lines[i]
-          const m = ordered
-            ? cur.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
-            : cur.match(/^([ \t]*)[-*+]\s+(.*)$/)
-          if (!m) break
-          const indent = m[1].replace(/\t/g, '  ').length
-          if (indent < minIndent) break
-          if (indent > minIndent) {
-            // Nested sub-list belonging to previous item
-            const subHtml = parseList(indent, ordered)
-            if (items.length) {
-              items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, `${subHtml}</li>`)
-            }
+      // Collapsible <details> ... </details> block
+      const detailsOpen = line.match(/^\s*<details(\b[^>]*)?>\s*$/i)
+      if (detailsOpen) {
+        const isOpen = /\bopen\b/i.test(detailsOpen[1] || '')
+        i++
+        let summaryText = '展开详情'
+        const innerLines: string[] = []
+        let depth = 1
+        while (i < blockLines.length) {
+          const cur = blockLines[i]
+          if (/^\s*<details\b[^>]*>\s*$/i.test(cur)) {
+            depth++
+            innerLines.push(cur)
+            i++
             continue
           }
-          if (ordered && isFirst) {
-            startNum = Math.max(1, Number(m[2]))
+          if (/^\s*<\/details>\s*$/i.test(cur)) {
+            depth--
+            i++
+            if (depth === 0) break
+            innerLines.push(cur)
+            continue
           }
-          isFirst = false
-          const textPart = ordered ? m[3] : m[2]
-          const itemLines = [formatInline(textPart)]
+          if (depth === 1 && innerLines.length === 0) {
+            const sumMatch = cur.match(/^\s*<summary\b[^>]*>(.*?)<\/summary>\s*$/i)
+            if (sumMatch) {
+              summaryText = sumMatch[1].trim() || '展开详情'
+              i++
+              continue
+            }
+          }
+          innerLines.push(cur)
           i++
+        }
+        const innerHtml = parseBlocks(innerLines).join('\n') || '<p></p>'
+        const openAttr = isOpen ? ' open="open"' : ''
+        blocks.push(
+          `<details class="rich-details"${openAttr}><summary class="rich-details-summary">${formatInline(summaryText)}</summary><div class="rich-details-body">${innerHtml}</div></details>`,
+        )
+        continue
+      }
 
-          // Consume continuation lines and indented nested sub-lists belonging to this list item
-          while (i < lines.length) {
-            const next = lines[i]
-            if (!next.trim()) break
-            if (/^\uE000CODE\d+\uE001$/.test(next.trim())) break
-            if (/^(#{1,4})\s+.+$/.test(next) || /^\s*(?:---|\*\*\*|___)\s*$/.test(next) || /^\s*>\s?/.test(next)) break
+      // Horizontal rule
+      if (/^\s*(?:---|\*\*\*|___)\s*$/.test(line)) {
+        blocks.push('<hr />')
+        i++
+        continue
+      }
 
-            const nextUl = next.match(/^([ \t]*)[-*+]\s+(.*)$/)
-            const nextOl = next.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
-            if (nextUl || nextOl) {
-              const nextIndent = (nextUl ? nextUl[1] : nextOl![1]).replace(/\t/g, '  ').length
-              if (nextIndent > indent) {
-                const nestedHtml = parseList(nextIndent, !!nextOl)
-                itemLines.push(nestedHtml)
-                continue
+      // Heading (# .. ####)
+      const heading = line.match(/^(#{1,4})\s+(.+)$/)
+      if (heading) {
+        const level = Math.min(4, Math.max(2, heading[1].length === 1 ? 2 : heading[1].length))
+        blocks.push(`<h${level}>${formatInline(heading[2].trim())}</h${level}>`)
+        i++
+        continue
+      }
+
+      // GFM Pipe Table (header row + separator row like | --- | :---: | ---: |)
+      if (
+        line.includes('|') &&
+        i + 1 < blockLines.length &&
+        /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(blockLines[i + 1])
+      ) {
+        const splitCells = (row: string) =>
+          row
+            .trim()
+            .replace(/^\|/, '')
+            .replace(/\|$/, '')
+            .split(/(?<!\\)\|/)
+            .map(c => c.replace(/\\\|/g, '|').trim())
+        const headers = splitCells(line)
+        const aligns = splitCells(blockLines[i + 1]).map(sep => {
+          const left = sep.startsWith(':')
+          const right = sep.endsWith(':')
+          if (left && right) return ' style="text-align:center"'
+          if (right) return ' style="text-align:right"'
+          return ''
+        })
+        i += 2
+        const bodyRows: string[][] = []
+        while (i < blockLines.length && blockLines[i].trim() && blockLines[i].includes('|')) {
+          bodyRows.push(splitCells(blockLines[i]))
+          i++
+        }
+        const thead = `<thead><tr>${headers.map((h, idx) => `<th${aligns[idx] ?? ''}>${formatInline(h)}</th>`).join('')}</tr></thead>`
+        const tbody = bodyRows.length
+          ? `<tbody>${bodyRows
+              .map(r => `<tr>${headers.map((_, idx) => `<td${aligns[idx] ?? ''}>${formatInline(r[idx] ?? '')}</td>`).join('')}</tr>`)
+              .join('')}</tbody>`
+          : ''
+        blocks.push(`<table>${thead}${tbody}</table>`)
+        continue
+      }
+
+      // Blockquote or GitHub/Obsidian Callout (> [!theorem|proof|tip|note|warning])
+      if (/^\s*>\s?/.test(line)) {
+        const quoteLines: string[] = []
+        while (i < blockLines.length && /^\s*>\s?/.test(blockLines[i])) {
+          quoteLines.push(blockLines[i].replace(/^\s*>\s?/, ''))
+          i++
+        }
+        const calloutMatch = quoteLines[0]?.match(/^\s*\[!([a-zA-Z]+)\]\s*(.*)$/)
+        const calloutType = calloutMatch ? CALLOUT_ALIASES[calloutMatch[1].toLowerCase()] : undefined
+        if (calloutMatch && calloutType) {
+          const titleTail = calloutMatch[2].trim()
+          const innerBlocks = parseBlocks(quoteLines.slice(1))
+          const parts: string[] = []
+          if (titleTail) parts.push(`<p><strong>${formatInline(titleTail)}</strong></p>`)
+          if (innerBlocks.length) parts.push(...innerBlocks)
+          if (!parts.length) parts.push('<p></p>')
+          blocks.push(`<div class="rich-callout" data-callout="${calloutType}">${parts.join('\n')}</div>`)
+        } else {
+          blocks.push(`<blockquote><p>${quoteLines.map(formatInline).join('<br />')}</p></blockquote>`)
+        }
+        continue
+      }
+
+      // Unordered & Ordered lists (supports continuation lines, nested indented lists, and <ol start="N">)
+      const ulMatch = line.match(/^([ \t]*)[-*+]\s+(.*)$/)
+      const olMatch = line.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
+      if (ulMatch || olMatch) {
+        const parseList = (minIndent: number, ordered: boolean): string => {
+          const items: string[] = []
+          let startNum = 1
+          let isFirst = true
+          while (i < blockLines.length) {
+            const cur = blockLines[i]
+            const m = ordered
+              ? cur.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
+              : cur.match(/^([ \t]*)[-*+]\s+(.*)$/)
+            if (!m) break
+            const indent = m[1].replace(/\t/g, '  ').length
+            if (indent < minIndent) break
+            if (indent > minIndent) {
+              // Nested sub-list belonging to previous item
+              const subHtml = parseList(indent, ordered)
+              if (items.length) {
+                items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, `${subHtml}</li>`)
               }
+              continue
+            }
+            if (ordered && isFirst) {
+              startNum = Math.max(1, Number(m[2]))
+            }
+            isFirst = false
+            const textPart = ordered ? m[3] : m[2]
+            const itemLines = [formatInline(textPart)]
+            i++
+
+            // Consume continuation lines and indented nested sub-lists belonging to this list item
+            while (i < blockLines.length) {
+              const next = blockLines[i]
+              if (!next.trim()) break
+              if (/^\uE000CODE\d+\uE001$/.test(next.trim())) break
+              if (/^\s*<details(\b[^>]*)?>\s*$/i.test(next)) break
+              if (/^(#{1,4})\s+.+$/.test(next) || /^\s*(?:---|\*\*\*|___)\s*$/.test(next) || /^\s*>\s?/.test(next)) break
+
+              const nextUl = next.match(/^([ \t]*)[-*+]\s+(.*)$/)
+              const nextOl = next.match(/^([ \t]*)(\d+)\.\s+(.*)$/)
+              if (nextUl || nextOl) {
+                const nextIndent = (nextUl ? nextUl[1] : nextOl![1]).replace(/\t/g, '  ').length
+                if (nextIndent > indent) {
+                  const nestedHtml = parseList(nextIndent, !!nextOl)
+                  itemLines.push(nestedHtml)
+                  continue
+                }
+                break
+              }
+              itemLines.push(`<br />${formatInline(next.trim())}`)
+              i++
+            }
+
+            items.push(`<li>${itemLines.join('')}</li>`)
+          }
+          if (ordered) {
+            const startAttr = startNum > 1 ? ` start="${startNum}"` : ''
+            return `<ol${startAttr}>${items.join('')}</ol>`
+          }
+          return `<ul>${items.join('')}</ul>`
+        }
+
+        const baseIndent = (ulMatch ? ulMatch[1] : olMatch![1]).replace(/\t/g, '  ').length
+        blocks.push(parseList(baseIndent, !!olMatch))
+        continue
+      }
+
+      // Display math block spanning multiple lines
+      if (/^\s*(\$\$|\\\[)/.test(line)) {
+        const closer = line.trim().startsWith('$$') ? '$$' : '\\]'
+        const mathLines = [line]
+        const singleLine =
+          (closer === '$$' && line.trim().length > 2 && line.trim().endsWith('$$')) ||
+          (closer === '\\]' && line.includes('\\]'))
+        i++
+        if (!singleLine) {
+          while (i < blockLines.length) {
+            mathLines.push(blockLines[i])
+            if (blockLines[i].includes(closer)) {
+              i++
               break
             }
-            itemLines.push(`<br />${formatInline(next.trim())}`)
             i++
           }
-
-          items.push(`<li>${itemLines.join('')}</li>`)
         }
-        if (ordered) {
-          const startAttr = startNum > 1 ? ` start="${startNum}"` : ''
-          return `<ol${startAttr}>${items.join('')}</ol>`
-        }
-        return `<ul>${items.join('')}</ul>`
+        blocks.push(`<p>${escapeHtml(mathLines.join('\n'))}</p>`)
+        continue
       }
 
-      const baseIndent = (ulMatch ? ulMatch[1] : olMatch![1]).replace(/\t/g, '  ').length
-      blocks.push(parseList(baseIndent, !!olMatch))
-      continue
-    }
-
-    // Display math block spanning multiple lines
-    if (/^\s*(\$\$|\\\[)/.test(line)) {
-      const closer = line.trim().startsWith('$$') ? '$$' : '\\]'
-      const mathLines = [line]
-      const singleLine =
-        (closer === '$$' && line.trim().length > 2 && line.trim().endsWith('$$')) ||
-        (closer === '\\]' && line.includes('\\]'))
-      i++
-      if (!singleLine) {
-        while (i < lines.length) {
-          mathLines.push(lines[i])
-          if (lines[i].includes(closer)) {
-            i++
-            break
-          }
-          i++
-        }
+      // Paragraph (collect until blank line or block starter)
+      const para: string[] = []
+      while (
+        i < blockLines.length &&
+        blockLines[i].trim() &&
+        !/^\uE000CODE\d+\uE001$/.test(blockLines[i].trim()) &&
+        !/^\s*<details(\b[^>]*)?>\s*$/i.test(blockLines[i]) &&
+        !/^(#{1,4})\s+.+$/.test(blockLines[i]) &&
+        !/^\s*>\s?/.test(blockLines[i]) &&
+        !/^\s*[-*+]\s+/.test(blockLines[i]) &&
+        !/^\s*\d+\.\s+/.test(blockLines[i]) &&
+        !/^\s*(?:---|\*\*\*|___)\s*$/.test(blockLines[i])
+      ) {
+        para.push(formatInline(blockLines[i]))
+        i++
       }
-      blocks.push(`<p>${escapeHtml(mathLines.join('\n'))}</p>`)
-      continue
+      if (!para.length && i < blockLines.length) {
+        para.push(formatInline(blockLines[i]))
+        i++
+      }
+      blocks.push(`<p>${para.join('<br />')}</p>`)
     }
-
-    // Paragraph (collect until blank line or block starter)
-    const para: string[] = []
-    while (
-      i < lines.length &&
-      lines[i].trim() &&
-      !/^\uE000CODE\d+\uE001$/.test(lines[i].trim()) &&
-      !/^(#{1,4})\s+.+$/.test(lines[i]) &&
-      !/^\s*>\s?/.test(lines[i]) &&
-      !/^\s*[-*+]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i]) &&
-      !/^\s*(?:---|\*\*\*|___)\s*$/.test(lines[i])
-    ) {
-      para.push(formatInline(lines[i]))
-      i++
-    }
-    if (!para.length && i < lines.length) {
-      para.push(formatInline(lines[i]))
-      i++
-    }
-    blocks.push(`<p>${para.join('<br />')}</p>`)
+    return blocks
   }
+
+  const blocks = parseBlocks(protectedMarkdown.split('\n'))
 
   return DOMPurify.sanitize(blocks.join('\n'), {
     FORBID_TAGS: ['form', 'style', 'iframe', 'object', 'embed', 'base', 'link', 'meta'],
+    ADD_TAGS: ['details', 'summary', 'mark', 'u', 's'],
+    ADD_ATTR: ['open', 'target', 'rel', 'style'],
+    ALLOW_DATA_ATTR: true,
   })
 }
 
@@ -497,6 +587,35 @@ export function htmlToMarkdown(html: string): string {
       return text ? `${'#'.repeat(level)} ${text}` : ''
     }
     if (tag === 'hr') return '---'
+    if (node.classList.contains('rich-mermaid')) {
+      const src = (node.getAttribute('data-mermaid') || node.querySelector('code')?.textContent || '').trim()
+      return src ? `\`\`\`mermaid\n${src}\n\`\`\`` : ''
+    }
+    if (node.classList.contains('rich-callout') || (node.classList.contains('callout') && node.hasAttribute('data-callout'))) {
+      const kind = (node.getAttribute('data-callout') || 'note').trim().toLowerCase()
+      const inner = renderBlocks(node)
+      const quoted = inner
+        ? inner
+            .split('\n')
+            .map(l => (l.trim() ? `> ${l}` : '>'))
+            .join('\n')
+        : '>'
+      return `> [!${kind}]\n${quoted}`
+    }
+    if (tag === 'details') {
+      const summaryEl = node.querySelector(':scope > summary')
+      const summaryText = summaryEl ? inlineChildren(summaryEl).trim() : '展开详情'
+      const bodyEl = node.querySelector(':scope > .rich-details-body')
+      const bodyMd = bodyEl
+        ? renderBlocks(bodyEl)
+        : Array.from(node.childNodes)
+            .filter(child => child !== summaryEl)
+            .map(renderBlock)
+            .filter(Boolean)
+            .join('\n\n')
+      const openAttr = node.hasAttribute('open') ? ' open' : ''
+      return `<details${openAttr}>\n<summary>${summaryText}</summary>\n\n${bodyMd}\n\n</details>`
+    }
     if (tag === 'pre' || node.classList.contains('code-copy-outer-scaffold')) {
       const pre = tag === 'pre' ? node : node.querySelector('pre')
       if (!pre) return ''
