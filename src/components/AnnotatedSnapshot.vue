@@ -12,6 +12,7 @@ import { resolveLinkPreview, type LinkPreviewData } from '../lib/linkPreview'
 import { SnapshotTabs } from '../lib/snapshotTabs'
 import { extractToc, type TocItem } from '../lib/chapterTree'
 import { useToast } from '../composables/useToast'
+import { useImageLightbox } from '../composables/useImageLightbox'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
@@ -41,6 +42,7 @@ const emit = defineEmits<{
 }>()
 
 const { showToast } = useToast()
+const { openFromDoubleClick } = useImageLightbox()
 const host = ref<HTMLElement>()
 const body = ref<HTMLElement>()
 const selectionToolbarEl = ref<HTMLElement>()
@@ -954,6 +956,15 @@ function follow(event: MouseEvent) {
   }
 }
 
+function onDoubleClick(event: MouseEvent) {
+  if (openFromDoubleClick(event)) {
+    selectionBar.value = null
+    notePopover.value = null
+    hoveredObject.value = null
+    previewCard.value = null
+  }
+}
+
 function scrollToNote(note: SelectionNote) {
   if (!index || !host.value) return
   const pos = index.locate(note.anchor, note.quote)
@@ -1029,6 +1040,7 @@ defineExpose({ scrollToNote, scrollToHeading })
       @pointerout="onPointerOut"
       @keydown="tabKey"
       @click="follow"
+      @dblclick="onDoubleClick"
       @load.capture="schedule"
     />
 

@@ -30,6 +30,7 @@ import StickyNoteSheet, { type StickyNoteDraft } from './components/StickyNoteSh
 import LibraryManagerDialog, { type ManagerTab } from './components/LibraryManagerDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import FileDropCard from './components/FileDropCard.vue'
+import ImageLightbox from './components/ImageLightbox.vue'
 import ToastStack from './components/ToastStack.vue'
 import AppIcon from './components/AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './components/AppActionMenu.vue'
@@ -1357,6 +1358,7 @@ watch(tasks, (next, previous) => {
 
     <ConfirmDialog />
     <FileDropCard :controller="fileDrop" />
+    <ImageLightbox />
     <ToastStack />
   </div>
 </template>

@@ -3,9 +3,11 @@ import { ref, watchPostEffect } from 'vue'
 import { renderMarkdownToHtml } from '../lib/markdown'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
+import { useImageLightbox } from '../composables/useImageLightbox'
 
 const props = defineProps<{ content: string; compact?: boolean }>()
 const root = ref<HTMLElement>()
+const { openFromDoubleClick } = useImageLightbox()
 
 watchPostEffect(() => {
   const el = root.value
@@ -42,5 +44,5 @@ watchPostEffect(() => {
 })
 </script>
 <template>
-  <div ref="root" class="note-content" :class="{ 'note-content-compact': compact }" />
+  <div ref="root" class="note-content" :class="{ 'note-content-compact': compact }" @dblclick="openFromDoubleClick" />
 </template>
