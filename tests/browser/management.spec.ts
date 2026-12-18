@@ -243,7 +243,7 @@ test('single desktop manager entry, unified naming, backup menu restore warning/
   await expect(page.locator('.toast-item')).toContainText('恢复成功：2 个资料源、1 篇章节、3 条笔记与进度、4 条便利贴')
 })
 
-test('library manager dialog and tab bar keep identical height and top position across all four tabs', async ({ page }) => {
+test('library manager dialog and tab bar keep identical height and top position across all five tabs', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
   await page.getByRole('button', { name: '资料管理' }).click()
@@ -252,7 +252,7 @@ test('library manager dialog and tab bar keep identical height and top position 
   await expect(dialog).toBeVisible()
   const tabBar = dialog.locator('.dialog-tabs')
 
-  const tabPatterns = [/资料源/, /导入任务/, /回收站/, /运行诊断/]
+  const tabPatterns = [/资料源/, /导入任务/, /回收站/, /运行诊断/, /MCP 服务/]
   const measurements: Array<{
     dialogHeight: number
     dialogTop: number

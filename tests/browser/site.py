@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def do_GET(self):
             if self.path.startswith("/import-fixture/"):
                 return self.fixture(self.path)
-            if self.path.startswith("/api/"):
+            if self.path.startswith("/api/") or self.path.split("?")[0] == "/mcp":
                 return super().do_GET()
             url = self.path.split("?")[0]
             directory = root if url.startswith("/content/") else project / "dist"

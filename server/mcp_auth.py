@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import hmac
+from pathlib import Path
 import secrets
 from typing import Any, Mapping
 
 from .task_store import TaskStore, utc_now
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 MCP_TOKEN_PREFIX = "ll_mcp_"
 META_ENABLED = "mcp_enabled"
@@ -160,5 +163,6 @@ def build_mcp_config_payload(
         "callCount": cfg["callCount"],
         "endpointUrl": endpoint_url,
         "stdioCommand": "python3 -m server.mcp_stdio",
+        "projectDir": str(_PROJECT_ROOT),
         "tools": tools,
     }

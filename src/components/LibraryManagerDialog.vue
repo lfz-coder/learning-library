@@ -5,9 +5,10 @@ import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatu
 import { useConfirm } from '../composables/useConfirm'
 import SourceManager from './SourceManager.vue'
 import AdminPanel from './AdminPanel.vue'
+import McpSettingsPanel from './McpSettingsPanel.vue'
 import AppIcon from './AppIcon.vue'
 
-export type ManagerTab = 'sources' | 'tasks' | 'trash' | 'diagnostics'
+export type ManagerTab = 'sources' | 'tasks' | 'trash' | 'diagnostics' | 'mcp'
 
 const props = defineProps<{
   sources: SourceConfig[]
@@ -117,7 +118,7 @@ async function confirmEmptyTrash() {
   if (ok) emit('empty-trash')
 }
 
-const TAB_ORDER: ManagerTab[] = ['sources', 'tasks', 'trash', 'diagnostics']
+const TAB_ORDER: ManagerTab[] = ['sources', 'tasks', 'trash', 'diagnostics', 'mcp']
 const tabListRef = ref<HTMLElement>()
 
 function selectTab(next: ManagerTab) {
@@ -241,6 +242,17 @@ defineExpose({ open, close })
           @click="selectTab('diagnostics')"
         >
           <span class="dialog-tab-label">运行诊断</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="dialog-tab"
+          :class="{ active: tab === 'mcp' }"
+          :aria-selected="tab === 'mcp'"
+          :tabindex="tab === 'mcp' ? 0 : -1"
+          @click="selectTab('mcp')"
+        >
+          <span class="dialog-tab-label">MCP 服务</span>
         </button>
       </div>
 
@@ -418,7 +430,10 @@ defineExpose({ open, close })
         </section>
 
         <!-- Tab 4: Diagnostics -->
-        <AdminPanel v-else :metrics="metrics" :diagnostics="diagnostics" :tasks="tasks" />
+        <AdminPanel v-else-if="tab === 'diagnostics'" :metrics="metrics" :diagnostics="diagnostics" :tasks="tasks" />
+
+        <!-- Tab 5: MCP Service -->
+        <McpSettingsPanel v-else-if="tab === 'mcp'" />
       </div>
     </div>
   </dialog>
