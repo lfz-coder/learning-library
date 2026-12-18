@@ -495,7 +495,9 @@ def render_markdown_to_html(source: str) -> str:
     return render_blocks(protected.split("\n"))
 
 
-def encode_chapter_body(content: str, fmt: str = "markdown") -> str:
+def encode_chapter_body(content: str | None, fmt: str = "markdown") -> str:
+    if content is not None and not isinstance(content, str):
+        raise ValueError("content 必须是字符串")
     fmt_clean = (fmt or "markdown").strip().lower()
     if fmt_clean not in ("markdown", "html"):
         raise ValueError("format 参数仅支持 'markdown' 或 'html'")
@@ -802,24 +804,53 @@ def _tool_batch_create_chapters(rt: McpRuntime, args: dict[str, Any]) -> dict[st
     if not isinstance(items, list) or not items:
         raise ValueError("chapters 必须是非空数组")
     default_format = args.get("default_format", "markdown")
+    if (default_format or "markdown").strip().lower() not in ("markdown", "html"):
+        raise ValueError("default_format 仅支持 'markdown' 或 'html'")
 
-    id_map: dict[str, str] = {}
-    created: list[dict[str, Any]] = []
+    # Pre-validate the entire batch before creating any chapters so malformed
+    # later entries never leave a half-created tree behind.
+    seen_keys: set[str] = set()
 
-    def _create_one(item: dict[str, Any], inherited_parent: str | None) -> None:
+    def _validate_one(item: Any) -> None:
         if not isinstance(item, dict):
             raise ValueError("chapters 每一项必须是对象")
         title = item.get("title")
         if not isinstance(title, str) or not title.strip():
             raise ValueError("章节标题不能为空")
-        fmt = item.get("format", default_format)
-        body = encode_chapter_body(str(item.get("content") or ""), fmt)
+        content_val = item.get("content")
+        if content_val is not None and not isinstance(content_val, str):
+            raise ValueError("content 必须是字符串")
+        fmt = (item.get("format") or default_format or "markdown").strip().lower()
+        if fmt not in ("markdown", "html"):
+            raise ValueError("format 参数仅支持 'markdown' 或 'html'")
+        if "parent_key" in item and item["parent_key"]:
+            pkey = str(item["parent_key"])
+            if pkey not in seen_keys:
+                raise ValueError(f"parent_key '{pkey}' 尚未创建，请按父节点先于子节点的顺序排列")
+        key = item.get("key")
+        if key is not None and str(key).strip():
+            seen_keys.add(str(key).strip())
+        children = item.get("children")
+        if children is not None and not isinstance(children, list):
+            raise ValueError("children 必须是数组")
+        if isinstance(children, list):
+            for child in children:
+                _validate_one(child)
+
+    for root_item in items:
+        _validate_one(root_item)
+
+    id_map: dict[str, str] = {}
+    created: list[dict[str, Any]] = []
+
+    def _create_one(item: dict[str, Any], inherited_parent: str | None) -> None:
+        title = item["title"]
+        fmt = item.get("format") or default_format
+        body = encode_chapter_body(item.get("content") or "", fmt)
 
         parent_id = inherited_parent
         if "parent_key" in item and item["parent_key"]:
             pkey = str(item["parent_key"])
-            if pkey not in id_map:
-                raise ValueError(f"parent_key '{pkey}' 尚未创建，请按父节点先于子节点的顺序排列")
             parent_id = id_map[pkey]
         elif "parent_id" in item and item["parent_id"] is not None:
             parent_id = item["parent_id"]
@@ -843,10 +874,12 @@ def _tool_batch_create_chapters(rt: McpRuntime, args: dict[str, Any]) -> dict[st
             for child in children:
                 _create_one(child, new_id)
 
-    for root_item in items:
-        _create_one(root_item, None)
-
-    invalidate_source_frameworks_cache(source_id)
+    try:
+        for root_item in items:
+            _create_one(root_item, None)
+    finally:
+        if created:
+            invalidate_source_frameworks_cache(source_id)
     return {
         "sourceId": source_id,
         "createdCount": len(created),
@@ -881,7 +914,8 @@ def _tool_append_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]
     addition = args.get("content")
     if not isinstance(addition, str) or not addition:
         raise ValueError("content 必须是非空字符串")
-    separator = args.get("separator", "\n\n")
+    raw_sep = args.get("separator")
+    separator = "\n\n" if raw_sep is None else str(raw_sep)
     fmt = (args.get("format") or "markdown").strip().lower()
     _require_active_source(rt, source_id)
     catalog = rt.chapters.list(source_id)["pages"]
@@ -1022,8 +1056,11 @@ def _tool_upload_asset_base64(rt: McpRuntime, args: dict[str, Any]) -> dict[str,
     if encoded.startswith("data:"):
         header, _, encoded = encoded.partition(",")
     content_type = str(args.get("content_type") or (header[5:].split(";", 1)[0] if header.startswith("data:") else ""))
+    cleaned_b64 = re.sub(r"\s+", "", encoded)
+    if not cleaned_b64:
+        raise ValueError("data_base64 不能为空")
     try:
-        binary = base64.b64decode(encoded, validate=False)
+        binary = base64.b64decode(cleaned_b64, validate=True)
     except Exception as exc:
         raise ValueError("data_base64 不是有效的 Base64 数据") from exc
     return save_source_asset(

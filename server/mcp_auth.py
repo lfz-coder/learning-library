@@ -117,17 +117,29 @@ def record_mcp_call(store: TaskStore) -> None:
         )
 
 
+def _get_header_ci(headers: Mapping[str, str] | Any, name: str) -> str:
+    val = headers.get(name)
+    if isinstance(val, str) and val:
+        return val
+    target = name.lower()
+    if hasattr(headers, "items"):
+        for k, v in headers.items():
+            if isinstance(k, str) and k.lower() == target and isinstance(v, str) and v:
+                return v
+    return ""
+
+
 def extract_api_key(headers: Mapping[str, str] | Any) -> str | None:
     """Extract token from Authorization: Bearer <token> or X-API-Key: <token>."""
     if headers is None:
         return None
-    auth = headers.get("Authorization") or headers.get("authorization") or ""
-    if isinstance(auth, str) and auth.strip():
+    auth = _get_header_ci(headers, "Authorization")
+    if auth.strip():
         parts = auth.strip().split(None, 1)
         if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
             return parts[1].strip()
-    api_key = headers.get("X-API-Key") or headers.get("x-api-key") or ""
-    if isinstance(api_key, str) and api_key.strip():
+    api_key = _get_header_ci(headers, "X-API-Key")
+    if api_key.strip():
         return api_key.strip()
     return None
 

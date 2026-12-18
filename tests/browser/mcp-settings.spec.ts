@@ -63,6 +63,27 @@ test('MCP settings panel: status toggle, token visibility & rotation, client sni
   await panel.getByRole('button', { name: '隐藏', exact: true }).click()
   await expect(tokenBox).toContainText('••••••••••••')
 
+  // Copying JSON snippet while token is masked must copy the REAL full token (never bullets)
+  await page.evaluate(() => {
+    ;(window as unknown as { __copiedTexts?: string[] }).__copiedTexts = []
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          ;(window as unknown as { __copiedTexts?: string[] }).__copiedTexts?.push(text)
+        },
+      },
+    })
+  })
+  const maskedSnippet = panel.getByTestId('mcp-snippet-code')
+  await expect(maskedSnippet).toContainText('••••••••••••')
+  await panel.getByRole('button', { name: '复制 JSON 配置' }).click()
+  const copiedWhenMasked = await page.evaluate(
+    () => (window as unknown as { __copiedTexts?: string[] }).__copiedTexts?.at(-1) || '',
+  )
+  expect(copiedWhenMasked).toContain(initialToken)
+  expect(copiedWhenMasked).not.toContain('••••')
+
   // Toggle MCP service off -> status badge updates and /mcp returns 403
   const switchBtn = panel.getByRole('switch', { name: '启用 MCP 服务' })
   await expect(switchBtn).toHaveAttribute('aria-checked', 'true')
@@ -109,6 +130,9 @@ test('MCP settings panel: status toggle, token visibility & rotation, client sni
   await panel.getByRole('tab', { name: 'Stdio 本地桥接' }).click()
   await expect(snippetCode).toContainText('"command": "python3"')
   await expect(snippetCode).toContainText('server.mcp_stdio')
+  await expect(snippetCode).toContainText('"PYTHONPATH":')
+  await expect(snippetCode).toContainText('"cwd":')
+  await expect(snippetCode).not.toContainText('/path/to/learning-library')
   await expect(snippetCode).toContainText('LEARNING_LIBRARY_MCP_TOKEN')
   await expect(snippetCode).toContainText(rotatedToken)
 

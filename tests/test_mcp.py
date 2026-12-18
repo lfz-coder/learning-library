@@ -469,6 +469,135 @@ flowchart LR
         self.assertEqual(lines[1]["id"], 2)
         self.assertEqual(lines[1]["result"], {})
 
+    def test_mcp_stdio_bridge_from_external_cwd_with_pythonpath(self):
+        status, cfg, _ = self._request("GET", "/api/mcp/config")
+        self.assertEqual(status, 200)
+        project_dir = cfg.get("projectDir")
+        self.assertIsInstance(project_dir, str)
+        self.assertTrue(Path(project_dir, "server", "mcp_stdio.py").is_file())
+
+        env = {
+            **os.environ,
+            "PYTHONPATH": project_dir,
+            "LEARNING_LIBRARY_MCP_TOKEN": cfg["token"],
+            "LEARNING_LIBRARY_URL": f"http://127.0.0.1:{self.port}/mcp",
+        }
+        stdin_payload = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}) + "\n"
+        with tempfile.TemporaryDirectory() as external_dir:
+            proc = subprocess.run(
+                [sys.executable, "-m", "server.mcp_stdio"],
+                cwd=external_dir,
+                input=stdin_payload,
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=15,
+                check=False,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        resp = json.loads(proc.stdout.strip())
+        self.assertEqual(resp["id"], 7)
+        self.assertEqual(resp["result"], {})
+
+    def test_rich_html_roundtrip_and_edge_cases(self):
+        from server.mcp_auth import extract_api_key
+
+        # Case-insensitive header extraction on plain dicts
+        self.assertEqual(extract_api_key({"X-Api-Key": "ll_mcp_abc"}), "ll_mcp_abc")
+        self.assertEqual(extract_api_key({"AUTHORIZATION": "bearer ll_mcp_xyz"}), "ll_mcp_xyz")
+
+        token = self._get_token()
+        self._call_tool(token, "create_source", {"id": "edge-kb", "name": "边界测试库"})
+
+        # 1. Tiptap-style raw HTML chapter with Mermaid, Callout, Details, and KaTeX
+        rich_html = (
+            '<div class="rich-mermaid" data-mermaid="flowchart TD\nA-->B">'
+            '<pre class="rich-mermaid-source"><code class="language-mermaid">flowchart TD\nA-->B</code></pre>'
+            "</div>"
+            '<div class="rich-callout" data-callout="theorem">'
+            "<p><strong>核心定理</strong></p><p>公式 <span class=\"math inline\" data-tex=\"a^2+b^2=c^2\">a^2+b^2=c^2</span></p>"
+            "</div>"
+            '<details class="rich-details" open="open">'
+            '<summary class="rich-details-summary">展开证明</summary>'
+            '<div class="rich-details-body"><p>证明正文</p></div>'
+            "</details>"
+        )
+        ch = self._call_tool(
+            token,
+            "create_chapter",
+            {"source_id": "edge-kb", "title": "富文本章节", "content": rich_html, "format": "html"},
+        )
+        # get_chapter preserves Mermaid, Callout, Details, and Math
+        fetched = self._call_tool(token, "get_chapter", {"source_id": "edge-kb", "page_id": ch["id"]})
+        self.assertIn("```mermaid\nflowchart TD\nA-->B\n```", fetched["markdown"])
+        self.assertIn("> [!theorem]", fetched["markdown"])
+        self.assertIn("核心定理", fetched["markdown"])
+        self.assertIn("<details open>\n<summary>展开证明</summary>", fetched["markdown"])
+        self.assertIn("证明正文", fetched["markdown"])
+        self.assertIn("$a^2+b^2=c^2$", fetched["markdown"])
+
+        # append_chapter with separator=None does not inject literal "None" and preserves all rich blocks
+        self._call_tool(
+            token,
+            "append_chapter",
+            {"source_id": "edge-kb", "page_id": ch["id"], "content": "追加段落", "separator": None},
+        )
+        after_append = self._call_tool(token, "get_chapter", {"source_id": "edge-kb", "page_id": ch["id"]})
+        self.assertNotIn("None追加段落", after_append["markdown"])
+        self.assertIn("```mermaid", after_append["markdown"])
+        self.assertIn("> [!theorem]", after_append["markdown"])
+        self.assertIn("<details open>", after_append["markdown"])
+        self.assertIn("追加段落", after_append["markdown"])
+
+        # 2. Invalid base64 is rejected cleanly (not silently stripped into garbage)
+        st, rpc_err, _ = self._mcp_rpc(
+            token,
+            "tools/call",
+            {
+                "name": "upload_asset_base64",
+                "arguments": {
+                    "source_id": "edge-kb",
+                    "filename": "bad.png",
+                    "data_base64": "!!!not-valid-base64!!!",
+                },
+            },
+            req_id=91,
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(rpc_err["result"]["isError"])
+
+        # 3. batch_create_chapters pre-validates tree so malformed later item creates 0 chapters
+        before_count = self._call_tool(token, "list_chapters", {"source_id": "edge-kb"})["count"]
+        st, batch_err, _ = self._mcp_rpc(
+            token,
+            "tools/call",
+            {
+                "name": "batch_create_chapters",
+                "arguments": {
+                    "source_id": "edge-kb",
+                    "chapters": [
+                        {"key": "ok-1", "title": "正常章节", "content": "ok"},
+                        {"key": "bad-2", "parent_key": "missing-parent", "title": "坏章节", "content": "bad"},
+                    ],
+                },
+            },
+            req_id=92,
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(batch_err["result"]["isError"])
+        after_count = self._call_tool(token, "list_chapters", {"source_id": "edge-kb"})["count"]
+        self.assertEqual(before_count, after_count)
+
+        # 4. purge_source rejects active (non-archived) source
+        st, purge_err, _ = self._mcp_rpc(
+            token,
+            "tools/call",
+            {"name": "purge_source", "arguments": {"source_id": "edge-kb"}},
+            req_id=93,
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(purge_err["result"]["isError"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -223,6 +223,46 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
             return f"{'#' * level} {text}" if text else ""
         if tag == "hr":
             return "---"
+        if "rich-mermaid" in classes:
+            code_el = node.find("code")
+            src = str(node.get("data-mermaid") or (code_el.get_text() if code_el else "")).strip()
+            return f"```mermaid\n{src}\n```" if src else ""
+        if "rich-callout" in classes or ("callout" in classes and node.has_attr("data-callout")):
+            kind = str(node.get("data-callout") or "note").strip().lower() or "note"
+            inner = render_blocks(node)
+            quoted = (
+                "\n".join(f"> {line}" if line.strip() else ">" for line in inner.splitlines())
+                if inner
+                else ">"
+            )
+            return f"> [!{kind}]\n{quoted}"
+        if tag == "details":
+            summary_el = next(
+                (c for c in node.contents if isinstance(c, Tag) and c.name.lower() == "summary"),
+                None,
+            )
+            summary_text = inline_children(summary_el).strip() if summary_el else "展开详情"
+            body_el = next(
+                (
+                    c
+                    for c in node.contents
+                    if isinstance(c, Tag) and "rich-details-body" in (c.get("class") or [])
+                ),
+                None,
+            )
+            if body_el is not None:
+                body_md = render_blocks(body_el)
+            else:
+                parts = []
+                for child in node.contents:
+                    if child is summary_el:
+                        continue
+                    rendered_child = render_block(child)
+                    if rendered_child and rendered_child.strip():
+                        parts.append(rendered_child.strip())
+                body_md = "\n\n".join(parts)
+            open_attr = " open" if node.has_attr("open") else ""
+            return f"<details{open_attr}>\n<summary>{summary_text}</summary>\n\n{body_md}\n\n</details>"
         if tag == "pre" or "code-copy-outer-scaffold" in classes:
             pre = node if tag == "pre" else node.find("pre")
             if not pre:

@@ -91,6 +91,7 @@ function buildSnippet(token: string): string {
           args,
           cwd,
           env: {
+            PYTHONPATH: cwd,
             LEARNING_LIBRARY_URL: endpoint,
             LEARNING_LIBRARY_MCP_TOKEN: token,
           },
