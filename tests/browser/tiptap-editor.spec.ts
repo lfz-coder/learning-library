@@ -282,3 +282,238 @@ test('Tiptap Phase 2: slash menu inserts callout/details/mermaid, bubble bar for
     await request.delete(chapterUrl, { data: {} }).catch(() => null)
   }
 })
+
+test('Tiptap Callout and Details forbid nesting and replace Callout type in-place from toolbar and slash menu', async ({ page, request }) => {
+  const created = await request.post('/api/library/d2l-zh/chapters', {
+    data: {
+      title: 'Tiptap 防嵌套与就地切换测试',
+      parentId: null,
+      body: '<main class="content"><h2>防嵌套验证</h2><p></p></main>',
+    },
+  })
+  expect(created.ok()).toBeTruthy()
+  const { id } = (await created.json()) as { id: string }
+  const chapterUrl = `/api/library/d2l-zh/chapters/${encodeURIComponent(id)}`
+
+  try {
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Tiptap 防嵌套与就地切换测试', exact: true }).click()
+    await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+
+    const field = page.getByRole('textbox', { name: '章节正文', exact: true })
+    await expect(field).toBeVisible()
+    await field.locator('p').last().click()
+
+    const insertTrigger = page.locator('.tiptap-toolbar').getByRole('button', { name: '插入结构块', exact: true })
+    const insertPopover = page.getByRole('dialog', { name: '插入学习结构块' })
+
+    // 1. Insert Warning callout via toolbar and type content inside it
+    await insertTrigger.click()
+    await expect(insertPopover).toBeVisible()
+    await insertPopover.getByRole('button', { name: /警告/ }).click()
+
+    const callouts = field.locator('.rich-callout')
+    await expect(callouts).toHaveCount(1)
+    await expect(callouts.first()).toHaveAttribute('data-callout', 'warning')
+    await page.keyboard.type('原始警告说明内容')
+    await expect(callouts.first()).toContainText('原始警告说明内容')
+
+    // 2. Clicking the same type (warning) inside callout keeps it unchanged without duplicating
+    await insertTrigger.click()
+    await expect(insertPopover).toBeVisible()
+    await insertPopover.getByRole('button', { name: /警告/ }).click()
+    await expect(callouts).toHaveCount(1)
+    await expect(field.locator('.rich-callout .rich-callout')).toHaveCount(0)
+    await expect(callouts.first()).toHaveAttribute('data-callout', 'warning')
+    await expect(callouts.first()).toContainText('原始警告说明内容')
+
+    // 3. Selecting Theorem via toolbar while cursor is inside Warning replaces type in-place
+    await insertTrigger.click()
+    await expect(insertPopover).toBeVisible()
+    await insertPopover.getByRole('button', { name: /定理/ }).click()
+    await expect(callouts).toHaveCount(1)
+    await expect(field.locator('.rich-callout .rich-callout')).toHaveCount(0)
+    await expect(callouts.first()).toHaveAttribute('data-callout', 'theorem')
+    await expect(callouts.first()).toContainText('原始警告说明内容')
+
+    // 4. Selecting Note via "/" slash menu while cursor is inside Theorem replaces type in-place
+    await page.keyboard.type(' /zhuyi')
+    const slashMenu = page.getByRole('listbox', { name: '斜杠命令菜单' })
+    await expect(slashMenu).toBeVisible()
+    await expect(slashMenu).toContainText('注意框')
+    await page.keyboard.press('Enter')
+    await expect(slashMenu).toBeHidden()
+
+    await expect(callouts).toHaveCount(1)
+    await expect(field.locator('.rich-callout .rich-callout')).toHaveCount(0)
+    await expect(callouts.first()).toHaveAttribute('data-callout', 'note')
+    await expect(callouts.first()).toContainText('原始警告说明内容')
+
+    // 5. Verify Details block also prevents nesting when cursor is inside Details
+    await page.evaluate(() => {
+      const body = document.querySelector('.tiptap-body')
+      if (!body) return
+      const range = document.createRange()
+      range.selectNodeContents(body)
+      range.collapse(false)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+    })
+    await page.keyboard.press('Enter')
+    await insertTrigger.click()
+    await insertPopover.getByRole('button', { name: /折叠块/ }).click()
+    const details = field.locator('.rich-details')
+    await expect(details).toHaveCount(1)
+
+    await details.locator('.rich-details-body p').first().click()
+    await insertTrigger.click()
+    await insertPopover.getByRole('button', { name: /折叠块/ }).click()
+    await expect(details).toHaveCount(1)
+    await expect(field.locator('.rich-details .rich-details')).toHaveCount(0)
+
+    // 6. Save and verify reading mode has exactly 1 Note callout (no nesting) with original text intact
+    await page.getByRole('button', { name: '保存章节' }).click()
+    await expect(page.locator('.snapshot .rich-callout')).toHaveCount(1)
+    await expect(page.locator('.snapshot .rich-callout .rich-callout')).toHaveCount(0)
+    await expect(page.locator('.snapshot .rich-callout[data-callout="note"]')).toContainText('原始警告说明内容')
+    await expect(page.locator('.snapshot details.rich-details')).toHaveCount(1)
+    await expect(page.locator('.snapshot details.rich-details details.rich-details')).toHaveCount(0)
+  } finally {
+    await request.delete(chapterUrl, { data: {} }).catch(() => null)
+  }
+})
+
+test('Tiptap table forbids nesting, renders column dividers, expands in-place preserving data, and confirms before shrinking', async ({ page, request }) => {
+  const created = await request.post('/api/library/d2l-zh/chapters', {
+    data: {
+      title: 'Tiptap 表格防嵌套与原地调尺寸测试',
+      parentId: null,
+      body: '<main class="content"><h2>表格尺寸验证</h2><p></p></main>',
+    },
+  })
+  expect(created.ok()).toBeTruthy()
+  const { id } = (await created.json()) as { id: string }
+  const chapterUrl = `/api/library/d2l-zh/chapters/${encodeURIComponent(id)}`
+
+  try {
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Tiptap 表格防嵌套与原地调尺寸测试', exact: true }).click()
+    await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+
+    const field = page.getByRole('textbox', { name: '章节正文', exact: true })
+    await expect(field).toBeVisible()
+    await field.locator('p').last().click()
+
+    const tableBtn = page.locator('.tiptap-toolbar').getByRole('button', { name: '表格', exact: true })
+
+    // 1. Insert a 3x3 table
+    await tableBtn.click()
+    const insertDialog = page.getByRole('dialog', { name: '插入表格' })
+    await expect(insertDialog).toBeVisible()
+    await insertDialog.getByRole('button', { name: '快捷 3×3' }).click()
+
+    const tables = field.locator('table')
+    await expect(tables).toHaveCount(1)
+    const table = tables.first()
+    await expect(table.locator('tr')).toHaveCount(3)
+    await expect(table.locator('tr').first().locator('th, td')).toHaveCount(3)
+
+    // Verify column divider right border is rendered on non-last cells
+    const colBorderWidth = await table.locator('tr').first().locator('th, td').first().evaluate(el => {
+      return getComputedStyle(el).borderRightWidth
+    })
+    expect(colBorderWidth).toBe('1px')
+
+    // Fill data into cells across columns 1, 2, 3
+    const row0Cells = table.locator('tr').nth(0).locator('th, td')
+    const row1Cells = table.locator('tr').nth(1).locator('th, td')
+    await row0Cells.nth(0).click()
+    await page.keyboard.type('标题A')
+    await row0Cells.nth(1).click()
+    await page.keyboard.type('标题B')
+    await row0Cells.nth(2).click()
+    await page.keyboard.type('标题C')
+    await row1Cells.nth(0).click()
+    await page.keyboard.type('数据1')
+    await row1Cells.nth(1).click()
+    await page.keyboard.type('数据2')
+    await row1Cells.nth(2).click()
+    await page.keyboard.type('数据3')
+
+    // 2. Trying /table inside a table cell must NOT nest a table
+    await row1Cells.nth(0).click()
+    await page.keyboard.type(' /table')
+    const slashMenu = page.getByRole('listbox', { name: '斜杠命令菜单' })
+    await expect(slashMenu).toBeVisible()
+    await page.keyboard.press('Enter')
+    await expect(slashMenu).toBeHidden()
+    await expect(tables).toHaveCount(1)
+    await expect(field.locator('table table')).toHaveCount(0)
+
+    // 3. Expand in-place 3x3 -> 3x4 via toolbar picker: preserves all data, no nested table
+    await tableBtn.click()
+    const resizeDialog = page.getByRole('dialog', { name: '调整表格尺寸' })
+    await expect(resizeDialog).toBeVisible()
+    await resizeDialog.getByRole('button', { name: '调整为 3 行 4 列表格' }).click()
+
+    await expect(tables).toHaveCount(1)
+    await expect(field.locator('table table')).toHaveCount(0)
+    await expect(table.locator('tr')).toHaveCount(3)
+    await expect(table.locator('tr').nth(0).locator('th, td')).toHaveCount(4)
+    await expect(table.locator('tr').nth(0)).toContainText('标题A')
+    await expect(table.locator('tr').nth(0)).toContainText('标题B')
+    await expect(table.locator('tr').nth(0)).toContainText('标题C')
+    await expect(table.locator('tr').nth(1)).toContainText('数据1')
+    await expect(table.locator('tr').nth(1)).toContainText('数据2')
+    await expect(table.locator('tr').nth(1)).toContainText('数据3')
+
+    // 4. Shrink 3x4 -> 3x2: opens confirm dialog; Cancel keeps 3x4 intact
+    await tableBtn.click()
+    await expect(resizeDialog).toBeVisible()
+    await resizeDialog.getByRole('button', { name: '调整为 3 行 2 列表格' }).click()
+
+    const confirmDialog = page.getByRole('alertdialog', { name: '调整表格尺寸' })
+    await expect(confirmDialog).toBeVisible()
+    await expect(confirmDialog).toContainText('将表格从 3×4 调整为 3×2')
+    await confirmDialog.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(confirmDialog).toBeHidden()
+
+    await expect(table.locator('tr').nth(0).locator('th, td')).toHaveCount(4)
+    await expect(table.locator('tr').nth(0)).toContainText('标题C')
+    await expect(table.locator('tr').nth(1)).toContainText('数据3')
+
+    // 5. Shrink 3x4 -> 3x2 again and Confirm: trims trailing columns while preserving cols 1-2
+    await tableBtn.click()
+    await expect(resizeDialog).toBeVisible()
+    await resizeDialog.getByRole('button', { name: '调整为 3 行 2 列表格' }).click()
+    await expect(confirmDialog).toBeVisible()
+    await confirmDialog.getByRole('button', { name: '确定裁剪', exact: true }).click()
+    await expect(confirmDialog).toBeHidden()
+
+    await expect(tables).toHaveCount(1)
+    await expect(table.locator('tr')).toHaveCount(3)
+    await expect(table.locator('tr').nth(0).locator('th, td')).toHaveCount(2)
+    await expect(table.locator('tr').nth(0)).toContainText('标题A')
+    await expect(table.locator('tr').nth(0)).toContainText('标题B')
+    await expect(table.locator('tr').nth(0)).not.toContainText('标题C')
+    await expect(table.locator('tr').nth(1)).toContainText('数据1')
+    await expect(table.locator('tr').nth(1)).toContainText('数据2')
+    await expect(table.locator('tr').nth(1)).not.toContainText('数据3')
+
+    // 6. Save and verify reading mode renders 3x2 table with column borders
+    await page.getByRole('button', { name: '保存章节' }).click()
+    const readTable = page.locator('.snapshot table').first()
+    await expect(readTable).toBeVisible()
+    await expect(readTable.locator('tr')).toHaveCount(3)
+    await expect(readTable.locator('tr').first().locator('th, td')).toHaveCount(2)
+    await expect(readTable).toContainText('标题A')
+    await expect(readTable).toContainText('数据2')
+    const readColBorderWidth = await readTable.locator('tr').first().locator('th, td').first().evaluate(el => {
+      return getComputedStyle(el).borderRightWidth
+    })
+    expect(readColBorderWidth).toBe('1px')
+  } finally {
+    await request.delete(chapterUrl, { data: {} }).catch(() => null)
+  }
+})

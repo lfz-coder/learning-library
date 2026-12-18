@@ -2037,19 +2037,33 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 
 /* Tables & Blockquotes */
 .snapshot table {
+  --table-border: color-mix(in srgb, var(--line-strong) 84%, var(--ink) 16%);
+  --table-head-border: color-mix(in srgb, var(--line-strong) 76%, var(--ink) 24%);
   display: block;
   max-width: 100%;
   overflow: auto;
   border-collapse: collapse;
   margin: 22px 0;
   font: 14px/1.6 var(--sans);
-  border: 1px solid var(--line);
+  border: 1px solid var(--table-border);
   border-radius: 9px;
   background: var(--bg-elevated);
 }
-.snapshot td, .snapshot th { padding: 9px 14px; border-bottom: 1px solid var(--line); text-align: left; }
-.snapshot tr:last-child td { border-bottom: 0; }
-.snapshot th { font-weight: 600; color: var(--ink-strong); background: var(--surface); }
+.snapshot td, .snapshot th {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--table-border);
+  border-right: 1px solid var(--table-border);
+  text-align: left;
+}
+.snapshot tr > :last-child { border-right: 0; }
+.snapshot tbody tr:last-child > td,
+.snapshot > tr:last-child > td { border-bottom: 0; }
+.snapshot th {
+  font-weight: 600;
+  color: var(--ink-strong);
+  background: var(--surface);
+  border-bottom-color: var(--table-head-border);
+}
 .snapshot tbody tr:hover { background: var(--surface); }
 .snapshot blockquote {
   margin: 20px 0;
@@ -3979,10 +3993,12 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 .editable-body h2 { font-size: 1.38em; padding-bottom: 0.2em; border-bottom: 1px solid var(--line); }
 .editable-body h3 { font-size: 1.15em; }
 .editable-body .tableWrapper {
+  --table-border: color-mix(in srgb, var(--line-strong) 84%, var(--ink) 16%);
+  --table-head-border: color-mix(in srgb, var(--line-strong) 76%, var(--ink) 24%);
   max-width: 100%;
   overflow-x: auto;
   margin: 18px 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--table-border);
   border-radius: 9px;
   background: var(--bg-elevated);
 }
@@ -3994,26 +4010,32 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   border-radius: 0;
 }
 .editable-body table {
+  --table-border: color-mix(in srgb, var(--line-strong) 84%, var(--ink) 16%);
+  --table-head-border: color-mix(in srgb, var(--line-strong) 76%, var(--ink) 24%);
   display: table;
   width: 100%;
   max-width: 100%;
   border-collapse: collapse;
   margin: 18px 0;
   font: 14px/1.6 var(--sans);
-  border: 1px solid var(--line);
+  border: 1px solid var(--table-border);
   border-radius: 9px;
   background: var(--bg-elevated);
 }
 .editable-body td, .editable-body th {
   padding: 9px 14px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--table-border);
+  border-right: 1px solid var(--table-border);
   text-align: left;
 }
-.editable-body tr:last-child td { border-bottom: 0; }
+.editable-body tr > :last-child { border-right: 0; }
+.editable-body tr:last-child > td,
+.editable-body tr:last-child > th { border-bottom: 0; }
 .editable-body th {
   font-weight: 600;
   color: var(--ink-strong);
   background: var(--surface);
+  border-bottom-color: var(--table-head-border);
 }
 .editable-body .rich-math-atom {
   cursor: pointer;
@@ -6869,9 +6891,13 @@ button:active:not(:disabled) {
 .insert-callout-btn[data-callout="tip"] { --callout-accent: var(--callout-tip); }
 .insert-callout-btn[data-callout="note"] { --callout-accent: var(--callout-note); }
 .insert-callout-btn[data-callout="warning"] { --callout-accent: var(--callout-warning); }
-.insert-callout-btn:hover {
+.insert-callout-btn:hover,
+.insert-callout-btn.active {
   border-color: var(--callout-accent);
   background: color-mix(in srgb, var(--callout-accent) 16%, var(--surface));
+}
+.insert-callout-btn.active {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--callout-accent) 45%, transparent);
 }
 .insert-callout-glyph {
   color: var(--callout-accent);

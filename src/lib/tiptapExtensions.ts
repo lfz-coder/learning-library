@@ -1,6 +1,9 @@
 import { Extension, Node, mergeAttributes } from '@tiptap/vue-3'
-import { TextSelection } from '@tiptap/pm/state'
+import { type EditorState, NodeSelection, TextSelection, type Transaction } from '@tiptap/pm/state'
+import { type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { TableMap, addColumn, addRow, removeColumn, removeRow } from '@tiptap/pm/tables'
 import Image from '@tiptap/extension-image'
+import { Table } from '@tiptap/extension-table'
 import DOMPurify from 'dompurify'
 import { RICH_SANITIZE_OPTIONS } from './catalog'
 import { detectCodeLanguage, extractPreText } from './codeHighlight'
@@ -92,6 +95,9 @@ export function preprocessRichHtml(rawHtml: string): string {
       }
     }
   }
+
+  // Flatten nested callout / details containers before normalization
+  flattenNestedStructureDom(container)
 
   // Normalize <details> blocks so <summary> and <div class="rich-details-body"> always exist
   for (const details of Array.from(container.querySelectorAll<HTMLElement>('details'))) {
@@ -784,13 +790,193 @@ export const RichAudio = Node.create({
   },
 })
 
+const CALLOUT_DOM_SELECTOR = '.rich-callout, .callout[data-callout]'
+
+function flattenNestedStructureDom(container: HTMLElement) {
+  // Flatten nested Callout containers bottom-up so Callout never nests inside Callout
+  const callouts = Array.from(container.querySelectorAll<HTMLElement>(CALLOUT_DOM_SELECTOR)).reverse()
+  for (const callout of callouts) {
+    const parentCallout = callout.parentElement?.closest(CALLOUT_DOM_SELECTOR)
+    if (!parentCallout) continue
+    for (const head of Array.from(callout.querySelectorAll(':scope > .rich-callout-head'))) {
+      head.remove()
+    }
+    const contentWrap = callout.querySelector<HTMLElement>(':scope > .rich-callout-content')
+    const sourceEl = contentWrap ?? callout
+    const frag = document.createDocumentFragment()
+    while (sourceEl.firstChild) {
+      frag.appendChild(sourceEl.firstChild)
+    }
+    callout.replaceWith(frag)
+  }
+
+  // Flatten nested <details> containers bottom-up so Details never nests inside Details
+  const detailsList = Array.from(container.querySelectorAll<HTMLElement>('details')).reverse()
+  for (const nestedDetails of detailsList) {
+    const parentDetails = nestedDetails.parentElement?.closest('details')
+    if (!parentDetails) continue
+    const frag = document.createDocumentFragment()
+    for (const child of Array.from(nestedDetails.childNodes)) {
+      if (child instanceof HTMLElement && child.tagName === 'SUMMARY') {
+        const text = (child.textContent || '').trim()
+        if (text) {
+          const p = document.createElement('p')
+          p.textContent = text
+          frag.appendChild(p)
+        }
+      } else if (child instanceof HTMLElement && child.classList.contains('rich-details-body')) {
+        while (child.firstChild) {
+          frag.appendChild(child.firstChild)
+        }
+      } else {
+        frag.appendChild(child)
+      }
+    }
+    nestedDetails.replaceWith(frag)
+  }
+
+  // Flatten nested <table> elements inside table cells bottom-up so Table never nests inside Table
+  const tables = Array.from(container.querySelectorAll<HTMLElement>('table')).reverse()
+  for (const nestedTable of tables) {
+    const parentTable = nestedTable.parentElement?.closest('td, th, table')
+    if (!parentTable) continue
+    const frag = document.createDocumentFragment()
+    for (const cell of Array.from(nestedTable.querySelectorAll<HTMLElement>('th, td'))) {
+      const text = (cell.textContent || '').trim()
+      if (text) {
+        const p = document.createElement('p')
+        p.textContent = text
+        frag.appendChild(p)
+      }
+    }
+    nestedTable.replaceWith(frag)
+  }
+}
+
+/**
+ * Flatten nested callout / details / table wrappers in pasted HTML before ProseMirror parses it.
+ */
+export function sanitizePastedStructureHtml(rawHtml: string): string {
+  if (!rawHtml || (!rawHtml.includes('callout') && !rawHtml.includes('details') && !rawHtml.includes('<table'))) {
+    return rawHtml
+  }
+  const container = document.createElement('div')
+  container.innerHTML = rawHtml
+  flattenNestedStructureDom(container)
+  return container.innerHTML
+}
+
+export function getTableDimensions(tableNode: ProseMirrorNode): { rows: number; cols: number } {
+  const map = TableMap.get(tableNode)
+  return { rows: map.height, cols: map.width }
+}
+
+/**
+ * Resize an existing ProseMirror table node in-place inside a single transaction,
+ * preserving all cells within the kept area and appending/trimming rows & columns at the end.
+ */
+export function buildResizeTableTransaction(
+  state: EditorState,
+  tablePos: number,
+  targetRows: number,
+  targetCols: number,
+): Transaction | null {
+  const nextRows = Math.max(1, Math.floor(targetRows))
+  const nextCols = Math.max(1, Math.floor(targetCols))
+  const initialTable = state.doc.nodeAt(tablePos)
+  if (!initialTable || initialTable.type.name !== 'table') return null
+
+  const initialMap = TableMap.get(initialTable)
+  if (initialMap.height === nextRows && initialMap.width === nextCols) return null
+
+  const tr = state.tr
+  const getCurrentRect = () => {
+    const table = tr.doc.nodeAt(tablePos)
+    if (!table || table.type.name !== 'table') return null
+    const map = TableMap.get(table)
+    return {
+      map,
+      table,
+      tableStart: tablePos + 1,
+      left: 0,
+      top: 0,
+      right: map.width,
+      bottom: map.height,
+    }
+  }
+
+  let rect = getCurrentRect()
+  while (rect && rect.map.width < nextCols) {
+    addColumn(tr, rect, rect.map.width)
+    rect = getCurrentRect()
+  }
+  while (rect && rect.map.width > nextCols) {
+    removeColumn(tr, rect, rect.map.width - 1)
+    rect = getCurrentRect()
+  }
+
+  rect = getCurrentRect()
+  while (rect && rect.map.height < nextRows) {
+    addRow(tr, rect, rect.map.height)
+    rect = getCurrentRect()
+  }
+  while (rect && rect.map.height > nextRows) {
+    removeRow(tr, rect, rect.map.height - 1)
+    rect = getCurrentRect()
+  }
+
+  return tr.docChanged ? tr : null
+}
+
+/**
+ * Extended Table node placed outside the generic `block` group so tables cannot nest inside table cells,
+ * while remaining permitted in top-level document, framework edit slots, callouts, and details bodies.
+ */
+export const RichTable = Table.extend({
+  group: 'tableBlock',
+})
+
+export interface EnclosingNodeMatch {
+  pos: number
+  node: ProseMirrorNode
+  depth: number
+}
+
+/**
+ * Find the nearest enclosing ancestor node (or selected node itself) matching `nodeTypeName`.
+ */
+export function findEnclosingNode(state: EditorState, nodeTypeName: string): EnclosingNodeMatch | null {
+  const { selection } = state
+  if (selection instanceof NodeSelection && selection.node.type.name === nodeTypeName) {
+    return { pos: selection.from, node: selection.node, depth: selection.$from.depth }
+  }
+  const { $from } = selection
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const node = $from.node(depth)
+    if (node.type.name === nodeTypeName) {
+      return { pos: $from.before(depth), node, depth }
+    }
+  }
+  return null
+}
+
+/**
+ * Custom top-level Document node that explicitly permits top-level `richCallout` and `richDetails`
+ * while keeping them outside the `block` group so they cannot nest inside themselves.
+ */
+export const RichDocument = Node.create({
+  name: 'doc',
+  topNode: true,
+  content: '(block | richCallout | richDetails | table)+',
+})
+
 /**
  * Lossless wrappers for multi-framework scoped editing slots.
  */
 export const FrameworkEditSlot = Node.create({
   name: 'frameworkEditSlot',
   group: 'block',
-  content: 'block+',
+  content: '(block | richCallout | richDetails | table)+',
 
   addAttributes() {
     return {
@@ -894,8 +1080,8 @@ function nextCalloutType(current: CalloutType): CalloutType {
  */
 export const RichCallout = Node.create({
   name: 'richCallout',
-  group: 'block',
-  content: 'block+',
+  group: 'calloutBlock',
+  content: '(block | table)+',
   defining: true,
 
   addAttributes() {
@@ -1053,7 +1239,7 @@ export const RichDetailsSummary = Node.create({
 
 export const RichDetailsBody = Node.create({
   name: 'richDetailsBody',
-  content: 'block+',
+  content: '(block | richCallout | table)+',
   defining: true,
   isolating: true,
 
@@ -1068,7 +1254,7 @@ export const RichDetailsBody = Node.create({
 
 export const RichDetails = Node.create({
   name: 'richDetails',
-  group: 'block',
+  group: 'detailsBlock',
   content: 'richDetailsSummary richDetailsBody',
   defining: true,
   isolating: true,

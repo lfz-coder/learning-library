@@ -9,7 +9,6 @@ import Link from '@tiptap/extension-link'
 import TextAlign from '@tiptap/extension-text-align'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from '@tiptap/extension-task-item'
-import { Table } from '@tiptap/extension-table'
 import TableRow from '@tiptap/extension-table-row'
 import TableHeader from '@tiptap/extension-table-header'
 import TableCell from '@tiptap/extension-table-cell'
@@ -25,16 +24,24 @@ import {
   RichDetails,
   RichDetailsBody,
   RichDetailsSummary,
+  RichDocument,
   RichImage,
   RichMathBlock,
   RichMathInline,
   RichMermaid,
+  RichTable,
   RichVideo,
+  buildResizeTableTransaction,
+  findEnclosingNode,
+  getTableDimensions,
+  normalizeCalloutType,
   preprocessRichHtml,
+  sanitizePastedStructureHtml,
   type CalloutType,
   type RichMathSelectPayload,
 } from '../lib/tiptapExtensions'
 import { DEFAULT_MERMAID_CODE } from '../lib/mermaid'
+import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import FormulaTools from './FormulaTools.vue'
 import EditorSlashMenu, { type SlashCommandItem } from './EditorSlashMenu.vue'
@@ -48,6 +55,7 @@ const props = defineProps<{
 
 const html = defineModel<string>({ required: true })
 const { showToast } = useToast()
+const { confirm } = useConfirm()
 
 const source = ref(false)
 const formulaToolsRef = ref<InstanceType<typeof FormulaTools>>()
@@ -145,8 +153,16 @@ function togglePopover(kind: 'table' | 'media' | 'link' | 'insert') {
     linkUrlInput.value = String(editor.value.getAttributes('link').href || '')
   }
   if (kind === 'table') {
-    tableHoverRows.value = 3
-    tableHoverCols.value = 3
+    const ed = editor.value
+    const enclosingTable = ed ? findEnclosingNode(ed.state, 'table') : null
+    if (enclosingTable) {
+      const dims = getTableDimensions(enclosingTable.node)
+      tableHoverRows.value = Math.min(6, Math.max(1, dims.rows))
+      tableHoverCols.value = Math.min(6, Math.max(1, dims.cols))
+    } else {
+      tableHoverRows.value = 3
+      tableHoverCols.value = 3
+    }
   }
   activePopover.value = kind
 }
@@ -435,6 +451,19 @@ function insertCallout(calloutType: CalloutType) {
   closePopovers()
   const ed = editor.value
   if (!ed) return
+  const enclosing = findEnclosingNode(ed.state, 'richCallout')
+  if (enclosing) {
+    const currentType = normalizeCalloutType(enclosing.node.attrs.calloutType)
+    if (currentType !== calloutType) {
+      const tr = ed.state.tr.setNodeMarkup(enclosing.pos, undefined, {
+        ...enclosing.node.attrs,
+        calloutType,
+      })
+      ed.view.dispatch(tr)
+    }
+    ed.commands.focus()
+    return
+  }
   ed.chain()
     .focus()
     .insertContent({
@@ -449,6 +478,11 @@ function insertDetails() {
   closePopovers()
   const ed = editor.value
   if (!ed) return
+  if (findEnclosingNode(ed.state, 'richDetails')) {
+    showToast('当前已在折叠块内，不支持嵌套折叠块', 'info')
+    ed.commands.focus()
+    return
+  }
   ed.chain()
     .focus()
     .insertContent({
@@ -535,7 +569,12 @@ function executeSlashCommand(item: SlashCommandItem) {
       toggleFormulaPopover()
       break
     case 'table':
-      insertTableWithSize(3, 3)
+      if (findEnclosingNode(ed.state, 'table')) {
+        showToast('当前已在表格内，不支持嵌套表格；可在工具栏表格按钮中调整尺寸', 'info')
+        ed.commands.focus()
+      } else {
+        void insertTableWithSize(3, 3)
+      }
       break
     case 'image':
       triggerFileInput('image')
@@ -553,10 +592,12 @@ const editor = useEditor({
   content: preprocessRichHtml(html.value),
   extensions: [
     StarterKit.configure({
+      document: false,
       link: false,
       underline: false,
       heading: { levels: [1, 2, 3, 4] },
     }),
+    RichDocument,
     Underline,
     Highlight,
     Link.configure({
@@ -570,7 +611,7 @@ const editor = useEditor({
     TaskItem.configure({
       nested: true,
     }),
-    Table.configure({
+    RichTable.configure({
       resizable: false,
     }),
     TableRow,
@@ -642,6 +683,9 @@ const editor = useEditor({
       }
       return false
     },
+    transformPastedHTML(rawHtml) {
+      return sanitizePastedStructureHtml(rawHtml)
+    },
     handlePaste(_view, event) {
       const files = Array.from(event.clipboardData?.files ?? []).filter(isSupportedMediaFile)
       if (!files.length) return false
@@ -698,8 +742,25 @@ const currentBlockStyle = computed(() => {
 })
 
 const isInTable = computed(() => !!editor.value?.isActive('table'))
+const activeTableSize = computed<{ rows: number; cols: number } | null>(() => {
+  const ed = editor.value
+  if (!ed) return null
+  const enclosing = findEnclosingNode(ed.state, 'table')
+  return enclosing ? getTableDimensions(enclosing.node) : null
+})
 const isImageSelected = computed(() => !!editor.value?.isActive('image'))
 const activeImageWidth = computed(() => String(editor.value?.getAttributes('image').width || ''))
+const activeCalloutType = computed<CalloutType | null>(() => {
+  const ed = editor.value
+  if (!ed) return null
+  const enclosing = findEnclosingNode(ed.state, 'richCallout')
+  return enclosing ? normalizeCalloutType(enclosing.node.attrs.calloutType) : null
+})
+const isInDetails = computed(() => {
+  const ed = editor.value
+  if (!ed) return false
+  return !!findEnclosingNode(ed.state, 'richDetails')
+})
 
 function onBlockStyleChange(val: string) {
   const ed = editor.value
@@ -732,9 +793,48 @@ function toggleCodeBlock() {
   }
 }
 
-function insertTableWithSize(rows: number, cols: number) {
-  editor.value?.chain().focus().insertTable({ rows, cols, withHeaderRow: true }).run()
+async function insertTableWithSize(rows: number, cols: number) {
+  const ed = editor.value
+  if (!ed) return
   closePopovers()
+
+  const enclosingTable = findEnclosingNode(ed.state, 'table')
+  if (enclosingTable) {
+    const { rows: curRows, cols: curCols } = getTableDimensions(enclosingTable.node)
+    if (rows === curRows && cols === curCols) {
+      ed.commands.focus()
+      return
+    }
+    if (rows < curRows || cols < curCols) {
+      const ok = await confirm({
+        title: '调整表格尺寸',
+        message: `将表格从 ${curRows}×${curCols} 调整为 ${rows}×${cols} 会裁剪掉末尾多余的行/列及其内容，确定继续吗？`,
+        confirmText: '确定裁剪',
+        cancelText: '取消',
+        danger: true,
+      })
+      if (!ok) {
+        ed.commands.focus()
+        return
+      }
+      const latestTable = findEnclosingNode(ed.state, 'table')
+      if (!latestTable) return
+      const tr = buildResizeTableTransaction(ed.state, latestTable.pos, rows, cols)
+      if (tr) {
+        ed.view.dispatch(tr)
+      }
+      ed.commands.focus()
+      return
+    }
+    const tr = buildResizeTableTransaction(ed.state, enclosingTable.pos, rows, cols)
+    if (tr) {
+      ed.view.dispatch(tr)
+    }
+    ed.commands.focus()
+    return
+  }
+
+  ed.chain().focus().insertTable({ rows, cols, withHeaderRow: true }).run()
 }
 
 function applyLink() {
@@ -1130,10 +1230,13 @@ watch(
           >
             <AppIcon name="table" :size="14" />
           </button>
-          <div v-if="activePopover === 'table'" class="toolbar-popover toolbar-table-popover" role="dialog" aria-label="插入表格">
+          <div v-if="activePopover === 'table'" class="toolbar-popover toolbar-table-popover" role="dialog" :aria-label="isInTable ? '调整表格尺寸' : '插入表格'">
             <div class="table-grid-header">
-              <span>插入 {{ tableHoverRows }} × {{ tableHoverCols }} 表格</span>
-              <button type="button" class="btn-ghost btn-sm" @click="insertTableWithSize(3, 3)">快捷 3×3</button>
+              <span v-if="activeTableSize">
+                调整为 {{ tableHoverRows }} × {{ tableHoverCols }}（当前 {{ activeTableSize.rows }}×{{ activeTableSize.cols }}）
+              </span>
+              <span v-else>插入 {{ tableHoverRows }} × {{ tableHoverCols }} 表格</span>
+              <button v-if="!isInTable" type="button" class="btn-ghost btn-sm" @click="insertTableWithSize(3, 3)">快捷 3×3</button>
             </div>
             <div class="table-grid-picker">
               <div v-for="r in 6" :key="r" class="table-grid-row">
@@ -1143,7 +1246,7 @@ watch(
                   type="button"
                   class="table-grid-cell"
                   :class="{ active: r <= tableHoverRows && c <= tableHoverCols }"
-                  :aria-label="`插入 ${r} 行 ${c} 列表格`"
+                  :aria-label="isInTable ? `调整为 ${r} 行 ${c} 列表格` : `插入 ${r} 行 ${c} 列表格`"
                   @mouseenter="tableHoverRows = r; tableHoverCols = c"
                   @click="insertTableWithSize(r, c)"
                 />
@@ -1236,13 +1339,16 @@ watch(
             <AppIcon name="chevron-down" :size="12" />
           </button>
           <div v-if="activePopover === 'insert'" class="toolbar-popover toolbar-insert-popover" role="dialog" aria-label="插入学习结构块">
-            <div class="insert-section-title">提示框 Callout</div>
+            <div class="insert-section-title">
+              {{ activeCalloutType ? '提示框 Callout（切换当前类型）' : '提示框 Callout' }}
+            </div>
             <div class="insert-callout-grid">
               <button
                 v-for="item in CALLOUT_META_LIST"
                 :key="item.type"
                 type="button"
                 class="insert-callout-btn"
+                :class="{ active: activeCalloutType === item.type }"
                 :data-callout="item.type"
                 @mousedown.prevent
                 @click="insertCallout(item.type)"
@@ -1391,6 +1497,9 @@ watch(
       :anchor-y="slashState.anchorY"
       :anchor-bottom="slashState.anchorBottom"
       :selected-index="slashState.selectedIndex"
+      :active-callout-type="activeCalloutType"
+      :in-details="isInDetails"
+      :in-table="isInTable"
       @hover="idx => (slashState.selectedIndex = idx)"
       @select="executeSlashCommand"
     />

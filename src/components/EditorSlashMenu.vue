@@ -190,6 +190,9 @@ const props = defineProps<{
   anchorY: number
   anchorBottom: number
   selectedIndex: number
+  activeCalloutType?: string | null
+  inDetails?: boolean
+  inTable?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -199,10 +202,39 @@ const emit = defineEmits<{
 
 const menuEl = ref<HTMLElement>()
 
+const contextualCommands = computed(() => {
+  return SLASH_COMMANDS.map(item => {
+    if (props.activeCalloutType && item.id.startsWith('callout-')) {
+      const targetType = item.id.slice('callout-'.length)
+      return {
+        ...item,
+        description:
+          targetType === props.activeCalloutType
+            ? '当前已为此提示框类型'
+            : `切换当前提示框为${item.label}`,
+      }
+    }
+    if (props.inDetails && item.id === 'details') {
+      return {
+        ...item,
+        description: '当前已在折叠块内（不支持嵌套）',
+      }
+    }
+    if (props.inTable && item.id === 'table') {
+      return {
+        ...item,
+        description: '当前已在表格内（不支持嵌套）',
+      }
+    }
+    return item
+  })
+})
+
 const filteredItems = computed(() => {
   const q = props.query.trim().toLowerCase()
-  if (!q) return SLASH_COMMANDS
-  return SLASH_COMMANDS.filter(item => {
+  const source = contextualCommands.value
+  if (!q) return source
+  return source.filter(item => {
     if (item.label.toLowerCase().includes(q)) return true
     if (item.description.toLowerCase().includes(q)) return true
     if (item.category.toLowerCase().includes(q)) return true
