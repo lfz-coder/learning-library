@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
-import { TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
 import Highlight from '@tiptap/extension-highlight'
@@ -63,7 +63,7 @@ const codeLang = ref('python')
 const uploading = ref(false)
 
 // Popover states
-const activePopover = ref<'none' | 'table' | 'media' | 'link' | 'insert'>('none')
+const activePopover = ref<'none' | 'list' | 'table' | 'media' | 'link' | 'insert'>('none')
 const tableHoverRows = ref(3)
 const tableHoverCols = ref(3)
 const mediaUrlInput = ref('')
@@ -143,7 +143,7 @@ function closeBubbleMenu() {
   }
 }
 
-function togglePopover(kind: 'table' | 'media' | 'link' | 'insert') {
+function togglePopover(kind: 'list' | 'table' | 'media' | 'link' | 'insert') {
   closeSlashMenu()
   if (activePopover.value === kind) {
     activePopover.value = 'none'
@@ -315,6 +315,9 @@ async function uploadAndInsertFile(file: File) {
     const kind = String(data.kind || '')
     if (!url) throw new Error('上传成功但未返回资源地址')
 
+    if (ed.state.selection instanceof NodeSelection) {
+      ed.commands.setTextSelection(ed.state.selection.to)
+    }
     if (kind === 'image') {
       ed.chain().focus().setImage({ src: url, alt: name }).run()
     } else if (kind === 'video') {
@@ -742,6 +745,19 @@ const currentBlockStyle = computed(() => {
 })
 
 const isInTable = computed(() => !!editor.value?.isActive('table'))
+const isInCodeBlock = computed(() => !!editor.value?.isActive('codeBlock'))
+const isInList = computed(() => {
+  const ed = editor.value
+  if (!ed) return false
+  return ed.isActive('bulletList') || ed.isActive('orderedList') || ed.isActive('taskList')
+})
+const activeListIcon = computed<'list' | 'list-ordered' | 'check-square'>(() => {
+  const ed = editor.value
+  if (!ed) return 'list'
+  if (ed.isActive('orderedList')) return 'list-ordered'
+  if (ed.isActive('taskList')) return 'check-square'
+  return 'list'
+})
 const activeTableSize = computed<{ rows: number; cols: number } | null>(() => {
   const ed = editor.value
   if (!ed) return null
@@ -791,6 +807,26 @@ function toggleCodeBlock() {
     if (lang) ed.chain().focus().setCodeBlock({ language: lang }).run()
     else ed.chain().focus().setCodeBlock().run()
   }
+}
+
+function deleteCodeBlock() {
+  const ed = editor.value
+  if (!ed) return
+  ed.chain().focus().deleteNode('codeBlock').run()
+}
+
+function toggleListType(kind: 'bullet' | 'ordered' | 'task') {
+  closePopovers()
+  const ed = editor.value
+  if (!ed) return
+  if (kind === 'bullet') ed.chain().focus().toggleBulletList().run()
+  else if (kind === 'ordered') ed.chain().focus().toggleOrderedList().run()
+  else ed.chain().focus().toggleTaskList().run()
+}
+
+function insertHorizontalRule() {
+  closePopovers()
+  editor.value?.chain().focus().setHorizontalRule().run()
 }
 
 async function insertTableWithSize(rows: number, cols: number) {
@@ -879,6 +915,9 @@ function insertMediaByUrl() {
     showToast('请输入以 http://、https:// 或 /content/ 开头的媒体链接', 'error')
     return
   }
+  if (ed.state.selection instanceof NodeSelection) {
+    ed.commands.setTextSelection(ed.state.selection.to)
+  }
   const type = mediaUrlKind.value === 'video' ? 'richVideo' : 'richAudio'
   const title = url.split('/').pop()?.split('?')[0] || (mediaUrlKind.value === 'video' ? '外链视频' : '外链音频')
   ed.chain().focus().insertContent({ type, attrs: { src: url, title } }).run()
@@ -892,7 +931,9 @@ function updateActiveImageAttrs(patch: Record<string, unknown>) {
   const { selection, doc, tr } = ed.state
   const direct = doc.nodeAt(selection.from)
   if (direct && direct.type.name === 'image') {
-    tr.setNodeMarkup(selection.from, undefined, { ...direct.attrs, ...patch })
+    const pos = selection.from
+    tr.setNodeMarkup(pos, undefined, { ...direct.attrs, ...patch })
+    tr.setSelection(NodeSelection.create(tr.doc, pos))
     ed.view.dispatch(tr)
     return
   }
@@ -1004,398 +1045,430 @@ watch(
 
 <template>
   <div class="rich-editor-wrap">
-    <div class="editor-toolbar tiptap-toolbar">
-      <div v-if="!source && editor" class="toolbar-group" role="toolbar" aria-label="富文本格式">
-        <!-- History -->
-        <button
-          type="button"
-          class="toolbar-btn"
-          title="撤销（Ctrl+Z）"
-          aria-label="撤销"
-          :disabled="!editor.can().undo()"
-          @mousedown.prevent
-          @click="editor.chain().focus().undo().run()"
-        >
-          <AppIcon name="undo" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          title="重做（Ctrl+Shift+Z）"
-          aria-label="重做"
-          :disabled="!editor.can().redo()"
-          @mousedown.prevent
-          @click="editor.chain().focus().redo().run()"
-        >
-          <AppIcon name="redo" :size="14" />
-        </button>
-
-        <span class="toolbar-divider" aria-hidden="true" />
-
-        <!-- Heading dropdown -->
-        <div class="toolbar-select-wrap" style="width: 86px" title="段落与标题层级">
-          <AppSelect
-            :model-value="currentBlockStyle"
-            aria-label="标题样式"
-            size="sm"
-            :options="blockStyleOptions"
-            @update:model-value="onBlockStyleChange"
-          />
-        </div>
-
-        <span class="toolbar-divider" aria-hidden="true" />
-
-        <!-- Inline marks -->
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('bold') }"
-          title="加粗"
-          aria-label="加粗"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleBold().run()"
-        >
-          <AppIcon name="bold" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('italic') }"
-          title="斜体"
-          aria-label="斜体"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleItalic().run()"
-        >
-          <AppIcon name="italic" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('underline') }"
-          title="下划线"
-          aria-label="下划线"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleUnderline().run()"
-        >
-          <AppIcon name="underline" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('strike') }"
-          title="删除线"
-          aria-label="删除线"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleStrike().run()"
-        >
-          <AppIcon name="strikethrough" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('code') }"
-          title="行内代码"
-          aria-label="行内代码"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleCode().run()"
-        >
-          <AppIcon name="code" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('highlight') }"
-          title="高亮标记"
-          aria-label="高亮"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleHighlight().run()"
-        >
-          <AppIcon name="highlighter" :size="14" />
-        </button>
-
-        <!-- Link popover -->
-        <div class="toolbar-popover-anchor">
+    <div class="tiptap-toolbar-sticky">
+      <div class="editor-toolbar tiptap-toolbar">
+        <div v-if="!source && editor" class="toolbar-group" role="toolbar" aria-label="富文本格式">
+          <!-- History -->
           <button
             type="button"
             class="toolbar-btn"
-            :class="{ active: editor.isActive('link') || activePopover === 'link' }"
-            title="插入或编辑链接"
-            aria-label="链接"
+            title="撤销（Ctrl+Z）"
+            aria-label="撤销"
+            :disabled="!editor.can().undo()"
             @mousedown.prevent
-            @click="togglePopover('link')"
+            @click="editor.chain().focus().undo().run()"
           >
-            <AppIcon name="link" :size="14" />
+            <AppIcon name="undo" :size="14" />
           </button>
-          <div v-if="activePopover === 'link'" class="toolbar-popover toolbar-link-popover" role="dialog" aria-label="编辑链接">
-            <input
-              v-model="linkUrlInput"
-              type="url"
-              class="toolbar-popover-input"
-              placeholder="https:// 或 #锚点"
-              @keydown.enter.prevent="applyLink"
+          <button
+            type="button"
+            class="toolbar-btn"
+            title="重做（Ctrl+Shift+Z）"
+            aria-label="重做"
+            :disabled="!editor.can().redo()"
+            @mousedown.prevent
+            @click="editor.chain().focus().redo().run()"
+          >
+            <AppIcon name="redo" :size="14" />
+          </button>
+
+          <span class="toolbar-divider" aria-hidden="true" />
+
+          <!-- Heading dropdown -->
+          <div class="toolbar-select-wrap" title="段落与标题层级">
+            <AppSelect
+              :model-value="currentBlockStyle"
+              aria-label="标题样式"
+              size="sm"
+              :options="blockStyleOptions"
+              @update:model-value="onBlockStyleChange"
             />
-            <div class="toolbar-popover-actions">
-              <button type="button" class="btn-primary btn-sm" @click="applyLink">应用</button>
-              <button v-if="editor.isActive('link')" type="button" class="btn-ghost btn-sm" @click="removeLink">移除</button>
-            </div>
           </div>
-        </div>
 
-        <span class="toolbar-divider" aria-hidden="true" />
+          <span class="toolbar-divider" aria-hidden="true" />
 
-        <!-- Lists -->
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('bulletList') }"
-          title="无序列表"
-          aria-label="无序列表"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleBulletList().run()"
-        >
-          <AppIcon name="list" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('orderedList') }"
-          title="有序列表"
-          aria-label="有序列表"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleOrderedList().run()"
-        >
-          <AppIcon name="list-ordered" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('taskList') }"
-          title="任务清单"
-          aria-label="任务清单"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleTaskList().run()"
-        >
-          <AppIcon name="check-square" :size="14" />
-        </button>
-
-        <span class="toolbar-divider" aria-hidden="true" />
-
-        <!-- Blocks -->
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('blockquote') }"
-          title="引用块"
-          aria-label="引用"
-          @mousedown.prevent
-          @click="editor.chain().focus().toggleBlockquote().run()"
-        >
-          <AppIcon name="quote" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          :class="{ active: editor.isActive('codeBlock') }"
-          title="代码块"
-          aria-label="代码块"
-          @mousedown.prevent
-          @click="toggleCodeBlock"
-        >
-          <AppIcon name="terminal" :size="14" />
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn"
-          title="分割线"
-          aria-label="分割线"
-          @mousedown.prevent
-          @click="editor.chain().focus().setHorizontalRule().run()"
-        >
-          <AppIcon name="minus" :size="14" />
-        </button>
-
-        <span class="toolbar-divider" aria-hidden="true" />
-
-        <!-- Table picker -->
-        <div class="toolbar-popover-anchor">
+          <!-- Inline marks -->
           <button
             type="button"
             class="toolbar-btn"
-            :class="{ active: isInTable || activePopover === 'table' }"
-            title="插入表格"
-            aria-label="表格"
-            :aria-expanded="activePopover === 'table'"
+            :class="{ active: editor.isActive('bold') }"
+            title="加粗"
+            aria-label="加粗"
             @mousedown.prevent
-            @click="togglePopover('table')"
+            @click="editor.chain().focus().toggleBold().run()"
           >
-            <AppIcon name="table" :size="14" />
+            <AppIcon name="bold" :size="14" />
           </button>
-          <div v-if="activePopover === 'table'" class="toolbar-popover toolbar-table-popover" role="dialog" :aria-label="isInTable ? '调整表格尺寸' : '插入表格'">
-            <div class="table-grid-header">
-              <span v-if="activeTableSize">
-                调整为 {{ tableHoverRows }} × {{ tableHoverCols }}（当前 {{ activeTableSize.rows }}×{{ activeTableSize.cols }}）
-              </span>
-              <span v-else>插入 {{ tableHoverRows }} × {{ tableHoverCols }} 表格</span>
-              <button v-if="!isInTable" type="button" class="btn-ghost btn-sm" @click="insertTableWithSize(3, 3)">快捷 3×3</button>
-            </div>
-            <div class="table-grid-picker">
-              <div v-for="r in 6" :key="r" class="table-grid-row">
-                <button
-                  v-for="c in 6"
-                  :key="c"
-                  type="button"
-                  class="table-grid-cell"
-                  :class="{ active: r <= tableHoverRows && c <= tableHoverCols }"
-                  :aria-label="isInTable ? `调整为 ${r} 行 ${c} 列表格` : `插入 ${r} 行 ${c} 列表格`"
-                  @mouseenter="tableHoverRows = r; tableHoverCols = c"
-                  @click="insertTableWithSize(r, c)"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Media picker -->
-        <div class="toolbar-popover-anchor">
           <button
             type="button"
             class="toolbar-btn"
-            :class="{ active: activePopover === 'media' }"
-            :disabled="uploading"
-            title="插入图片、视频或音频"
-            aria-label="插入媒体"
-            :aria-expanded="activePopover === 'media'"
+            :class="{ active: editor.isActive('italic') }"
+            title="斜体"
+            aria-label="斜体"
             @mousedown.prevent
-            @click="togglePopover('media')"
+            @click="editor.chain().focus().toggleItalic().run()"
           >
-            <AppIcon name="image" :size="14" />
+            <AppIcon name="italic" :size="14" />
           </button>
-          <div v-if="activePopover === 'media'" class="toolbar-popover toolbar-media-popover" role="dialog" aria-label="插入媒体">
-            <div class="media-upload-grid">
-              <button type="button" class="media-menu-btn" @click="triggerFileInput('image')">
-                <AppIcon name="image" :size="14" />
-                <span>上传图片</span>
-              </button>
-              <button type="button" class="media-menu-btn" @click="triggerFileInput('video')">
-                <AppIcon name="video" :size="14" />
-                <span>上传视频</span>
-              </button>
-              <button type="button" class="media-menu-btn" @click="triggerFileInput('audio')">
-                <AppIcon name="music" :size="14" />
-                <span>上传音频</span>
-              </button>
-            </div>
-            <div class="media-url-section">
-              <div class="media-url-tabs">
-                <button
-                  type="button"
-                  class="media-tab-btn"
-                  :class="{ active: mediaUrlKind === 'video' }"
-                  @click="mediaUrlKind = 'video'"
-                >
-                  外链视频
-                </button>
-                <button
-                  type="button"
-                  class="media-tab-btn"
-                  :class="{ active: mediaUrlKind === 'audio' }"
-                  @click="mediaUrlKind = 'audio'"
-                >
-                  外链音频
-                </button>
-              </div>
-              <div class="media-url-row">
-                <input
-                  v-model="mediaUrlInput"
-                  type="url"
-                  class="toolbar-popover-input"
-                  :placeholder="mediaUrlKind === 'video' ? '输入视频 URL（.mp4/.webm）' : '输入音频 URL（.mp3/.wav）'"
-                  @keydown.enter.prevent="insertMediaByUrl"
-                />
-                <button type="button" class="btn-primary btn-sm" :disabled="!mediaUrlInput.trim()" @click="insertMediaByUrl">
-                  插入
-                </button>
+          <button
+            type="button"
+            class="toolbar-btn"
+            :class="{ active: editor.isActive('underline') }"
+            title="下划线"
+            aria-label="下划线"
+            @mousedown.prevent
+            @click="editor.chain().focus().toggleUnderline().run()"
+          >
+            <AppIcon name="underline" :size="14" />
+          </button>
+          <button
+            type="button"
+            class="toolbar-btn"
+            :class="{ active: editor.isActive('strike') }"
+            title="删除线"
+            aria-label="删除线"
+            @mousedown.prevent
+            @click="editor.chain().focus().toggleStrike().run()"
+          >
+            <AppIcon name="strikethrough" :size="14" />
+          </button>
+          <button
+            type="button"
+            class="toolbar-btn"
+            :class="{ active: editor.isActive('code') }"
+            title="行内代码"
+            aria-label="行内代码"
+            @mousedown.prevent
+            @click="editor.chain().focus().toggleCode().run()"
+          >
+            <AppIcon name="code" :size="14" />
+          </button>
+          <button
+            type="button"
+            class="toolbar-btn"
+            :class="{ active: editor.isActive('highlight') }"
+            title="高亮标记"
+            aria-label="高亮"
+            @mousedown.prevent
+            @click="editor.chain().focus().toggleHighlight().run()"
+          >
+            <AppIcon name="highlighter" :size="14" />
+          </button>
+
+          <!-- Link popover -->
+          <div class="toolbar-popover-anchor">
+            <button
+              type="button"
+              class="toolbar-btn"
+              :class="{ active: editor.isActive('link') || activePopover === 'link' }"
+              title="插入或编辑链接"
+              aria-label="链接"
+              @mousedown.prevent
+              @click="togglePopover('link')"
+            >
+              <AppIcon name="link" :size="14" />
+            </button>
+            <div v-if="activePopover === 'link'" class="toolbar-popover toolbar-link-popover" role="dialog" aria-label="编辑链接">
+              <input
+                v-model="linkUrlInput"
+                type="url"
+                class="toolbar-popover-input"
+                placeholder="https:// 或 #锚点"
+                @keydown.enter.prevent="applyLink"
+              />
+              <div class="toolbar-popover-actions">
+                <button type="button" class="btn-primary btn-sm" @click="applyLink">应用</button>
+                <button v-if="editor.isActive('link')" type="button" class="btn-ghost btn-sm" @click="removeLink">移除</button>
               </div>
             </div>
           </div>
-        </div>
 
-        <span class="toolbar-divider" aria-hidden="true" />
+          <span class="toolbar-divider" aria-hidden="true" />
 
-        <!-- Insert learning blocks & Mermaid dropdown -->
-        <div class="toolbar-popover-anchor">
-          <button
-            type="button"
-            class="toolbar-btn toolbar-insert-btn"
-            :class="{ active: activePopover === 'insert' }"
-            title="插入提示框、折叠块或 Mermaid 图表"
-            aria-label="插入结构块"
-            :aria-expanded="activePopover === 'insert'"
-            @mousedown.prevent
-            @click="togglePopover('insert')"
-          >
-            <AppIcon name="plus" :size="13" />
-            <span>插入</span>
-            <AppIcon name="chevron-down" :size="12" />
-          </button>
-          <div v-if="activePopover === 'insert'" class="toolbar-popover toolbar-insert-popover" role="dialog" aria-label="插入学习结构块">
-            <div class="insert-section-title">
-              {{ activeCalloutType ? '提示框 Callout（切换当前类型）' : '提示框 Callout' }}
-            </div>
-            <div class="insert-callout-grid">
+          <!-- Blocks & Lists -->
+          <div class="toolbar-popover-anchor">
+            <button
+              type="button"
+              class="toolbar-btn toolbar-dropdown-btn"
+              :class="{ active: isInList || activePopover === 'list' }"
+              title="无序 / 有序 / 任务列表"
+              aria-label="列表"
+              :aria-expanded="activePopover === 'list'"
+              @mousedown.prevent
+              @click="togglePopover('list')"
+            >
+              <AppIcon :name="activeListIcon" :size="14" />
+              <AppIcon name="chevron-down" :size="11" class="toolbar-chevron" />
+            </button>
+            <div v-if="activePopover === 'list'" class="toolbar-popover toolbar-list-popover" role="menu" aria-label="列表样式">
               <button
-                v-for="item in CALLOUT_META_LIST"
-                :key="item.type"
                 type="button"
-                class="insert-callout-btn"
-                :class="{ active: activeCalloutType === item.type }"
-                :data-callout="item.type"
+                role="menuitem"
+                class="toolbar-menu-item"
+                :class="{ active: editor.isActive('bulletList') }"
                 @mousedown.prevent
-                @click="insertCallout(item.type)"
+                @click="toggleListType('bullet')"
               >
-                <span class="insert-callout-glyph" aria-hidden="true">{{ item.glyph }}</span>
-                <span>{{ item.label }}</span>
+                <AppIcon name="list" :size="14" />
+                <span>无序列表</span>
               </button>
-            </div>
-            <div class="insert-section-title">结构与图表</div>
-            <div class="insert-block-list">
-              <button type="button" class="insert-block-btn" @mousedown.prevent @click="insertDetails()">
-                <span class="insert-block-glyph" aria-hidden="true">▾</span>
-                <span class="insert-block-meta">
-                  <strong>折叠块（Toggle）</strong>
-                  <span>适合习题解答、长公式推导</span>
-                </span>
+              <button
+                type="button"
+                role="menuitem"
+                class="toolbar-menu-item"
+                :class="{ active: editor.isActive('orderedList') }"
+                @mousedown.prevent
+                @click="toggleListType('ordered')"
+              >
+                <AppIcon name="list-ordered" :size="14" />
+                <span>有序列表</span>
               </button>
-              <button type="button" class="insert-block-btn" @mousedown.prevent @click="insertMermaid()">
-                <span class="insert-block-glyph" aria-hidden="true">◇</span>
-                <span class="insert-block-meta">
-                  <strong>Mermaid 图表</strong>
-                  <span>流程图 / 时序图 / 类图 / 状态图</span>
-                </span>
+              <button
+                type="button"
+                role="menuitem"
+                class="toolbar-menu-item"
+                :class="{ active: editor.isActive('taskList') }"
+                @mousedown.prevent
+                @click="toggleListType('task')"
+              >
+                <AppIcon name="check-square" :size="14" />
+                <span>任务清单</span>
               </button>
             </div>
           </div>
+          <button
+            type="button"
+            class="toolbar-btn"
+            :class="{ active: editor.isActive('blockquote') }"
+            title="引用块"
+            aria-label="引用"
+            @mousedown.prevent
+            @click="editor.chain().focus().toggleBlockquote().run()"
+          >
+            <AppIcon name="quote" :size="14" />
+          </button>
+          <button
+            type="button"
+            class="toolbar-btn"
+            :class="{ active: editor.isActive('codeBlock') }"
+            title="代码块"
+            aria-label="代码块"
+            @mousedown.prevent
+            @click="toggleCodeBlock"
+          >
+            <AppIcon name="terminal" :size="14" />
+          </button>
+
+          <span class="toolbar-divider" aria-hidden="true" />
+
+          <!-- Table picker -->
+          <div class="toolbar-popover-anchor">
+            <button
+              type="button"
+              class="toolbar-btn"
+              :class="{ active: isInTable || activePopover === 'table' }"
+              title="插入表格"
+              aria-label="表格"
+              :aria-expanded="activePopover === 'table'"
+              @mousedown.prevent
+              @click="togglePopover('table')"
+            >
+              <AppIcon name="table" :size="14" />
+            </button>
+            <div v-if="activePopover === 'table'" class="toolbar-popover toolbar-table-popover" role="dialog" :aria-label="isInTable ? '调整表格尺寸' : '插入表格'">
+              <div class="table-grid-header">
+                <span v-if="activeTableSize">
+                  调整为 {{ tableHoverRows }} × {{ tableHoverCols }}（当前 {{ activeTableSize.rows }}×{{ activeTableSize.cols }}）
+                </span>
+                <span v-else>插入 {{ tableHoverRows }} × {{ tableHoverCols }} 表格</span>
+                <button v-if="!isInTable" type="button" class="btn-ghost btn-sm" @click="insertTableWithSize(3, 3)">快捷 3×3</button>
+              </div>
+              <div class="table-grid-picker">
+                <div v-for="r in 6" :key="r" class="table-grid-row">
+                  <button
+                    v-for="c in 6"
+                    :key="c"
+                    type="button"
+                    class="table-grid-cell"
+                    :class="{ active: r <= tableHoverRows && c <= tableHoverCols }"
+                    :aria-label="isInTable ? `调整为 ${r} 行 ${c} 列表格` : `插入 ${r} 行 ${c} 列表格`"
+                    @mouseenter="tableHoverRows = r; tableHoverCols = c"
+                    @click="insertTableWithSize(r, c)"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Media picker -->
+          <div class="toolbar-popover-anchor">
+            <button
+              type="button"
+              class="toolbar-btn"
+              :class="{ active: activePopover === 'media' }"
+              :disabled="uploading"
+              title="插入图片、视频或音频"
+              aria-label="插入媒体"
+              :aria-expanded="activePopover === 'media'"
+              @mousedown.prevent
+              @click="togglePopover('media')"
+            >
+              <AppIcon name="image" :size="14" />
+            </button>
+            <div v-if="activePopover === 'media'" class="toolbar-popover toolbar-media-popover" role="dialog" aria-label="插入媒体">
+              <div class="media-upload-grid">
+                <button type="button" class="media-menu-btn" @click="triggerFileInput('image')">
+                  <AppIcon name="image" :size="14" />
+                  <span>上传图片</span>
+                </button>
+                <button type="button" class="media-menu-btn" @click="triggerFileInput('video')">
+                  <AppIcon name="video" :size="14" />
+                  <span>上传视频</span>
+                </button>
+                <button type="button" class="media-menu-btn" @click="triggerFileInput('audio')">
+                  <AppIcon name="music" :size="14" />
+                  <span>上传音频</span>
+                </button>
+              </div>
+              <div class="media-url-section">
+                <div class="media-url-tabs">
+                  <button
+                    type="button"
+                    class="media-tab-btn"
+                    :class="{ active: mediaUrlKind === 'video' }"
+                    @click="mediaUrlKind = 'video'"
+                  >
+                    外链视频
+                  </button>
+                  <button
+                    type="button"
+                    class="media-tab-btn"
+                    :class="{ active: mediaUrlKind === 'audio' }"
+                    @click="mediaUrlKind = 'audio'"
+                  >
+                    外链音频
+                  </button>
+                </div>
+                <div class="media-url-row">
+                  <input
+                    v-model="mediaUrlInput"
+                    type="url"
+                    class="toolbar-popover-input"
+                    :placeholder="mediaUrlKind === 'video' ? '输入视频 URL（.mp4/.webm）' : '输入音频 URL（.mp3/.wav）'"
+                    @keydown.enter.prevent="insertMediaByUrl"
+                  />
+                  <button type="button" class="btn-primary btn-sm" :disabled="!mediaUrlInput.trim()" @click="insertMediaByUrl">
+                    插入
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Insert learning blocks, Mermaid & divider dropdown -->
+          <div class="toolbar-popover-anchor">
+            <button
+              type="button"
+              class="toolbar-btn toolbar-insert-btn"
+              :class="{ active: activePopover === 'insert' }"
+              title="插入提示框、折叠块、Mermaid 图表或分割线"
+              aria-label="插入结构块"
+              :aria-expanded="activePopover === 'insert'"
+              @mousedown.prevent
+              @click="togglePopover('insert')"
+            >
+              <AppIcon name="plus" :size="13" />
+              <span>插入</span>
+              <AppIcon name="chevron-down" :size="11" class="toolbar-chevron" />
+            </button>
+            <div v-if="activePopover === 'insert'" class="toolbar-popover toolbar-insert-popover" role="dialog" aria-label="插入学习结构块">
+              <div class="insert-section-title">
+                {{ activeCalloutType ? '提示框 Callout（切换当前类型）' : '提示框 Callout' }}
+              </div>
+              <div class="insert-callout-grid">
+                <button
+                  v-for="item in CALLOUT_META_LIST"
+                  :key="item.type"
+                  type="button"
+                  class="insert-callout-btn"
+                  :class="{ active: activeCalloutType === item.type }"
+                  :data-callout="item.type"
+                  @mousedown.prevent
+                  @click="insertCallout(item.type)"
+                >
+                  <span class="insert-callout-glyph" aria-hidden="true">{{ item.glyph }}</span>
+                  <span>{{ item.label }}</span>
+                </button>
+              </div>
+              <div class="insert-section-title">结构与图表</div>
+              <div class="insert-block-list">
+                <button type="button" class="insert-block-btn" @mousedown.prevent @click="insertDetails()">
+                  <span class="insert-block-glyph" aria-hidden="true">▾</span>
+                  <span class="insert-block-meta">
+                    <strong>折叠块（Toggle）</strong>
+                    <span>适合习题解答、长公式推导</span>
+                  </span>
+                </button>
+                <button type="button" class="insert-block-btn" @mousedown.prevent @click="insertMermaid()">
+                  <span class="insert-block-glyph" aria-hidden="true">◇</span>
+                  <span class="insert-block-meta">
+                    <strong>Mermaid 图表</strong>
+                    <span>流程图 / 时序图 / 类图 / 状态图</span>
+                  </span>
+                </button>
+                <button type="button" class="insert-block-btn" @mousedown.prevent @click="insertHorizontalRule()">
+                  <span class="insert-block-glyph" aria-hidden="true">—</span>
+                  <span class="insert-block-meta">
+                    <strong>分割线</strong>
+                    <span>插入章节内容分隔横线</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Formula -->
+          <button
+            type="button"
+            class="toolbar-btn toolbar-formula-btn"
+            :class="{ active: formulaToolsRef?.isOpen }"
+            title="插入或编辑公式（Ctrl+M / Alt+M）"
+            aria-label="插入公式"
+            :aria-expanded="!!formulaToolsRef?.isOpen"
+            @mousedown.prevent
+            @click="toggleFormulaPopover"
+          >
+            <span class="toolbar-formula-symbol" aria-hidden="true">ƒ</span>
+            <span>公式</span>
+          </button>
+        </div>
+        <div v-else class="toolbar-source-badge">
+          <AppIcon name="code" :size="13" />
+          <span>HTML 源码模式</span>
         </div>
 
-        <!-- Formula -->
-        <button
-          type="button"
-          class="toolbar-btn toolbar-formula-btn"
-          :class="{ active: formulaToolsRef?.isOpen }"
-          title="插入或编辑公式（Ctrl+M / Alt+M）"
-          aria-label="插入公式"
-          :aria-expanded="!!formulaToolsRef?.isOpen"
-          @mousedown.prevent
-          @click="toggleFormulaPopover"
-        >
-          <span class="toolbar-formula-symbol" aria-hidden="true">ƒ</span>
-          <span>插入公式</span>
-        </button>
+        <div class="toolbar-right-group">
+          <button
+            type="button"
+            class="toolbar-btn toolbar-source-btn"
+            :class="{ active: source }"
+            :aria-pressed="source"
+            title="切换编辑 HTML 源码"
+            aria-label="编辑 HTML 源码"
+            @mousedown.prevent
+            @click="source = !source"
+          >
+            <AppIcon name="code" :size="13" />
+            <span>HTML</span>
+          </button>
+        </div>
       </div>
-      <span v-else style="font-size: 12px; color: var(--muted)">HTML 源码模式</span>
 
-      <div class="manage-actions" style="gap: 8px">
-        <div v-if="!source" style="width: 112px" title="设置当前代码块语言，或指定新插入代码块的语言">
+      <!-- Contextual Code Block Bar -->
+      <div v-if="!source && editor && isInCodeBlock" class="editor-context-bar" role="toolbar" aria-label="代码块设置">
+        <span class="context-bar-tag">代码块</span>
+        <span class="context-bar-label">代码语言</span>
+        <div class="context-bar-select" title="设置当前代码块语言">
           <AppSelect
             :model-value="codeLang"
             aria-label="代码块语言"
@@ -1404,47 +1477,45 @@ watch(
             @update:model-value="onCodeLangChange"
           />
         </div>
-        <label class="source-toggle">
-          <input v-model="source" type="checkbox" />
-          <span>编辑 HTML 源码</span>
-        </label>
+        <span class="toolbar-divider" aria-hidden="true" />
+        <button type="button" class="context-bar-btn danger" @mousedown.prevent @click="deleteCodeBlock">删除代码块</button>
       </div>
-    </div>
 
-    <!-- Contextual Table Bar -->
-    <div v-if="!source && editor && isInTable" class="editor-context-bar" role="toolbar" aria-label="表格编辑操作">
-      <span class="context-bar-tag">表格</span>
-      <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().addRowBefore().run()">上方插行</button>
-      <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().addRowAfter().run()">下方插行</button>
-      <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().addColumnBefore().run()">左侧插列</button>
-      <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().addColumnAfter().run()">右侧插列</button>
-      <span class="toolbar-divider" aria-hidden="true" />
-      <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().deleteRow().run()">删除行</button>
-      <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().deleteColumn().run()">删除列</button>
-      <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().toggleHeaderRow().run()">切换表头</button>
-      <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().mergeOrSplit().run()">合并/拆分</button>
-      <button type="button" class="context-bar-btn danger" @mousedown.prevent @click="editor.chain().focus().deleteTable().run()">删除表格</button>
-    </div>
+      <!-- Contextual Table Bar -->
+      <div v-if="!source && editor && isInTable" class="editor-context-bar" role="toolbar" aria-label="表格编辑操作">
+        <span class="context-bar-tag">表格</span>
+        <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().addRowBefore().run()">上方插行</button>
+        <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().addRowAfter().run()">下方插行</button>
+        <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().addColumnBefore().run()">左侧插列</button>
+        <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().addColumnAfter().run()">右侧插列</button>
+        <span class="toolbar-divider" aria-hidden="true" />
+        <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().deleteRow().run()">删除行</button>
+        <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().deleteColumn().run()">删除列</button>
+        <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().toggleHeaderRow().run()">切换表头</button>
+        <button type="button" class="context-bar-btn" @mousedown.prevent @click="editor.chain().focus().mergeOrSplit().run()">合并/拆分</button>
+        <button type="button" class="context-bar-btn danger" @mousedown.prevent @click="editor.chain().focus().deleteTable().run()">删除表格</button>
+      </div>
 
-    <!-- Contextual Image Bar -->
-    <div v-if="!source && editor && isImageSelected" class="editor-context-bar" role="toolbar" aria-label="图片设置">
-      <span class="context-bar-tag">图片</span>
-      <button type="button" class="context-bar-btn" :class="{ active: activeImageWidth === '50%' }" @mousedown.prevent @click="setImageWidth('50%')">50%</button>
-      <button type="button" class="context-bar-btn" :class="{ active: activeImageWidth === '75%' }" @mousedown.prevent @click="setImageWidth('75%')">75%</button>
-      <button type="button" class="context-bar-btn" :class="{ active: activeImageWidth === '100%' }" @mousedown.prevent @click="setImageWidth('100%')">100%</button>
-      <button type="button" class="context-bar-btn" :class="{ active: !activeImageWidth }" @mousedown.prevent @click="setImageWidth(null)">原宽</button>
-      <span class="toolbar-divider" aria-hidden="true" />
-      <input
-        v-model="imageCaptionInput"
-        type="text"
-        class="context-bar-input"
-        placeholder="编辑图片说明 / 图注…"
-        aria-label="图片图注"
-        @input="applyImageCaption"
-        @keydown.enter.prevent="applyImageCaption"
-        @blur="applyImageCaption"
-      />
-      <button type="button" class="context-bar-btn danger" @mousedown.prevent @click="deleteSelectedImage">移除</button>
+      <!-- Contextual Image Bar -->
+      <div v-if="!source && editor && isImageSelected" class="editor-context-bar" role="toolbar" aria-label="图片设置">
+        <span class="context-bar-tag">图片</span>
+        <button type="button" class="context-bar-btn" :class="{ active: activeImageWidth === '50%' }" @mousedown.prevent @click="setImageWidth('50%')">50%</button>
+        <button type="button" class="context-bar-btn" :class="{ active: activeImageWidth === '75%' }" @mousedown.prevent @click="setImageWidth('75%')">75%</button>
+        <button type="button" class="context-bar-btn" :class="{ active: activeImageWidth === '100%' }" @mousedown.prevent @click="setImageWidth('100%')">100%</button>
+        <button type="button" class="context-bar-btn" :class="{ active: !activeImageWidth }" @mousedown.prevent @click="setImageWidth(null)">原宽</button>
+        <span class="toolbar-divider" aria-hidden="true" />
+        <input
+          v-model="imageCaptionInput"
+          type="text"
+          class="context-bar-input"
+          placeholder="编辑图片说明 / 图注…"
+          aria-label="图片图注"
+          @input="applyImageCaption"
+          @keydown.enter.prevent="applyImageCaption"
+          @blur="applyImageCaption"
+        />
+        <button type="button" class="context-bar-btn danger" @mousedown.prevent @click="deleteSelectedImage">移除</button>
+      </div>
     </div>
 
     <!-- Hidden file inputs -->

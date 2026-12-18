@@ -517,3 +517,72 @@ test('Tiptap table forbids nesting, renders column dividers, expands in-place pr
     await request.delete(chapterUrl, { data: {} }).catch(() => null)
   }
 })
+
+test('Tiptap toolbar stays single-row at 1280px and shows code-block language bar contextually', async ({ page, request }) => {
+  const created = await request.post('/api/library/d2l-zh/chapters', {
+    data: {
+      title: 'Tiptap 单行工具栏与代码块上下文测试',
+      parentId: null,
+      body: '<main class="content"><h2>工具栏验证</h2><p>普通正文段落</p></main>',
+    },
+  })
+  expect(created.ok()).toBeTruthy()
+  const { id } = (await created.json()) as { id: string }
+  const chapterUrl = `/api/library/d2l-zh/chapters/${encodeURIComponent(id)}`
+
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Tiptap 单行工具栏与代码块上下文测试', exact: true }).click()
+    await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+
+    const toolbar = page.locator('.tiptap-toolbar')
+    await expect(toolbar).toBeVisible()
+
+    // 1. Toolbar fits comfortably on a single row at 1280px
+    const layoutMetrics = await toolbar.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      const buttons = Array.from(el.querySelectorAll<HTMLElement>('.toolbar-btn'))
+      const tops = buttons.map(b => Math.round(b.getBoundingClientRect().top))
+      return {
+        height: Math.round(box.height),
+        minTop: Math.min(...tops),
+        maxTop: Math.max(...tops),
+      }
+    })
+    expect(layoutMetrics.height).toBeLessThanOrEqual(48)
+    expect(layoutMetrics.maxTop - layoutMetrics.minTop).toBeLessThanOrEqual(4)
+
+    // 2. Code block context bar is hidden in normal prose
+    const codeBar = page.getByRole('toolbar', { name: '代码块设置' })
+    await expect(codeBar).toHaveCount(0)
+
+    // 3. Lists dropdown works
+    const field = page.getByRole('textbox', { name: '章节正文', exact: true })
+    await field.locator('p').first().click()
+    await toolbar.getByRole('button', { name: '列表', exact: true }).click()
+    const listMenu = page.getByRole('menu', { name: '列表样式' })
+    await expect(listMenu).toBeVisible()
+    await listMenu.getByRole('menuitem', { name: '无序列表' }).click()
+    await expect(field.locator('ul li')).toHaveCount(1)
+
+    // 4. Inserting a code block reveals the contextual code language bar + delete button
+    await toolbar.getByRole('button', { name: '代码块', exact: true }).click()
+    await expect(codeBar).toBeVisible()
+    await expect(codeBar.getByRole('combobox', { name: '代码块语言' })).toBeVisible()
+    await codeBar.getByRole('button', { name: '删除代码块' }).click()
+    await expect(field.locator('pre')).toHaveCount(0)
+    await expect(codeBar).toHaveCount(0)
+
+    // 5. HTML source toggle button switches to HTML mode and back
+    const htmlBtn = toolbar.getByRole('button', { name: '编辑 HTML 源码' })
+    await htmlBtn.click()
+    await expect(page.getByLabel('章节正文（HTML）')).toBeVisible()
+    await expect(htmlBtn).toHaveAttribute('aria-pressed', 'true')
+    await htmlBtn.click()
+    await expect(field).toBeVisible()
+    await expect(htmlBtn).toHaveAttribute('aria-pressed', 'false')
+  } finally {
+    await request.delete(chapterUrl, { data: {} }).catch(() => null)
+  }
+})

@@ -105,7 +105,7 @@ test('an imported formula can be replaced and the HTML source editor round-trips
   await panel.getByRole('button', { name: '替换公式' }).click()
   await expect(atom.locator('.katex')).toBeVisible()
   await expect(atom).toHaveAttribute('data-tex', 'x^3')
-  await page.getByLabel('编辑 HTML 源码').check()
+  await page.getByRole('button', { name: '编辑 HTML 源码' }).click()
   const html = page.getByLabel('章节正文（HTML）')
   await expect(html).not.toHaveValue(/katex|rich-math-atom/)
   await html.focus()
@@ -547,7 +547,7 @@ test('rich editor hydrates prose, display (3.6.1), aligned, and table formulas a
     await expect(alignedAtom.locator('br')).toHaveCount(0)
 
     // Switch to HTML source: lossless delimiters, anchor ids preserved, zero KaTeX DOM leaked
-    await page.getByLabel('编辑 HTML 源码').check()
+    await page.getByRole('button', { name: '编辑 HTML 源码' }).click()
     const htmlArea = page.getByLabel('章节正文（HTML）')
     const rawHtml = await htmlArea.inputValue()
     expect(rawHtml).toContain('id="eq-shift-361"')
@@ -555,7 +555,7 @@ test('rich editor hydrates prose, display (3.6.1), aligned, and table formulas a
     expect(rawHtml).toContain('\\tag{3.6.1}\\]')
     expect(rawHtml).not.toContain('katex')
     expect(rawHtml).not.toContain('rich-math-atom')
-    await page.getByLabel('编辑 HTML 源码').uncheck()
+    await page.getByRole('button', { name: '编辑 HTML 源码' }).click()
     await expect(field.locator('.rich-math-atom .katex')).toHaveCount(6)
 
     // Save chapter and verify reading mode renders cleanly
