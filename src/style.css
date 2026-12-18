@@ -3647,6 +3647,32 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   max-width: 100%;
   font-size: 13px;
 }
+.formula-panel.formula-panel-floating {
+  position: fixed;
+  z-index: 48;
+  width: min(432px, calc(100vw - 24px));
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-elevated) 95%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid color-mix(in srgb, var(--line-strong) 82%, transparent);
+  box-shadow: var(--shadow-lg), 0 0 0 1px color-mix(in srgb, var(--line) 42%, transparent);
+  color: var(--ink);
+}
+.formula-panel.formula-panel-floating[data-placement="below"] {
+  animation: toolbar-in-below 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.formula-panel.formula-panel-floating[data-placement="above"] {
+  animation: toolbar-in 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.formula-panel.formula-panel-floating .formula-preview {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
 .formula-options {
   display: flex;
   align-items: center;
@@ -3807,6 +3833,35 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   border-radius: 6px;
 }
 .toolbar-btn:hover:not(:disabled), .toolbar-btn.active { background: var(--bg-elevated); color: var(--ink-strong); }
+.toolbar-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--line);
+  flex: none;
+}
+.toolbar-formula-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: 7px;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.toolbar-formula-btn .toolbar-formula-symbol {
+  font: italic 14px/1 Georgia, serif;
+}
+.toolbar-formula-btn:hover:not(:disabled),
+.toolbar-formula-btn.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
 .editor-split { display: grid; grid-template-columns: 1fr; gap: 20px; align-items: start; }
 .editor-split.with-preview { grid-template-columns: 1fr 1fr; }
 .editor-textarea {

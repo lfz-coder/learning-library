@@ -212,6 +212,15 @@ function findAdjacentMathAtom(range: Range, direction: 'backward' | 'forward', r
   return unwrapMathAtomNode(cur)
 }
 
+function onRichMousedown(event: MouseEvent) {
+  const target = event.target as Element | null
+  const atom = target?.closest<HTMLElement>('.rich-math-atom')
+  if (atom && body.value?.contains(atom)) {
+    // Prevent contenteditable host focus from scrolling the page before click opens the popover
+    event.preventDefault()
+  }
+}
+
 function onRichClick(event: MouseEvent) {
   const target = event.target as Element | null
   if (target?.closest('a')) event.preventDefault()
@@ -266,6 +275,14 @@ function onRichKeydown(event: KeyboardEvent) {
   syncHtmlFromDom()
 }
 
+function toggleFormulaPopover() {
+  if (formulaToolsRef.value?.isOpen) {
+    formulaToolsRef.value.cancel(true)
+  } else {
+    formulaToolsRef.value?.begin()
+  }
+}
+
 onMounted(render)
 watch(
   source,
@@ -301,6 +318,20 @@ watch(
         <button type="button" class="toolbar-btn" title="有序列表" @mousedown.prevent @click="exec('insertOrderedList')"><AppIcon name="list-ordered" :size="14" /></button>
         <button type="button" class="toolbar-btn" title="引用" @mousedown.prevent @click="exec('formatBlock', '<blockquote>')"><AppIcon name="quote" :size="14" /></button>
         <button type="button" class="toolbar-btn" title="插入代码块" @mousedown.prevent @click="insertCodeBlock"><AppIcon name="code" :size="14" /></button>
+        <span class="toolbar-divider" aria-hidden="true" />
+        <button
+          type="button"
+          class="toolbar-btn toolbar-formula-btn"
+          :class="{ active: formulaToolsRef?.isOpen }"
+          title="插入或编辑公式（Ctrl+M / Alt+M）"
+          aria-label="插入公式"
+          :aria-expanded="!!formulaToolsRef?.isOpen"
+          @mousedown.prevent
+          @click="toggleFormulaPopover"
+        >
+          <span class="toolbar-formula-symbol" aria-hidden="true">ƒ</span>
+          <span>插入公式</span>
+        </button>
       </div>
       <span v-else style="font-size: 12px; color: var(--muted)">HTML 源码模式</span>
 
@@ -321,7 +352,7 @@ watch(
       </div>
     </div>
 
-    <FormulaTools ref="formulaToolsRef" :html-source="source" :rich-math="!source">
+    <FormulaTools ref="formulaToolsRef" :html-source="source" :rich-math="!source" floating :hide-trigger="!source">
       <label v-if="source" style="display: grid; gap: 6px; margin-top: 8px">
         <span class="settings-label">章节正文（HTML）</span>
         <textarea v-model="html" class="editor-textarea" style="border-radius: 8px" rows="12" />
@@ -340,6 +371,7 @@ watch(
         @keydown="onRichKeydown"
         @paste="paste"
         @drop.prevent
+        @mousedown="onRichMousedown"
         @click="onRichClick"
       />
     </FormulaTools>

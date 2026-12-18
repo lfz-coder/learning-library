@@ -581,3 +581,123 @@ test('rich editor hydrates prose, display (3.6.1), aligned, and table formulas a
     await request.delete(chapterUrl, { data: {} }).catch(() => null)
   }
 })
+
+test('rich editor formula popover opens in-place with zero scroll jump, stays clamped in viewport, and top toolbar button inserts formulas', async ({ page, request }) => {
+  const filler = Array.from(
+    { length: 22 },
+    (_, i) =>
+      `<p>第 ${i + 1} 段背景说明：在真实机器学习系统中，训练分布与测试分布往往并不一致，因此需要系统地刻画协变量偏移、标签偏移以及概念偏移对泛化误差的影响。</p>`,
+  ).join('\n')
+
+  const richHtml = [
+    '<main class="content">',
+    '<h2>3.6 环境与分布偏移</h2>',
+    '<p>本节首先写出联合分布的两种等价分解：<span class="math inline">\\(p_S(\\mathbf{x}, y)\\)</span>。</p>',
+    '<p><span id="eq-shift-361"><span class="math display">\\[p(\\mathbf{x}, y) = p(\\mathbf{x})\\, p(y \\mid \\mathbf{x}) = p(y)\\, p(\\mathbf{x} \\mid y). \\tag{3.6.1}\\]</span></span></p>',
+    filler,
+    '<h3>3.6.2 中部推导</h3>',
+    '<p>中部行内公式 <span class="math inline">\\(\\beta_i = \\frac{p_T(\\mathbf{x}^{(i)})}{p_S(\\mathbf{x}^{(i)})}\\)</span> 用于重要性加权。</p>',
+    filler,
+    '</main>',
+  ].join('\n')
+
+  const created = await request.post('/api/library/d2l-zh/chapters', {
+    data: { title: '3.6 悬浮公式回归', parentId: null, body: richHtml },
+  })
+  expect(created.ok()).toBeTruthy()
+  const { id } = (await created.json()) as { id: string }
+  const chapterUrl = `/api/library/d2l-zh/chapters/${encodeURIComponent(id)}`
+
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto('/')
+    await page.getByRole('button', { name: '3.6 悬浮公式回归', exact: true }).click()
+    await expect(page.locator('.snapshot .katex-display')).toBeVisible()
+
+    await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+    const field = page.getByRole('textbox', { name: '章节正文', exact: true })
+    await expect(field).toBeVisible()
+
+    // Bottom inline formula trigger must be removed in rich text mode; top toolbar button is present
+    await expect(page.locator('.rich-editor-wrap .formula-trigger')).toHaveCount(0)
+    const toolbarFormulaBtn = page.locator('.editor-toolbar').getByRole('button', { name: '插入公式' })
+    await expect(toolbarFormulaBtn).toBeVisible()
+
+    const stage = page.locator('.center-stage')
+    // Ensure page is genuinely scrollable
+    const scrollInfo = await stage.evaluate(el => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }))
+    expect(scrollInfo.scrollHeight).toBeGreaterThan(scrollInfo.clientHeight + 400)
+
+    // 1. Wait for editor layout transition to settle, then scroll middle formula (3.6.2) into center of viewport
+    await page.waitForTimeout(350)
+    const midAtom = field.locator('p').filter({ hasText: '中部行内公式' }).locator('.rich-math-atom').first()
+    await expect(midAtom).toBeVisible()
+    await midAtom.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    const scrollBeforeOpen = await stage.evaluate(el => el.scrollTop)
+    expect(scrollBeforeOpen).toBeGreaterThan(200)
+
+    await midAtom.click()
+    const panel = page.locator('.formula-panel.formula-panel-floating')
+    await expect(panel).toBeVisible()
+    await expect(midAtom).toHaveClass(/rich-math-selected/)
+
+    const scrollAfterOpen = await stage.evaluate(el => el.scrollTop)
+    expect(scrollAfterOpen - scrollBeforeOpen).toBe(0)
+
+    const geom = await page.evaluate(() => {
+      const atomRect = document.querySelector('.rich-math-atom.rich-math-selected')!.getBoundingClientRect()
+      const panelRect = document.querySelector('.formula-panel.formula-panel-floating')!.getBoundingClientRect()
+      return {
+        atomRect: { top: atomRect.top, bottom: atomRect.bottom, left: atomRect.left, right: atomRect.right },
+        panelRect: { top: panelRect.top, bottom: panelRect.bottom, left: panelRect.left, right: panelRect.right },
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      }
+    })
+    expect(geom.panelRect.top).toBeGreaterThanOrEqual(56)
+    expect(geom.panelRect.bottom).toBeLessThanOrEqual(geom.innerHeight - 8)
+    expect(geom.panelRect.left).toBeGreaterThanOrEqual(8)
+    expect(geom.panelRect.right).toBeLessThanOrEqual(geom.innerWidth - 8)
+    // Must sit adjacent to the formula (either below or above) without covering it
+    const belowGap = geom.panelRect.top - geom.atomRect.bottom
+    const aboveGap = geom.atomRect.top - geom.panelRect.bottom
+    expect(belowGap >= 6 || aboveGap >= 6).toBeTruthy()
+    expect(Math.min(Math.abs(belowGap - 10), Math.abs(aboveGap - 10))).toBeLessThanOrEqual(4)
+
+    // 2. Modify formula and click 替换公式: updates in place, closes popover, 0px scroll jump
+    await panel.getByLabel('LaTeX 公式').fill('\\beta_i = \\frac{p_T(x)}{p_S(x)}')
+    await panel.getByRole('button', { name: '替换公式' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect(midAtom).toHaveAttribute('data-tex', '\\beta_i = \\frac{p_T(x)}{p_S(x)}')
+    const scrollAfterReplace = await stage.evaluate(el => el.scrollTop)
+    expect(scrollAfterReplace - scrollBeforeOpen).toBe(0)
+
+    // 3. Click outside closes popover cleanly without scroll jump
+    await midAtom.click()
+    await expect(panel).toBeVisible()
+    await field.locator('h3').first().click()
+    await expect(panel).toHaveCount(0)
+    await expect(midAtom).not.toHaveClass(/rich-math-selected/)
+    expect((await stage.evaluate(el => el.scrollTop)) - scrollBeforeOpen).toBe(0)
+
+    // 4. Top toolbar 插入公式 button opens floating popover in-place and inserts a new formula
+    const midPara = field.locator('p').filter({ hasText: '中部行内公式' }).first()
+    await midPara.click()
+    const scrollBeforeToolbar = await stage.evaluate(el => el.scrollTop)
+    await toolbarFormulaBtn.click()
+    await expect(panel).toBeVisible()
+    const scrollAfterToolbar = await stage.evaluate(el => el.scrollTop)
+    expect(scrollAfterToolbar - scrollBeforeToolbar).toBe(0)
+
+    await panel.getByLabel('LaTeX 公式').fill('\\alpha + \\beta')
+    await panel.getByRole('button', { name: '插入到光标处' }).click()
+    await expect(panel).toHaveCount(0)
+    const allTex = await field.locator('.rich-math-atom').evaluateAll(els => els.map(e => e.getAttribute('data-tex')))
+    expect(allTex).toContain('\\alpha + \\beta')
+  } finally {
+    await request.delete(chapterUrl, { data: {} }).catch(() => null)
+  }
+})

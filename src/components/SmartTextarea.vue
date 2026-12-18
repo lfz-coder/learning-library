@@ -136,7 +136,7 @@ function updateValue(next: string, nextStart: number, nextEnd = nextStart) {
   void nextTick(() => {
     const el = textareaRef.value
     if (!el) return
-    el.focus()
+    el.focus({ preventScroll: true })
     el.setSelectionRange(nextStart, nextEnd)
     syncCaret()
   })
@@ -312,7 +312,7 @@ function onBlur() {
 onBeforeUnmount(() => window.clearTimeout(blurTimer))
 
 defineExpose({
-  focus: () => textareaRef.value?.focus(),
+  focus: (options?: FocusOptions) => textareaRef.value?.focus(options),
   el: textareaRef,
 })
 </script>
