@@ -557,14 +557,66 @@ test('Tiptap toolbar stays single-row at 1280px and shows code-block language ba
     const codeBar = page.getByRole('toolbar', { name: '代码块设置' })
     await expect(codeBar).toHaveCount(0)
 
-    // 3. Lists dropdown works
+    // 3. Lists dropdown works and menu items are left-aligned
     const field = page.getByRole('textbox', { name: '章节正文', exact: true })
     await field.locator('p').first().click()
     await toolbar.getByRole('button', { name: '列表', exact: true }).click()
     const listMenu = page.getByRole('menu', { name: '列表样式' })
     await expect(listMenu).toBeVisible()
+    const listAlignments = await listMenu.locator('.toolbar-menu-item').evaluateAll(els =>
+      els.map(el => ({
+        justifyContent: getComputedStyle(el).justifyContent,
+        textAlign: getComputedStyle(el).textAlign,
+      })),
+    )
+    expect(listAlignments).toHaveLength(3)
+    for (const style of listAlignments) {
+      expect(['flex-start', 'flow-start', 'start']).toContain(style.justifyContent)
+      expect(style.textAlign).toBe('left')
+    }
     await listMenu.getByRole('menuitem', { name: '无序列表' }).click()
     await expect(field.locator('ul li')).toHaveCount(1)
+
+    // 3b. "+ 插入" dropdown structure/diagram cards are strictly left-aligned
+    const insertTrigger = toolbar.getByRole('button', { name: '插入结构块', exact: true })
+    await insertTrigger.click()
+    const insertPopover = page.getByRole('dialog', { name: '插入学习结构块' })
+    await expect(insertPopover).toBeVisible()
+    const blockCardMetrics = await insertPopover.locator('.insert-block-btn').evaluateAll(els =>
+      els.map(el => {
+        const btnRect = el.getBoundingClientRect()
+        const glyph = el.querySelector<HTMLElement>('.insert-block-glyph')!
+        const title = el.querySelector<HTMLElement>('.insert-block-meta strong')!
+        const subtitle = el.querySelector<HTMLElement>('.insert-block-meta span')!
+        const glyphRect = glyph.getBoundingClientRect()
+        const titleRect = title.getBoundingClientRect()
+        const subtitleRect = subtitle.getBoundingClientRect()
+        const style = getComputedStyle(el)
+        return {
+          justifyContent: style.justifyContent,
+          textAlign: style.textAlign,
+          btnLeft: Math.round(btnRect.left),
+          glyphLeft: Math.round(glyphRect.left),
+          glyphWidth: Math.round(glyphRect.width),
+          titleLeft: Math.round(titleRect.left),
+          subtitleLeft: Math.round(subtitleRect.left),
+        }
+      }),
+    )
+    expect(blockCardMetrics).toHaveLength(3)
+    const firstGlyphLeft = blockCardMetrics[0].glyphLeft
+    const firstTitleLeft = blockCardMetrics[0].titleLeft
+    for (const m of blockCardMetrics) {
+      expect(['flex-start', 'flow-start', 'start']).toContain(m.justifyContent)
+      expect(m.textAlign).toBe('left')
+      expect(Math.abs(m.glyphLeft - firstGlyphLeft)).toBeLessThanOrEqual(1)
+      expect(Math.abs(m.titleLeft - firstTitleLeft)).toBeLessThanOrEqual(1)
+      expect(Math.abs(m.subtitleLeft - firstTitleLeft)).toBeLessThanOrEqual(1)
+      expect(m.glyphLeft - m.btnLeft).toBeLessThanOrEqual(12)
+      expect(m.glyphWidth).toBe(24)
+    }
+    await insertTrigger.click()
+    await expect(insertPopover).toBeHidden()
 
     // 4. Inserting a code block reveals the contextual code language bar + delete button
     await toolbar.getByRole('button', { name: '代码块', exact: true }).click()
