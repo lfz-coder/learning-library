@@ -258,6 +258,7 @@ test('library manager dialog and tab bar keep identical height and top position 
     dialogTop: number
     tabBarHeight: number
     tabBarTop: number
+    tabWidths: number[]
     tabHeights: number[]
     tabTops: number[]
   }> = []
@@ -276,6 +277,7 @@ test('library manager dialog and tab bar keep identical height and top position 
         dialogTop: Math.round(dlg.top * 100) / 100,
         tabBarHeight: Math.round(bar.height * 100) / 100,
         tabBarTop: Math.round(bar.top * 100) / 100,
+        tabWidths: tabs.map(r => r.width),
         tabHeights: tabs.map(r => Math.round(r.height * 100) / 100),
         tabTops: tabs.map(r => Math.round(r.top * 100) / 100),
       }
@@ -291,6 +293,7 @@ test('library manager dialog and tab bar keep identical height and top position 
     expect(m.dialogTop).toBe(baseline.dialogTop)
     expect(m.tabBarHeight).toBe(baseline.tabBarHeight)
     expect(m.tabBarTop).toBe(baseline.tabBarTop)
+    expect(m.tabWidths).toEqual(baseline.tabWidths)
     for (const h of m.tabHeights) expect(h).toBe(m.tabHeights[0])
     for (const t of m.tabTops) expect(t).toBe(m.tabTops[0])
   }
@@ -301,4 +304,65 @@ test('library manager dialog and tab bar keep identical height and top position 
   await firstTab.focus()
   await page.keyboard.press('ArrowRight')
   await expect(dialog.getByRole('tab', { name: /导入任务/ })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('diagnostics distinguish automatic browser fallback from errors and preserve details', async ({ page }) => {
+  const url = 'https://example.org/' + 'path/'.repeat(80)
+  const entries = [
+    { id: 1, level: 'info', code: 'browser_fallback', message: 'HTTP 521：' + url, created_at: '2026-01-01T00:00:00Z' },
+    { id: 2, level: 'error', code: 'unexpected_code', message: '原始错误信息', created_at: '2026-01-03T00:00:00Z' },
+    { id: 3, level: 'warning', code: 'fetch_retry', message: 'timeout', created_at: '2026-01-02T00:00:00Z' },
+  ]
+  await page.route('**/api/diagnostics', route => route.fulfill({ json: entries }))
+  await page.route('**/api/metrics', route => route.fulfill({ json: { queueDepth: 0, workers: 2, errors: 0, tasks: 1 } }))
+  await page.route('**/api/import', route => route.fulfill({ json: [
+    { id: 'fixture', sourceId: 'd2l-zh', status: 'succeeded', progress: 100, updatedAt: '2026-01-02T00:00:00Z' },
+  ] }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料管理' }).click()
+  const open = () => page.getByRole('tab', { name: /运行诊断/ }).click()
+  await open()
+  const panel = page.locator('.admin-panel')
+  await expect(panel).toContainText('动手学深度学习')
+  await expect(panel.locator('progress')).toHaveAttribute('value', '100')
+  const records = panel.locator('article:has(details)')
+  await expect(records.locator('strong')).toHaveText(['发生未识别的错误', '请求遇阻，已安排重试', '已自动切换到浏览器'])
+  await records.first().locator('summary').click()
+  await expect(records.first().getByText('unexpected_code · 原始错误信息')).toBeVisible()
+  const address = records.last().locator('summary')
+  await expect(address).toHaveAttribute('title', url)
+  expect(await address.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+  await address.click()
+  await expect(records.last().locator('details div').first()).toHaveText(url)
+  await panel.getByRole('button', { name: /仅告警与错误/ }).click()
+  await expect(records).toHaveCount(2)
+  entries.splice(1)
+  await page.getByRole('tab', { name: /资料源/ }).click()
+  await open()
+  await expect(panel).toContainText('当前无需处理')
+  await panel.getByRole('button', { name: /仅告警与错误/ }).click()
+  await expect(panel).toContainText('最近记录中没有告警或错误')
+  entries.length = 0
+  await page.getByRole('tab', { name: /资料源/ }).click()
+  await open()
+  await expect(panel).toContainText('暂无诊断记录')
+})
+
+test('diagnostics prioritize the latest task for each source over past failures', async ({ page }) => {
+  const failed = { id: 'old', sourceId: 'd2l-zh', status: 'failed', progress: 10 }
+  const tasks = [failed]
+  await page.route('**/api/import', route => route.fulfill({ json: tasks }))
+  await page.route('**/api/diagnostics', route => route.fulfill({ json: [] }))
+  await page.route('**/api/metrics', route => route.fulfill({ json: { queueDepth: 0, workers: 2, errors: 1, tasks: tasks.length } }))
+  const check = async (status: string) => {
+    await page.goto('/')
+    await page.getByRole('button', { name: '资料管理' }).click()
+    await page.getByRole('tab', { name: /运行诊断/ }).click()
+    await expect(page.locator('.admin-panel .overview')).toContainText(status)
+  }
+  await check('1 项导入待处理')
+  tasks.unshift({ ...failed, id: 'new', status: 'waiting_login' })
+  await check('等待验证')
+  tasks[0].status = 'succeeded'
+  await check('有历史错误')
 })

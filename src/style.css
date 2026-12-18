@@ -4706,6 +4706,8 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   transform: scaleX(1);
 }
 .dialog-tab-label {
+  /* Keep Latin labels the same width when the active tab changes. */
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   line-height: 1;
@@ -4949,8 +4951,7 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 .metric-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--bg); display: grid; gap: 2px; }
 .metric-card b { font-size: 22px; color: var(--ink-strong); }
 .metric-card span { font-size: 12px; color: var(--muted); }
-.admin-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.admin-task { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.admin-columns { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 16px; }
 
 /* Confirm Dialog & Toast Stack */
 .confirm-dialog {

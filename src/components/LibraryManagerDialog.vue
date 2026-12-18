@@ -49,7 +49,7 @@ const dialog = ref<HTMLDialogElement>()
 const tab = ref<ManagerTab>('sources')
 const onlyActiveTasks = ref(false)
 
-const sourceNameMap = computed(() => new Map(props.sources.map(s => [s.id, s.name])))
+const sourceNameMap = computed(() => new Map([...props.sourceTrash, ...props.sources].map(s => [s.id, s.name])))
 const hasActiveTasks = computed(() => props.tasks.some(isActiveImport))
 const visibleTasks = computed(() =>
   onlyActiveTasks.value ? props.tasks.filter(t => t.sourceId === props.activeId) : props.tasks,
@@ -430,7 +430,7 @@ defineExpose({ open, close })
         </section>
 
         <!-- Tab 4: Diagnostics -->
-        <AdminPanel v-else-if="tab === 'diagnostics'" :metrics="metrics" :diagnostics="diagnostics" :tasks="tasks" />
+        <AdminPanel v-else-if="tab === 'diagnostics'" :source-names="sourceNameMap" :error="error" :metrics="metrics" :diagnostics="diagnostics" :tasks="tasks" />
 
         <!-- Tab 5: MCP Service -->
         <McpSettingsPanel v-else-if="tab === 'mcp'" />
