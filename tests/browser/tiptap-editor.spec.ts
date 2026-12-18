@@ -163,3 +163,122 @@ test('Tiptap rich editor uploads local image and inserts video/audio nodes that 
     await request.delete(chapterUrl, { data: {} }).catch(() => null)
   }
 })
+
+test('Tiptap Phase 2: slash menu inserts callout/details/mermaid, bubble bar formats selection, and reading mode renders SVG', async ({ page, request }) => {
+  const created = await request.post('/api/library/d2l-zh/chapters', {
+    data: {
+      title: 'Tiptap 结构块与Mermaid测试',
+      parentId: null,
+      body: '<main class="content"><h2>学习结构块验证</h2><p>这是一段用于划选加粗和高亮测试的正文内容。</p><p></p></main>',
+    },
+  })
+  expect(created.ok()).toBeTruthy()
+  const { id } = (await created.json()) as { id: string }
+  const chapterUrl = `/api/library/d2l-zh/chapters/${encodeURIComponent(id)}`
+
+  try {
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Tiptap 结构块与Mermaid测试', exact: true }).click()
+    await expect(page.locator('.snapshot')).toContainText('这是一段用于划选加粗和高亮测试的正文内容')
+
+    await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+    const field = page.getByRole('textbox', { name: '章节正文', exact: true })
+    await expect(field).toBeVisible()
+
+    // 1. Select text in first paragraph and use floating bubble bar for Bold + Highlight
+    const firstP = field.locator('p').first()
+    await firstP.click()
+    await page.evaluate(() => {
+      const p = document.querySelector('.tiptap-body p')
+      if (!p || !p.firstChild) return
+      const range = document.createRange()
+      range.setStart(p.firstChild, 4)
+      range.setEnd(p.firstChild, 10)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+    })
+    // Trigger selection sync
+    await firstP.dispatchEvent('mouseup')
+
+    const bubbleBar = page.getByRole('toolbar', { name: '选区快捷格式栏' })
+    await expect(bubbleBar).toBeVisible()
+    await bubbleBar.getByRole('button', { name: '加粗', exact: true }).click()
+    await bubbleBar.getByRole('button', { name: '高亮', exact: true }).click()
+    await expect(firstP.locator('strong')).toBeVisible()
+    await expect(firstP.locator('mark')).toBeVisible()
+
+    // 2. Use "/" slash command menu to insert Theorem callout, then cycle its badge type
+    const lastP = field.locator('p').last()
+    await lastP.click()
+    await page.keyboard.type('/dingli')
+    const slashMenu = page.getByRole('listbox', { name: '斜杠命令菜单' })
+    await expect(slashMenu).toBeVisible()
+    await expect(slashMenu).toContainText('定理框')
+    await page.keyboard.press('Enter')
+    await expect(slashMenu).toBeHidden()
+
+    const callout = field.locator('.rich-callout').first()
+    await expect(callout).toBeVisible()
+    await expect(callout).toHaveAttribute('data-callout', 'theorem')
+    await page.keyboard.type('梯度下降在凸函数上收敛到全局最优。')
+
+    // Click top-left callout badge to cycle theorem -> proof -> tip
+    const badgeBtn = callout.locator('[data-callout-badge="true"]')
+    await badgeBtn.click()
+    await expect(callout).toHaveAttribute('data-callout', 'proof')
+    await badgeBtn.click()
+    await expect(callout).toHaveAttribute('data-callout', 'tip')
+
+    // 3. Insert Collapsible Details block via "/" slash command menu
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    // Move to end of editor document to insert next block cleanly
+    await page.evaluate(() => {
+      const body = document.querySelector('.tiptap-body')
+      if (!body) return
+      const range = document.createRange()
+      range.selectNodeContents(body)
+      range.collapse(false)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+    })
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('/zhedie')
+    await expect(slashMenu).toBeVisible()
+    await expect(slashMenu).toContainText('折叠块')
+    await page.keyboard.press('Enter')
+    await expect(field.locator('.rich-details')).toBeVisible()
+
+    // 4. Insert Mermaid diagram via "/" slash command menu and verify live SVG renders
+    await page.evaluate(() => {
+      const body = document.querySelector('.tiptap-body')
+      if (!body) return
+      const range = document.createRange()
+      range.selectNodeContents(body)
+      range.collapse(false)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+    })
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('/mermaid')
+    await expect(slashMenu).toBeVisible()
+    await expect(slashMenu).toContainText('Mermaid 图表')
+    await page.keyboard.press('Enter')
+
+    const editorMermaid = field.locator('.rich-mermaid-editor').first()
+    await expect(editorMermaid).toBeVisible()
+    await expect(editorMermaid.locator('.rich-mermaid-canvas svg')).toBeVisible({ timeout: 15000 })
+
+    // 5. Save chapter and verify reading mode preserves callout, details, and renders Mermaid SVG
+    await page.getByRole('button', { name: '保存章节' }).click()
+    await expect(page.locator('.snapshot .rich-callout[data-callout="tip"]')).toBeVisible()
+    await expect(page.locator('.snapshot .rich-callout[data-callout="tip"]')).toContainText('梯度下降在凸函数上收敛到全局最优')
+    await expect(page.locator('.snapshot details.rich-details > summary')).toBeVisible()
+    await expect(page.locator('.snapshot .rich-mermaid .rich-mermaid-canvas svg')).toBeVisible({ timeout: 15000 })
+  } finally {
+    await request.delete(chapterUrl, { data: {} }).catch(() => null)
+  }
+})

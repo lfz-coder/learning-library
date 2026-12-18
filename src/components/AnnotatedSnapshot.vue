@@ -7,6 +7,7 @@ import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { serializeRangeToMarkdown } from '../lib/selectionMarkdown'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
+import { observeThemeChange, renderMermaidBlocks } from '../lib/mermaid'
 import { resolveLinkPreview, type LinkPreviewData } from '../lib/linkPreview'
 import { SnapshotTabs } from '../lib/snapshotTabs'
 import { extractToc, type TocItem } from '../lib/chapterTree'
@@ -329,6 +330,10 @@ function prepare() {
   if (first?.textContent?.trim() === props.title.trim()) first.classList.add('article-title')
   typesetSnapshot(body.value)
   highlightCodeBlocks(body.value)
+  const targetBody = body.value
+  void renderMermaidBlocks(targetBody).then(changed => {
+    if (changed && body.value === targetBody) schedule()
+  })
   tabs = new SnapshotTabs(body.value)
   frameworkOptions.value = [...tabs.frameworkOptions]
   activeFramework.value = tabs.activeFramework
@@ -392,8 +397,17 @@ function onDocumentPointerUp(event: PointerEvent) {
   captureSelection(event)
 }
 
+let stopThemeObserver: (() => void) | undefined
+
 onMounted(() => {
   prepare()
+  stopThemeObserver = observeThemeChange(() => {
+    if (!body.value) return
+    const targetBody = body.value
+    void renderMermaidBlocks(targetBody).then(changed => {
+      if (changed && body.value === targetBody) schedule()
+    })
+  })
   resize = new ResizeObserver(schedule)
   if (host.value) resize.observe(host.value)
   void document.fonts.ready.then(schedule)
@@ -415,6 +429,7 @@ watch(previewCard, card => {
   if (!card) previewObserver?.disconnect()
 })
 onBeforeUnmount(() => {
+  stopThemeObserver?.()
   previewObserver?.disconnect()
   resize?.disconnect()
   cancelAnimationFrame(frame)

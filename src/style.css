@@ -3978,10 +3978,25 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 }
 .editable-body h2 { font-size: 1.38em; padding-bottom: 0.2em; border-bottom: 1px solid var(--line); }
 .editable-body h3 { font-size: 1.15em; }
-.editable-body table {
-  display: block;
+.editable-body .tableWrapper {
   max-width: 100%;
-  overflow: auto;
+  overflow-x: auto;
+  margin: 18px 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+}
+.editable-body .tableWrapper > table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+.editable-body table {
+  display: table;
+  width: 100%;
+  max-width: 100%;
   border-collapse: collapse;
   margin: 18px 0;
   font: 14px/1.6 var(--sans);
@@ -6398,4 +6413,703 @@ button:active:not(:disabled) {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 36%, transparent);
   color: var(--accent);
+}
+
+
+/* =========================================================
+   Tiptap Phase 2: Callout, Details/Toggle, Mermaid,
+   Slash Menu & Selection Floating Bubble Bar
+   ========================================================= */
+
+/* Callout color tokens (Light themes default) */
+:root {
+  --callout-theorem: #5b5fc7;
+  --callout-proof: #64748b;
+  --callout-tip: #2d7a58;
+  --callout-note: #2b6cb0;
+  --callout-warning: #b8731b;
+}
+
+/* Dark theme callout softening */
+:root[data-theme="dark"],
+:root[data-theme="midnight"],
+:root[data-theme="forest"],
+:root[data-theme="mocha"],
+:root[data-theme="dusk"] {
+  --callout-theorem: #a78bfa;
+  --callout-proof: #94a3b8;
+  --callout-tip: #6ee7b7;
+  --callout-note: #7dd3fc;
+  --callout-warning: #fbbf24;
+}
+
+:root[data-theme="eink"] {
+  --callout-theorem: #222222;
+  --callout-proof: #444444;
+  --callout-tip: #2b2b2b;
+  --callout-note: #222222;
+  --callout-warning: #111111;
+}
+
+/* Shared Callout card styling (Reading + Editing) */
+.snapshot .rich-callout,
+.editable-body .rich-callout {
+  --callout-accent: var(--callout-note);
+  position: relative;
+  margin: 16px 0;
+  padding: 13px 16px 13px 18px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--callout-accent) 26%, var(--line));
+  border-left: 3.5px solid var(--callout-accent);
+  background: color-mix(in srgb, var(--callout-accent) 7%, var(--surface));
+  color: var(--ink);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.snapshot .rich-callout[data-callout="theorem"],
+.editable-body .rich-callout[data-callout="theorem"] {
+  --callout-accent: var(--callout-theorem);
+}
+.snapshot .rich-callout[data-callout="proof"],
+.editable-body .rich-callout[data-callout="proof"] {
+  --callout-accent: var(--callout-proof);
+}
+.snapshot .rich-callout[data-callout="tip"],
+.editable-body .rich-callout[data-callout="tip"] {
+  --callout-accent: var(--callout-tip);
+}
+.snapshot .rich-callout[data-callout="note"],
+.editable-body .rich-callout[data-callout="note"] {
+  --callout-accent: var(--callout-note);
+}
+.snapshot .rich-callout[data-callout="warning"],
+.editable-body .rich-callout[data-callout="warning"] {
+  --callout-accent: var(--callout-warning);
+}
+
+/* Reading-mode Callout semantic badge via ::before */
+.snapshot .rich-callout::before {
+  content: "◈ 注意";
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-ui, Inter, system-ui, sans-serif);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
+  color: var(--callout-accent);
+  background: color-mix(in srgb, var(--callout-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--callout-accent) 28%, transparent);
+}
+.snapshot .rich-callout[data-callout="theorem"]::before { content: "◆ 定理"; }
+.snapshot .rich-callout[data-callout="proof"]::before { content: "∎ 证明"; }
+.snapshot .rich-callout[data-callout="tip"]::before { content: "✦ 提示"; }
+.snapshot .rich-callout[data-callout="note"]::before { content: "◈ 注意"; }
+.snapshot .rich-callout[data-callout="warning"]::before { content: "▲ 警告"; }
+
+.snapshot .rich-callout > :first-child { margin-top: 0; }
+.snapshot .rich-callout > :last-child { margin-bottom: 0; }
+
+/* Edit-mode Callout header + clickable type badge */
+.editable-body .rich-callout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  user-select: none;
+}
+.editable-body .rich-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-family: var(--font-ui, Inter, system-ui, sans-serif);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
+  color: var(--callout-accent);
+  background: color-mix(in srgb, var(--callout-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--callout-accent) 30%, transparent);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+.editable-body .rich-callout-badge:hover {
+  background: color-mix(in srgb, var(--callout-accent) 22%, transparent);
+  border-color: var(--callout-accent);
+}
+.editable-body .rich-callout-content > :first-child { margin-top: 0; }
+.editable-body .rich-callout-content > :last-child { margin-bottom: 0; }
+
+.rich-block-mini-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-ui, Inter, system-ui, sans-serif);
+  font-size: 11.5px;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.rich-block-mini-btn:hover {
+  opacity: 1;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+}
+
+/* Shared Collapsible Details / Toggle block (Reading + Editing) */
+.snapshot details.rich-details,
+.editable-body .rich-details {
+  position: relative;
+  margin: 16px 0;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 74%, var(--bg-elevated));
+  overflow: hidden;
+}
+
+.snapshot details.rich-details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.14s ease;
+}
+.snapshot details.rich-details > summary::-webkit-details-marker {
+  display: none;
+}
+.snapshot details.rich-details > summary::before {
+  content: "▸";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  font-size: 12px;
+  color: var(--accent);
+  transition: transform 0.16s ease;
+}
+.snapshot details.rich-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+.snapshot details.rich-details > summary:hover {
+  background: color-mix(in srgb, var(--accent-soft) 36%, transparent);
+}
+.snapshot details.rich-details > .rich-details-body {
+  padding: 11px 16px 13px;
+  border-top: 1px solid var(--line);
+}
+.snapshot details.rich-details > .rich-details-body > :first-child { margin-top: 0; }
+.snapshot details.rich-details > .rich-details-body > :last-child { margin-bottom: 0; }
+
+/* Edit-mode Details block */
+.editable-body .rich-details.is-editable {
+  padding: 0;
+}
+.editable-body .rich-details-toggle-btn {
+  position: absolute;
+  top: 9px;
+  left: 10px;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+.editable-body .rich-details-toggle-btn:hover {
+  background: var(--accent-soft);
+}
+.editable-body .rich-details-remove-btn {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 2;
+}
+.editable-body .rich-details-inner > .rich-details-summary {
+  display: block;
+  list-style: none;
+  padding: 10px 56px 10px 36px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  outline: none;
+}
+.editable-body .rich-details-inner > .rich-details-summary::-webkit-details-marker {
+  display: none;
+}
+.editable-body .rich-details-inner > .rich-details-body {
+  padding: 11px 16px 13px;
+  border-top: 1px solid var(--line);
+}
+.editable-body .rich-details-inner > .rich-details-body > :first-child { margin-top: 0; }
+.editable-body .rich-details-inner > .rich-details-body > :last-child { margin-bottom: 0; }
+.editable-body .rich-details.is-editable[data-open="false"] .rich-details-inner > .rich-details-body {
+  display: none;
+}
+
+/* Reading-mode Mermaid container */
+.snapshot .rich-mermaid {
+  margin: 18px 0;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 64%, var(--bg-elevated));
+  overflow-x: auto;
+}
+.snapshot .rich-mermaid.is-rendered > .rich-mermaid-source {
+  display: none;
+}
+.snapshot .rich-mermaid-canvas,
+.editable-body .rich-mermaid-canvas {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 48px;
+  overflow-x: auto;
+}
+.snapshot .rich-mermaid-canvas svg,
+.editable-body .rich-mermaid-canvas svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* Edit-mode Mermaid interactive card */
+.editable-body .rich-mermaid-editor {
+  margin: 16px 0;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 72%, var(--bg-elevated));
+  overflow: hidden;
+  user-select: none;
+}
+.editable-body .rich-mermaid-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-elevated) 84%, var(--surface));
+  font-family: var(--font-ui, Inter, system-ui, sans-serif);
+}
+.editable-body .rich-mermaid-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.editable-body .rich-mermaid-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.editable-body .rich-mermaid-templates {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.editable-body .rich-mermaid-tpl-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+.editable-body .rich-mermaid-tpl-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface));
+}
+.editable-body .rich-mermaid-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.editable-body .rich-mermaid-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.editable-body .rich-mermaid-seg-btn {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.editable-body .rich-mermaid-seg-btn.active {
+  background: var(--bg-elevated);
+  color: var(--ink-strong);
+  font-weight: 500;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.editable-body .rich-mermaid-body {
+  display: grid;
+  grid-template-columns: 1fr;
+}
+.editable-body .rich-mermaid-source-pane {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 88%, var(--bg));
+}
+.editable-body .rich-mermaid-textarea {
+  width: 100%;
+  min-height: 112px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 10px;
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-family: var(--font-code, 'JetBrains Mono', monospace);
+  font-size: 12.5px;
+  line-height: 1.55;
+  outline: none;
+  user-select: text;
+}
+.editable-body .rich-mermaid-textarea:focus {
+  border-color: var(--accent);
+}
+.editable-body .rich-mermaid-preview-pane {
+  padding: 16px 14px;
+  background: color-mix(in srgb, var(--bg-elevated) 55%, var(--surface));
+}
+.editable-body .rich-mermaid-editor[data-mode="preview"] .rich-mermaid-source-pane {
+  display: none;
+}
+.editable-body .rich-mermaid-editor[data-mode="source"] .rich-mermaid-preview-pane {
+  display: none;
+}
+.editable-body .rich-mermaid-editor[data-mode="source"] .rich-mermaid-source-pane {
+  border-bottom: 0;
+}
+.rich-mermaid-error {
+  margin-bottom: 10px;
+  padding: 7px 11px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--callout-warning) 36%, var(--line));
+  background: color-mix(in srgb, var(--callout-warning) 11%, var(--surface));
+  color: var(--callout-warning);
+  font-family: var(--font-ui, Inter, system-ui, sans-serif);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* Toolbar "插入" Dropdown */
+.toolbar-insert-btn {
+  gap: 4px;
+  padding: 4px 9px !important;
+  font-size: 12px;
+  font-weight: 500;
+}
+.toolbar-insert-popover {
+  width: 264px;
+  display: grid;
+  gap: 8px;
+}
+.insert-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.03em;
+}
+.insert-callout-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.insert-callout-btn {
+  --callout-accent: var(--callout-note);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 6px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--callout-accent) 28%, var(--line));
+  background: color-mix(in srgb, var(--callout-accent) 8%, var(--surface));
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.insert-callout-btn[data-callout="theorem"] { --callout-accent: var(--callout-theorem); }
+.insert-callout-btn[data-callout="proof"] { --callout-accent: var(--callout-proof); }
+.insert-callout-btn[data-callout="tip"] { --callout-accent: var(--callout-tip); }
+.insert-callout-btn[data-callout="note"] { --callout-accent: var(--callout-note); }
+.insert-callout-btn[data-callout="warning"] { --callout-accent: var(--callout-warning); }
+.insert-callout-btn:hover {
+  border-color: var(--callout-accent);
+  background: color-mix(in srgb, var(--callout-accent) 16%, var(--surface));
+}
+.insert-callout-glyph {
+  color: var(--callout-accent);
+  font-size: 11px;
+}
+.insert-block-list {
+  display: grid;
+  gap: 6px;
+}
+.insert-block-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.insert-block-btn:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 48%, var(--surface));
+}
+.insert-block-glyph {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  color: var(--accent);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.insert-block-meta {
+  display: grid;
+  gap: 1px;
+}
+.insert-block-meta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+.insert-block-meta span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Notion-style "/" Slash Command Menu */
+.slash-menu-popover {
+  position: fixed;
+  z-index: 120;
+  max-height: 340px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.22));
+  color: var(--ink);
+  overflow: hidden;
+  font-family: var(--font-ui, Inter, system-ui, sans-serif);
+}
+.slash-menu-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 75%, var(--bg-elevated));
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.slash-menu-hint {
+  font-weight: 400;
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+.slash-menu-list {
+  overflow-y: auto;
+  padding: 5px;
+  display: grid;
+  gap: 2px;
+}
+.slash-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+.slash-menu-item:hover,
+.slash-menu-item.active {
+  background: color-mix(in srgb, var(--accent-soft) 68%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.slash-menu-icon {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.slash-menu-glyph {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.slash-menu-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.slash-menu-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  line-height: 1.25;
+}
+.slash-menu-desc {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.slash-menu-cat {
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 6px;
+  flex-shrink: 0;
+}
+.slash-menu-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Selection Floating Bubble Menu */
+.editor-bubble-menu {
+  position: fixed;
+  z-index: 115;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.2));
+  color: var(--ink);
+  font-family: var(--font-ui, Inter, system-ui, sans-serif);
+}
+.bubble-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.bubble-btn:hover {
+  background: var(--surface-hover, var(--surface));
+}
+.bubble-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.bubble-formula-btn {
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: 14px;
+  font-weight: 600;
+}
+.bubble-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  margin: 0 3px;
+}
+.bubble-link-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.bubble-link-input {
+  width: 176px;
+  height: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+.bubble-link-input:focus {
+  border-color: var(--accent);
+}
+.bubble-link-apply {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
 }

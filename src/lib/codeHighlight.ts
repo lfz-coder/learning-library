@@ -172,12 +172,13 @@ export function extractPreText(pre: HTMLElement): string {
  */
 export function highlightCodeBlocks(root: HTMLElement): void {
   for (const pre of root.querySelectorAll<HTMLElement>('pre')) {
-    if (pre.closest('.cell-output')) continue
+    if (pre.closest('.cell-output, .rich-mermaid')) continue
     const existingCode = pre.querySelector('code')
     const text = extractPreText(pre)
     if (!text.trim()) continue
 
     const rawLang = detectCodeLanguage(existingCode, pre)
+    if (rawLang === 'mermaid') continue
     let html = ''
     let resolvedLang = rawLang
 

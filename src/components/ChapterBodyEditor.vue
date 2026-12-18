@@ -16,19 +16,29 @@ import TableCell from '@tiptap/extension-table-cell'
 import Placeholder from '@tiptap/extension-placeholder'
 import { CODE_LANGUAGE_OPTIONS } from '../lib/codeHighlight'
 import {
+  CALLOUT_META_LIST,
   FrameworkEditSlot,
   FrameworkHiddenSlot,
   PreserveSnapshotAttributes,
   RichAudio,
+  RichCallout,
+  RichDetails,
+  RichDetailsBody,
+  RichDetailsSummary,
   RichImage,
   RichMathBlock,
   RichMathInline,
+  RichMermaid,
   RichVideo,
   preprocessRichHtml,
+  type CalloutType,
   type RichMathSelectPayload,
 } from '../lib/tiptapExtensions'
+import { DEFAULT_MERMAID_CODE } from '../lib/mermaid'
 import { useToast } from '../composables/useToast'
 import FormulaTools from './FormulaTools.vue'
+import EditorSlashMenu, { type SlashCommandItem } from './EditorSlashMenu.vue'
+import EditorBubbleMenu from './EditorBubbleMenu.vue'
 import AppIcon from './AppIcon.vue'
 import AppSelect from './AppSelect.vue'
 
@@ -45,12 +55,47 @@ const codeLang = ref('python')
 const uploading = ref(false)
 
 // Popover states
-const activePopover = ref<'none' | 'table' | 'media' | 'link'>('none')
+const activePopover = ref<'none' | 'table' | 'media' | 'link' | 'insert'>('none')
 const tableHoverRows = ref(3)
 const tableHoverCols = ref(3)
 const mediaUrlInput = ref('')
 const mediaUrlKind = ref<'video' | 'audio'>('video')
 const linkUrlInput = ref('')
+
+// Slash command menu state
+const slashMenuRef = ref<InstanceType<typeof EditorSlashMenu>>()
+const slashState = ref<{
+  open: boolean
+  query: string
+  from: number
+  to: number
+  anchorX: number
+  anchorY: number
+  anchorBottom: number
+  selectedIndex: number
+}>({
+  open: false,
+  query: '',
+  from: 0,
+  to: 0,
+  anchorX: 0,
+  anchorY: 0,
+  anchorBottom: 0,
+  selectedIndex: 0,
+})
+
+// Selection floating bubble menu state
+const bubbleState = ref<{
+  open: boolean
+  anchorX: number
+  anchorTop: number
+  anchorBottom: number
+}>({
+  open: false,
+  anchorX: 0,
+  anchorTop: 0,
+  anchorBottom: 0,
+})
 
 // Hidden file inputs
 const imageInputRef = ref<HTMLInputElement>()
@@ -78,7 +123,20 @@ function closePopovers() {
   activePopover.value = 'none'
 }
 
-function togglePopover(kind: 'table' | 'media' | 'link') {
+function closeSlashMenu() {
+  if (slashState.value.open) {
+    slashState.value.open = false
+  }
+}
+
+function closeBubbleMenu() {
+  if (bubbleState.value.open) {
+    bubbleState.value.open = false
+  }
+}
+
+function togglePopover(kind: 'table' | 'media' | 'link' | 'insert') {
+  closeSlashMenu()
   if (activePopover.value === kind) {
     activePopover.value = 'none'
     return
@@ -278,6 +336,217 @@ function syncToolbarState() {
       imageCaptionInput.value = String(attrs.caption || attrs.alt || '')
     }
   }
+  updateSlashMenu(ed)
+  updateBubbleMenu(ed)
+}
+
+function updateSlashMenu(ed: NonNullable<typeof editor.value>) {
+  if (source.value || formulaToolsRef.value?.isOpen) {
+    closeSlashMenu()
+    return
+  }
+  const { selection } = ed.state
+  if (!selection.empty || !(selection instanceof TextSelection)) {
+    closeSlashMenu()
+    return
+  }
+  const { $from } = selection
+  if (!$from.parent.isTextblock || ed.isActive('codeBlock')) {
+    closeSlashMenu()
+    return
+  }
+  const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc')
+  const match = /(?:^|\s)\/([^\s/]*)$/.exec(textBefore)
+  if (!match) {
+    closeSlashMenu()
+    return
+  }
+  const query = match[1] ?? ''
+  const slashLen = query.length + 1
+  const from = selection.from - slashLen
+  const to = selection.from
+  try {
+    const coords = ed.view.coordsAtPos(selection.from)
+    const prevQuery = slashState.value.query
+    slashState.value = {
+      open: true,
+      query,
+      from,
+      to,
+      anchorX: coords.left,
+      anchorY: coords.top,
+      anchorBottom: coords.bottom,
+      selectedIndex: prevQuery === query ? slashState.value.selectedIndex : 0,
+    }
+  } catch {
+    closeSlashMenu()
+  }
+}
+
+function updateBubbleMenu(ed: NonNullable<typeof editor.value>) {
+  if (source.value || slashState.value.open || formulaToolsRef.value?.isOpen) {
+    closeBubbleMenu()
+    return
+  }
+  const { selection } = ed.state
+  if (
+    selection.empty ||
+    !(selection instanceof TextSelection) ||
+    ed.isActive('codeBlock') ||
+    ed.isActive('image')
+  ) {
+    closeBubbleMenu()
+    return
+  }
+  const selectedText = ed.state.doc.textBetween(selection.from, selection.to, ' ').trim()
+  if (!selectedText) {
+    closeBubbleMenu()
+    return
+  }
+  try {
+    let rect: { left: number; right: number; top: number; bottom: number } | null = null
+    const domSel = window.getSelection()
+    if (domSel && domSel.rangeCount > 0 && !domSel.isCollapsed) {
+      const r = domSel.getRangeAt(0).getBoundingClientRect()
+      if (r.width > 0 || r.height > 0) rect = r
+    }
+    if (!rect) {
+      const start = ed.view.coordsAtPos(selection.from)
+      const end = ed.view.coordsAtPos(selection.to)
+      rect = {
+        left: Math.min(start.left, end.left),
+        right: Math.max(start.right, end.right),
+        top: Math.min(start.top, end.top),
+        bottom: Math.max(start.bottom, end.bottom),
+      }
+    }
+    bubbleState.value = {
+      open: true,
+      anchorX: (rect.left + rect.right) / 2,
+      anchorTop: rect.top,
+      anchorBottom: rect.bottom,
+    }
+  } catch {
+    closeBubbleMenu()
+  }
+}
+
+function insertCallout(calloutType: CalloutType) {
+  closePopovers()
+  const ed = editor.value
+  if (!ed) return
+  ed.chain()
+    .focus()
+    .insertContent({
+      type: 'richCallout',
+      attrs: { calloutType },
+      content: [{ type: 'paragraph' }],
+    })
+    .run()
+}
+
+function insertDetails() {
+  closePopovers()
+  const ed = editor.value
+  if (!ed) return
+  ed.chain()
+    .focus()
+    .insertContent({
+      type: 'richDetails',
+      attrs: { open: true },
+      content: [
+        { type: 'richDetailsSummary', content: [{ type: 'text', text: '点击展开解答或推导' }] },
+        { type: 'richDetailsBody', content: [{ type: 'paragraph', content: [{ type: 'text', text: '在此输入详细推导步骤…' }] }] },
+      ],
+    })
+    .run()
+}
+
+function insertMermaid(code = DEFAULT_MERMAID_CODE) {
+  closePopovers()
+  const ed = editor.value
+  if (!ed) return
+  ed.chain()
+    .focus()
+    .insertContent({
+      type: 'richMermaid',
+      attrs: { code },
+    })
+    .run()
+}
+
+function executeSlashCommand(item: SlashCommandItem) {
+  const ed = editor.value
+  if (!ed) return
+  const { from, to } = slashState.value
+  closeSlashMenu()
+  ed.chain().focus().deleteRange({ from, to }).run()
+
+  switch (item.id) {
+    case 'h1':
+      ed.chain().focus().setHeading({ level: 1 }).run()
+      break
+    case 'h2':
+      ed.chain().focus().setHeading({ level: 2 }).run()
+      break
+    case 'h3':
+      ed.chain().focus().setHeading({ level: 3 }).run()
+      break
+    case 'bulletList':
+      ed.chain().focus().toggleBulletList().run()
+      break
+    case 'orderedList':
+      ed.chain().focus().toggleOrderedList().run()
+      break
+    case 'taskList':
+      ed.chain().focus().toggleTaskList().run()
+      break
+    case 'blockquote':
+      ed.chain().focus().toggleBlockquote().run()
+      break
+    case 'codeBlock':
+      toggleCodeBlock()
+      break
+    case 'hr':
+      ed.chain().focus().setHorizontalRule().run()
+      break
+    case 'callout-theorem':
+      insertCallout('theorem')
+      break
+    case 'callout-proof':
+      insertCallout('proof')
+      break
+    case 'callout-tip':
+      insertCallout('tip')
+      break
+    case 'callout-note':
+      insertCallout('note')
+      break
+    case 'callout-warning':
+      insertCallout('warning')
+      break
+    case 'details':
+      insertDetails()
+      break
+    case 'mermaid':
+      insertMermaid()
+      break
+    case 'math':
+      toggleFormulaPopover()
+      break
+    case 'table':
+      insertTableWithSize(3, 3)
+      break
+    case 'image':
+      triggerFileInput('image')
+      break
+    case 'video':
+      triggerFileInput('video')
+      break
+    case 'audio':
+      triggerFileInput('audio')
+      break
+  }
 }
 
 const editor = useEditor({
@@ -308,7 +577,7 @@ const editor = useEditor({
     TableHeader,
     TableCell,
     Placeholder.configure({
-      placeholder: '在此编辑章节正文，支持表格、图片/音视频拖拽上传与点击公式就地编辑…',
+      placeholder: '在此编辑章节正文，输入 / 快速插入提示框、折叠块、Mermaid 图表、表格或公式…',
     }),
     RichImage.configure({
       inline: true,
@@ -316,6 +585,11 @@ const editor = useEditor({
     }),
     RichVideo,
     RichAudio,
+    RichCallout,
+    RichDetailsSummary,
+    RichDetailsBody,
+    RichDetails,
+    RichMermaid,
     RichMathInline.configure({
       onSelectMath: handleSelectMath,
     }),
@@ -332,6 +606,41 @@ const editor = useEditor({
       role: 'textbox',
       'aria-label': '章节正文',
       'aria-multiline': 'true',
+    },
+    handleKeyDown(_view, event) {
+      if (slashState.value.open) {
+        const items = slashMenuRef.value?.getFilteredItems() ?? []
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          closeSlashMenu()
+          return true
+        }
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          if (items.length) {
+            slashState.value.selectedIndex = (slashState.value.selectedIndex + 1) % items.length
+          }
+          return true
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (items.length) {
+            slashState.value.selectedIndex = (slashState.value.selectedIndex - 1 + items.length) % items.length
+          }
+          return true
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          const picked = items[slashState.value.selectedIndex] ?? items[0]
+          if (picked) {
+            executeSlashCommand(picked)
+          } else {
+            closeSlashMenu()
+          }
+          return true
+        }
+      }
+      return false
     },
     handlePaste(_view, event) {
       const files = Array.from(event.clipboardData?.files ?? []).filter(isSupportedMediaFile)
@@ -511,6 +820,8 @@ function deleteSelectedImage() {
 
 function toggleFormulaPopover() {
   closePopovers()
+  closeSlashMenu()
+  closeBubbleMenu()
   if (formulaToolsRef.value?.isOpen) {
     formulaToolsRef.value.cancel(true)
     return
@@ -534,24 +845,43 @@ function loadHtmlIntoEditor(raw: string) {
 }
 
 function onDocumentPointerDown(event: PointerEvent) {
-  if (activePopover.value === 'none') return
   const target = event.target as Element | null
-  if (target?.closest('.toolbar-popover-anchor, .toolbar-popover')) return
-  closePopovers()
+  if (activePopover.value !== 'none' && !target?.closest('.toolbar-popover-anchor, .toolbar-popover')) {
+    closePopovers()
+  }
+  if (slashState.value.open && !target?.closest('.slash-menu-popover, .tiptap-body')) {
+    closeSlashMenu()
+  }
+  if (bubbleState.value.open && !target?.closest('.editor-bubble-menu, .tiptap-body')) {
+    closeBubbleMenu()
+  }
+}
+
+function onViewportChange() {
+  const ed = editor.value
+  if (!ed) return
+  if (slashState.value.open) updateSlashMenu(ed)
+  if (bubbleState.value.open) updateBubbleMenu(ed)
 }
 
 onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerDown, true)
+  window.addEventListener('resize', onViewportChange, { passive: true })
+  window.addEventListener('scroll', onViewportChange, { passive: true, capture: true })
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+  window.removeEventListener('resize', onViewportChange)
+  window.removeEventListener('scroll', onViewportChange, true)
 })
 
 watch(
   source,
   isSource => {
     closePopovers()
+    closeSlashMenu()
+    closeBubbleMenu()
     if (isSource) {
       formulaToolsRef.value?.cancel(false)
     } else {
@@ -889,6 +1219,58 @@ watch(
 
         <span class="toolbar-divider" aria-hidden="true" />
 
+        <!-- Insert learning blocks & Mermaid dropdown -->
+        <div class="toolbar-popover-anchor">
+          <button
+            type="button"
+            class="toolbar-btn toolbar-insert-btn"
+            :class="{ active: activePopover === 'insert' }"
+            title="插入提示框、折叠块或 Mermaid 图表"
+            aria-label="插入结构块"
+            :aria-expanded="activePopover === 'insert'"
+            @mousedown.prevent
+            @click="togglePopover('insert')"
+          >
+            <AppIcon name="plus" :size="13" />
+            <span>插入</span>
+            <AppIcon name="chevron-down" :size="12" />
+          </button>
+          <div v-if="activePopover === 'insert'" class="toolbar-popover toolbar-insert-popover" role="dialog" aria-label="插入学习结构块">
+            <div class="insert-section-title">提示框 Callout</div>
+            <div class="insert-callout-grid">
+              <button
+                v-for="item in CALLOUT_META_LIST"
+                :key="item.type"
+                type="button"
+                class="insert-callout-btn"
+                :data-callout="item.type"
+                @mousedown.prevent
+                @click="insertCallout(item.type)"
+              >
+                <span class="insert-callout-glyph" aria-hidden="true">{{ item.glyph }}</span>
+                <span>{{ item.label }}</span>
+              </button>
+            </div>
+            <div class="insert-section-title">结构与图表</div>
+            <div class="insert-block-list">
+              <button type="button" class="insert-block-btn" @mousedown.prevent @click="insertDetails()">
+                <span class="insert-block-glyph" aria-hidden="true">▾</span>
+                <span class="insert-block-meta">
+                  <strong>折叠块（Toggle）</strong>
+                  <span>适合习题解答、长公式推导</span>
+                </span>
+              </button>
+              <button type="button" class="insert-block-btn" @mousedown.prevent @click="insertMermaid()">
+                <span class="insert-block-glyph" aria-hidden="true">◇</span>
+                <span class="insert-block-meta">
+                  <strong>Mermaid 图表</strong>
+                  <span>流程图 / 时序图 / 类图 / 状态图</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <!-- Formula -->
         <button
           type="button"
@@ -1000,5 +1382,26 @@ watch(
       </label>
       <EditorContent v-else-if="editor" :editor="editor" class="tiptap-editor-host" />
     </FormulaTools>
+
+    <EditorSlashMenu
+      ref="slashMenuRef"
+      :open="slashState.open"
+      :query="slashState.query"
+      :anchor-x="slashState.anchorX"
+      :anchor-y="slashState.anchorY"
+      :anchor-bottom="slashState.anchorBottom"
+      :selected-index="slashState.selectedIndex"
+      @hover="idx => (slashState.selectedIndex = idx)"
+      @select="executeSlashCommand"
+    />
+
+    <EditorBubbleMenu
+      :open="bubbleState.open"
+      :editor="editor"
+      :anchor-x="bubbleState.anchorX"
+      :anchor-top="bubbleState.anchorTop"
+      :anchor-bottom="bubbleState.anchorBottom"
+      @formula="toggleFormulaPopover"
+    />
   </div>
 </template>
