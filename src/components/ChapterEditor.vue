@@ -5,6 +5,7 @@ import { api } from '../lib/request'
 import { chapterUrl } from '../lib/catalog'
 import { extractMarkdownSource, hasComplexRichHtml, htmlToMarkdown, renderMarkdownToHtml, wrapMarkdownSnapshot } from '../lib/markdown'
 import { detectChapterFrameworks, extractFrameworkView, mergeFrameworkView, variantStorageKey } from '../lib/frameworkScope'
+import { wrapSnapshotTables } from '../lib/snapshotTables'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
 import { renderMermaidBlocks } from '../lib/mermaid'
@@ -213,6 +214,7 @@ function computeAfterId(): string | undefined {
 watchEffect(() => {
   if (editorMode.value !== 'markdown' || !showPreview.value || !previewEl.value) return
   previewEl.value.innerHTML = renderMarkdownToHtml(markdownBody.value)
+  wrapSnapshotTables(previewEl.value)
   typesetSnapshot(previewEl.value)
   highlightCodeBlocks(previewEl.value)
   void renderMermaidBlocks(previewEl.value)

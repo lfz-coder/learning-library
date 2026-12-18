@@ -5,6 +5,7 @@ import { annotatableObjectSelector, classifyAnnotatableObject, PassageIndex, typ
 import { DEFAULT_OBJECT_ANNOTATE, type ObjectAnnotateSettings } from '../composables/useTheme'
 import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { serializeRangeToMarkdown } from '../lib/selectionMarkdown'
+import { wrapSnapshotTables } from '../lib/snapshotTables'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
 import { observeThemeChange, renderMermaidBlocks } from '../lib/mermaid'
@@ -330,6 +331,7 @@ function prepare() {
   body.value.innerHTML = props.html
   const first = body.value.querySelector('h1')
   if (first?.textContent?.trim() === props.title.trim()) first.classList.add('article-title')
+  wrapSnapshotTables(body.value)
   typesetSnapshot(body.value)
   highlightCodeBlocks(body.value)
   const targetBody = body.value
@@ -792,6 +794,7 @@ function showLinkPreview(anchor: HTMLAnchorElement) {
     await nextTick()
     if (previewBodyEl.value && previewCard.value?.data === data) {
       previewBodyEl.value.innerHTML = data.html
+      wrapSnapshotTables(previewBodyEl.value)
       typesetSnapshot(previewBodyEl.value)
       previewObserver?.disconnect()
       previewObserver = observePreviewEquations(previewBodyEl.value)
@@ -1034,6 +1037,7 @@ defineExpose({ scrollToNote, scrollToHeading })
     <div
       ref="body"
       class="snapshot"
+      @scroll.capture="schedule(); onViewportScrollOrResize()"
       @pointerup="captureSelection"
       @keyup="captureSelection"
       @pointerover="onPointerOver"

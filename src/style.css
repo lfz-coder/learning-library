@@ -2037,18 +2037,21 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .snapshot .callout-title, .snapshot .admonition-title { font-weight: 700; color: var(--ink-strong); margin-bottom: 6px; }
 
 /* Tables & Blockquotes */
-.snapshot table {
+.snapshot .snapshot-table-scroll {
   --table-border: color-mix(in srgb, var(--line-strong) 84%, var(--ink) 16%);
   --table-head-border: color-mix(in srgb, var(--line-strong) 76%, var(--ink) 24%);
-  display: block;
   max-width: 100%;
-  overflow: auto;
-  border-collapse: collapse;
+  overflow-x: auto;
   margin: 22px 0;
   font: 14px/1.6 var(--sans);
   border: 1px solid var(--table-border);
   border-radius: 9px;
   background: var(--bg-elevated);
+}
+.snapshot .snapshot-table-scroll > table {
+  width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
 }
 .snapshot td, .snapshot th {
   padding: 9px 14px;

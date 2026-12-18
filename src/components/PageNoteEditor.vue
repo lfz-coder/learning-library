@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import { renderMarkdownToHtml } from '../lib/markdown'
+import { wrapSnapshotTables } from '../lib/snapshotTables'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
 import { type LatexSnippet } from '../lib/editorCompletions'
@@ -127,6 +128,7 @@ watchEffect(() => {
     : viewMode.value === 'preview'
       ? '<p class="page-note-preview-empty">暂无笔记内容，双击此处或点击右上角「编辑」开始记录…</p>'
       : '<p class="page-note-preview-empty">在左侧输入 Markdown 或 $公式$，此处将实时渲染预览…</p>'
+  wrapSnapshotTables(previewEl.value)
   typesetSnapshot(previewEl.value)
   highlightCodeBlocks(previewEl.value)
 })
