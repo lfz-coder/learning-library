@@ -370,6 +370,21 @@ export function htmlToMarkdown(html: string): string {
     return null
   }
 
+  const stripMathDelimiters = (raw: string): string => {
+    const s = raw.trim()
+    for (const [l, r] of [
+      ['$$', '$$'],
+      ['\\[', '\\]'],
+      ['\\(', '\\)'],
+      ['$', '$'],
+    ] as const) {
+      if (s.startsWith(l) && s.endsWith(r) && s.length > l.length + r.length) {
+        return s.slice(l.length, -r.length).trim()
+      }
+    }
+    return s
+  }
+
   const inlineChildren = (parent: Node): string => {
     let out = ''
     for (const child of parent.childNodes) out += renderInline(child)
@@ -385,7 +400,7 @@ export function htmlToMarkdown(html: string): string {
 
     if (tag === 'button' && node.classList.contains('code-copy-button')) return ''
     if (node.matches('.katex-display, .math.display')) {
-      const tex = extractTex(node) ?? node.textContent?.trim() ?? ''
+      const tex = stripMathDelimiters(extractTex(node) ?? node.textContent ?? '')
       return tex ? `\n\n$$\n${tex}\n$$\n\n` : ''
     }
     if (node.matches('.katex, .math, math')) {
@@ -473,7 +488,7 @@ export function htmlToMarkdown(html: string): string {
 
     if (tag === 'button' && node.classList.contains('code-copy-button')) return ''
     if (node.matches('.katex-display, .math.display')) {
-      const tex = extractTex(node) ?? node.textContent?.trim() ?? ''
+      const tex = stripMathDelimiters(extractTex(node) ?? node.textContent ?? '')
       return tex ? `$$\n${tex}\n$$` : ''
     }
     if (/^h[1-6]$/.test(tag)) {

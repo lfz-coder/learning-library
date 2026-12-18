@@ -1847,7 +1847,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   box-shadow: 0 0 0 1px var(--line);
 }
 .snapshot svg:not(.katex svg):not(mjx-container svg) { max-width: 100%; height: auto; border-radius: 4px; }
-.snapshot .katex svg, .note-content .katex svg, .formula-preview .katex svg,
+.snapshot .katex svg, .note-content .katex svg, .formula-preview .katex svg, .editable-body .katex svg,
 .snapshot mjx-container svg, .note-content mjx-container svg {
   max-width: none;
   height: inherit;
@@ -3923,6 +3923,86 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 }
 .editable-body h2 { font-size: 1.38em; padding-bottom: 0.2em; border-bottom: 1px solid var(--line); }
 .editable-body h3 { font-size: 1.15em; }
+.editable-body table {
+  display: block;
+  max-width: 100%;
+  overflow: auto;
+  border-collapse: collapse;
+  margin: 18px 0;
+  font: 14px/1.6 var(--sans);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+}
+.editable-body td, .editable-body th {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.editable-body tr:last-child td { border-bottom: 0; }
+.editable-body th {
+  font-weight: 600;
+  color: var(--ink-strong);
+  background: var(--surface);
+}
+.editable-body .rich-math-atom {
+  cursor: pointer;
+  border-radius: 5px;
+  user-select: none;
+  transition: background-color 0.14s ease, box-shadow 0.14s ease;
+}
+.editable-body .rich-math-atom.inline {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 3px;
+  margin: 0 1px;
+  vertical-align: baseline;
+}
+.editable-body .rich-math-atom.display {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  margin: 12px 0;
+  padding: 6px 12px;
+  border-radius: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.editable-body .rich-math-atom.display > .katex-display {
+  margin: 0;
+  padding: 4px 0;
+  max-width: none;
+  overflow: visible;
+}
+.editable-body .rich-math-atom.display > .katex-display > .katex {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  text-align: center;
+  white-space: nowrap;
+}
+.editable-body .rich-math-atom:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.editable-body .rich-math-atom.rich-math-selected {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 62%, transparent);
+}
+.editable-body .rich-math-atom.rich-math-error {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 48%, transparent);
+}
+.editable-body .rich-math-fallback {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  color: var(--warn);
+  background: transparent;
+  border: 0;
+  padding: 0 2px;
+}
 .source-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
 
 /* =========================================================

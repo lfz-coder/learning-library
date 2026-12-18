@@ -96,22 +96,18 @@ test('an imported formula can be replaced and the HTML source editor round-trips
   await page.goto('/')
   await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
   const field = page.getByRole('textbox', { name: '章节正文', exact: true })
-  await field.focus()
-  await field.locator('.math').evaluate(atom => {
-    const r = document.createRange()
-    r.setStart(atom.firstChild!, 3)
-    r.collapse(true)
-    const sel = window.getSelection()!
-    sel.removeAllRanges()
-    sel.addRange(r)
-  })
-  await field.press('Control+m')
+  const atom = field.locator('.math.rich-math-atom')
+  await expect(atom.locator('.katex')).toBeVisible()
+  await atom.click()
   const panel = page.locator('.formula-panel')
   await expect(panel.getByLabel('LaTeX 公式')).toHaveValue('x^2')
   await panel.getByLabel('LaTeX 公式').fill('x^3')
   await panel.getByRole('button', { name: '替换公式' }).click()
+  await expect(atom.locator('.katex')).toBeVisible()
+  await expect(atom).toHaveAttribute('data-tex', 'x^3')
   await page.getByLabel('编辑 HTML 源码').check()
   const html = page.getByLabel('章节正文（HTML）')
+  await expect(html).not.toHaveValue(/katex|rich-math-atom/)
   await html.focus()
   await html.evaluate((el: HTMLTextAreaElement) => {
     const i = el.value.indexOf('x^3') + 1
@@ -475,5 +471,113 @@ test('display formula quotes with aligned and tag render via KaTeX in cards, sti
     if (createdChapterUrl) {
       await request.delete(createdChapterUrl, { data: {} }).catch(() => null)
     }
+  }
+})
+
+test('rich editor hydrates prose, display (3.6.1), aligned, and table formulas as atomic KaTeX without dirtying or double-wrapping Markdown', async ({ page, request }) => {
+  const richHtml = [
+    '<main class="content">',
+    '<h2>3.6 环境与分布偏移</h2>',
+    '<p>本节研究 <span class="math inline">\\(p_S(\\mathbf{x}, y)\\)</span> 与裸公式 \\(\\beta_i > 0\\) 之间的偏移。</p>',
+    '<p><span id="eq-shift-361"><span class="math display">\\[p(\\mathbf{x}, y) = p(\\mathbf{x})\\, p(y \\mid \\mathbf{x}) = p(y)\\, p(\\mathbf{x} \\mid y). \\tag{3.6.1}\\]</span></span></p>',
+    '<p><span id="eq-shift-362"><span class="math display">\\[\n\\begin{aligned}\nR_T[f] &amp;= \\mathbb{E}_{(\\mathbf{x}, y) \\sim p_T}[l(f(\\mathbf{x}), y)] \\\\\n&amp;= \\mathbb{E}_{(\\mathbf{x}, y) \\sim p_S}[\\beta(\\mathbf{x})\\, l(f(\\mathbf{x}), y)].\n\\end{aligned}\n\\tag{3.6.2}\\]</span></span></p>',
+    '<table><thead><tr><th>偏移类型</th><th>变化量</th><th>不变量</th></tr></thead><tbody>',
+    '<tr><td><strong>协变量偏移</strong></td><td><span class="math inline">\\(p(\\mathbf{x})\\)</span></td><td><span class="math inline">\\(p(y \\mid \\mathbf{x})\\)</span></td></tr>',
+    '</tbody></table>',
+    '</main>',
+  ].join('\n')
+
+  const created = await request.post('/api/library/d2l-zh/chapters', {
+    data: { title: '3.6 富文本公式回归', parentId: null, body: richHtml },
+  })
+  expect(created.ok()).toBeTruthy()
+  const { id } = (await created.json()) as { id: string }
+  const chapterUrl = `/api/library/d2l-zh/chapters/${encodeURIComponent(id)}`
+
+  try {
+    await page.goto('/')
+    await page.getByRole('button', { name: '3.6 富文本公式回归', exact: true }).click()
+    await expect(page.locator('.snapshot .katex-display')).toHaveCount(2)
+
+    // 1. Open rich editor: all formulas render as atomic .katex nodes with no raw delimiters and no dirty state
+    await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+    const field = page.getByRole('textbox', { name: '章节正文', exact: true })
+    await expect(field).toBeVisible()
+
+    const atoms = field.locator('.rich-math-atom')
+    await expect(atoms).toHaveCount(6)
+    await expect(field.locator('.rich-math-atom .katex')).toHaveCount(6)
+    await expect(field.locator('#eq-shift-361 .rich-math-atom.display .katex-display')).toBeVisible()
+    await expect(field.locator('#eq-shift-362 .rich-math-atom.display .katex-display')).toBeVisible()
+    await expect(field.locator('table .rich-math-atom .katex')).toHaveCount(2)
+
+    const editorText = await field.innerText()
+    expect(editorText).not.toContain('\\(')
+    expect(editorText).not.toContain('\\[')
+    expect(editorText).not.toContain('\\begin{aligned}')
+    expect(editorText).toContain('(3.6.1)')
+    expect(editorText).toContain('(3.6.2)')
+
+    // Initial open must NOT trigger dirty state: Cancel closes immediately without confirm dialog
+    await page.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    await expect(page.locator('.snapshot')).toBeVisible()
+
+    // 2. Re-open, click a table formula and a display formula to edit, verify lossless HTML source & save
+    await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+    const tableAtom = field.locator('table .rich-math-atom').first()
+    await tableAtom.click()
+    await expect(tableAtom).toHaveClass(/rich-math-selected/)
+    const panel = page.locator('.formula-panel')
+    await expect(panel).toBeVisible()
+    await expect(panel.getByLabel('LaTeX 公式')).toHaveValue('p(\\mathbf{x})')
+    await panel.getByLabel('LaTeX 公式').fill('p_T(\\mathbf{x})')
+    await panel.getByRole('button', { name: '替换公式' }).click()
+    await expect(tableAtom).toHaveAttribute('data-tex', 'p_T(\\mathbf{x})')
+    await expect(tableAtom.locator('.katex')).toBeVisible()
+
+    // Also edit the multiline aligned display formula without <br> corruption
+    const alignedAtom = field.locator('#eq-shift-362 .rich-math-atom.display')
+    await alignedAtom.click()
+    await expect(panel.getByLabel('LaTeX 公式')).toHaveValue(/\\begin\{aligned\}/)
+    const updatedAligned = '\\begin{aligned}\nR_T[f] &= \\mathbb{E}[l(f(\\mathbf{x}), y)] \\\\\n&= \\mathbb{E}[\\beta(\\mathbf{x}) l]\n\\end{aligned}\n\\tag{3.6.2}'
+    await panel.getByLabel('LaTeX 公式').fill(updatedAligned)
+    await panel.getByRole('button', { name: '替换公式' }).click()
+    await expect(alignedAtom.locator('.katex-display')).toBeVisible()
+    await expect(alignedAtom.locator('br')).toHaveCount(0)
+
+    // Switch to HTML source: lossless delimiters, anchor ids preserved, zero KaTeX DOM leaked
+    await page.getByLabel('编辑 HTML 源码').check()
+    const htmlArea = page.getByLabel('章节正文（HTML）')
+    const rawHtml = await htmlArea.inputValue()
+    expect(rawHtml).toContain('id="eq-shift-361"')
+    expect(rawHtml).toContain('\\(p_T(\\mathbf{x})\\)')
+    expect(rawHtml).toContain('\\tag{3.6.1}\\]')
+    expect(rawHtml).not.toContain('katex')
+    expect(rawHtml).not.toContain('rich-math-atom')
+    await page.getByLabel('编辑 HTML 源码').uncheck()
+    await expect(field.locator('.rich-math-atom .katex')).toHaveCount(6)
+
+    // Save chapter and verify reading mode renders cleanly
+    await page.getByRole('button', { name: '保存章节' }).click()
+    await expect(page.locator('.snapshot .katex-display')).toHaveCount(2)
+    await expect(page.locator('.snapshot table .katex')).toHaveCount(2)
+
+    // 3. Switch from Rich Text to Markdown mode and verify display math is NOT double-wrapped as $$\n\[...\]\n$$
+    await page.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
+    await page.getByRole('group', { name: '写作模式' }).getByRole('button', { name: 'Markdown', exact: true }).click()
+    const confirmBtn = page.getByRole('alertdialog').getByRole('button', { name: '切换查看/编辑' })
+    if (await confirmBtn.isVisible()) {
+      await confirmBtn.click()
+    }
+    const mdBody = page.getByLabel('章节正文', { exact: true })
+    await expect(mdBody).toBeVisible()
+    const mdText = await mdBody.innerText()
+    expect(mdText).toContain('$$')
+    expect(mdText).toContain('\\tag{3.6.1}')
+    expect(mdText).not.toMatch(/\$\$\s*\\\[/)
+    expect(mdText).not.toMatch(/\\\]\s*\$\$/)
+  } finally {
+    await request.delete(chapterUrl, { data: {} }).catch(() => null)
   }
 })

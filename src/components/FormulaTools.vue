@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,nextTick,ref} from 'vue'
-import {formulaPreview} from '../lib/math'
+import {createRichMathAtom,formulaPreview,updateRichMathAtom} from '../lib/math'
 import {formulaAt} from '../lib/formulaSelection'
 import type {LatexSnippet} from '../lib/editorCompletions'
 import SmartTextarea from './SmartTextarea.vue'
@@ -17,7 +17,7 @@ const shortcutOptions = [
   { value: '关闭', label: '关闭' },
 ]
 
-const props=defineProps<{htmlSource?:boolean}>()
+const props=defineProps<{htmlSource?:boolean; richMath?:boolean}>()
 const wrapper=ref<HTMLElement>()
 const field=ref<InstanceType<typeof SmartTextarea>>()
 const dict=ref<InstanceType<typeof CommandDictionaryModal>>()
@@ -30,15 +30,63 @@ const templates:Record<string,string>={
 }
 const replacing=ref(false)
 let range:Range|undefined
+let activeAtom:HTMLElement|null=null
 let start=0,end=0
 function target(){return wrapper.value?.querySelector<HTMLElement>('.formula-target textarea,.formula-target [contenteditable="true"]')}
 const preview=computed(()=>{
   try{return {html:formulaPreview(tex.value,display.value),error:''}}
   catch(e){return {html:'',error:e instanceof Error ? e.message.replace('KaTeX parse error: ','') : '公式语法错误'}}
 })
+function clearSelectedAtom(){
+  if(activeAtom){
+    activeAtom.classList.remove('rich-math-selected')
+    activeAtom=null
+  }
+  for(const el of wrapper.value?.querySelectorAll('.rich-math-selected') ?? []){
+    el.classList.remove('rich-math-selected')
+  }
+}
+function placeCaretAfter(node:Node){
+  const sel=window.getSelection()
+  if(!sel) return
+  const nextRange=document.createRange()
+  nextRange.setStartAfter(node)
+  nextRange.collapse(true)
+  sel.removeAllRanges()
+  sel.addRange(nextRange)
+}
+function openForAtom(atom:HTMLElement){
+  clearSelectedAtom()
+  activeAtom=atom
+  atom.classList.add('rich-math-selected')
+  range=undefined
+  const raw=(atom.querySelector('annotation[encoding="application/x-tex"]')?.textContent ?? atom.textContent ?? '').trim()
+  const match=formulaAt(raw,0,raw.length)
+  tex.value=atom.dataset.tex ?? match?.tex ?? raw
+  display.value=atom.dataset.mathMode==='display' || atom.matches('.display,.katex-display') || !!match?.display
+  replacing.value=true
+  open.value=true
+  void nextTick(()=>field.value?.focus())
+}
+function findAtomAtSelection(el:HTMLElement, currentRange:Range):HTMLElement|null{
+  const node=currentRange.commonAncestorContainer
+  const parent=node instanceof Element ? node : node.parentElement
+  const direct=parent?.closest<HTMLElement>('.rich-math-atom, .math, .katex-display') ?? parent?.closest<HTMLElement>('.katex')
+  if(direct && el.contains(direct)) return direct
+  if(currentRange.startContainer instanceof Element){
+    const atStart=currentRange.startContainer.childNodes[currentRange.startOffset]
+    if(atStart instanceof HTMLElement && atStart.matches('.rich-math-atom') && el.contains(atStart)) return atStart
+    if(currentRange.collapsed && currentRange.startOffset>0){
+      const before=currentRange.startContainer.childNodes[currentRange.startOffset-1]
+      if(before instanceof HTMLElement && before.matches('.rich-math-atom') && el.contains(before)) return before
+    }
+  }
+  return null
+}
 function begin(){
   const el=target()
   if(!el) return
+  clearSelectedAtom()
   range=undefined
   replacing.value=false
   tex.value=''
@@ -62,12 +110,16 @@ function begin(){
       range=selection.getRangeAt(0).cloneRange()
       const node=range.commonAncestorContainer
       const parent=node instanceof Element ? node : node.parentElement
-      const atom=parent?.closest<HTMLElement>('.math, .katex-display') ?? parent?.closest<HTMLElement>('.katex')
+      const atom=findAtomAtSelection(el,range)
       if(atom && el.contains(atom)){
+        if(props.richMath && !props.htmlSource && atom.classList.contains('rich-math-atom')){
+          openForAtom(atom)
+          return
+        }
         const raw=(atom.querySelector('annotation[encoding="application/x-tex"]')?.textContent ?? atom.textContent ?? '').trim()
         const match=formulaAt(raw,0,raw.length)
         tex.value=atom.dataset.tex ?? match?.tex ?? raw
-        display.value=atom.matches('.display,.katex-display') || !!match?.display
+        display.value=atom.dataset.mathMode==='display' || atom.matches('.display,.katex-display') || !!match?.display
         range.selectNode(atom)
         replacing.value=true
       }else{
@@ -122,6 +174,29 @@ function begin(){
 function insert(){
   const el=target()
   if(!el || !tex.value.trim() || preview.value.error) return
+  if(props.richMath && !props.htmlSource && !(el instanceof HTMLTextAreaElement)){
+    if(activeAtom && el.contains(activeAtom)){
+      const targetAtom=activeAtom
+      updateRichMathAtom(targetAtom,tex.value,display.value)
+      clearSelectedAtom()
+      el.focus()
+      placeCaretAfter(targetAtom)
+    }else{
+      const atom=createRichMathAtom(tex.value,display.value)
+      el.focus()
+      if(!range || !el.contains(range.commonAncestorContainer)){
+        range=document.createRange()
+        range.selectNodeContents(el)
+        range.collapse(false)
+      }
+      range.deleteContents()
+      range.insertNode(atom)
+      placeCaretAfter(atom)
+    }
+    el.dispatchEvent(new Event('input',{bubbles:true}))
+    open.value=false
+    return
+  }
   const value=display.value?'\\['+tex.value+'\\]':'\\('+tex.value+'\\)'
   if(el instanceof HTMLTextAreaElement){
     const escaped=props.htmlSource ? value.replaceAll('&','&amp;').replaceAll('<','&lt;') : value
@@ -146,8 +221,19 @@ function keys(e:KeyboardEvent){
 }
 function localStorageSet(){localStorage.setItem(preference,shortcut.value)}
 function refreshShortcut(){shortcut.value=localStorage.getItem(preference)??'Ctrl+M'}
-function cancel(){open.value=false;target()?.focus()}
+function cancel(){
+  const prevAtom=activeAtom
+  clearSelectedAtom()
+  open.value=false
+  const el=target()
+  el?.focus()
+  if(prevAtom && el && el.contains(prevAtom)){
+    placeCaretAfter(prevAtom)
+  }
+}
 function pickFromDict(snippet:LatexSnippet){tex.value=snippet.insert;void nextTick(()=>field.value?.focus())}
+
+defineExpose({ openForAtom, begin, cancel, clearSelectedAtom, isOpen: open })
 </script>
 <template><div class="formula-tools" ref="wrapper" @focusin="refreshShortcut" @keydown="keys">
   <div class="formula-target"><slot/></div>

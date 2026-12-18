@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from 'vue'
 import DOMPurify from 'dompurify'
 import { CODE_LANGUAGE_OPTIONS, detectCodeLanguage, extractPreText } from '../lib/codeHighlight'
+import { hydrateRichMath, serializeRichMath } from '../lib/math'
 import FormulaTools from './FormulaTools.vue'
 import AppIcon from './AppIcon.vue'
 import AppSelect from './AppSelect.vue'
@@ -9,8 +10,17 @@ import AppSelect from './AppSelect.vue'
 const html = defineModel<string>({ required: true })
 const source = ref(false)
 const body = ref<HTMLElement>()
+const formulaToolsRef = ref<InstanceType<typeof FormulaTools>>()
 const codeLang = ref('python')
 let activePre: HTMLElement | null = null
+let lastEmittedHtml = ''
+
+function syncHtmlFromDom() {
+  if (!body.value) return
+  const serialized = serializeRichMath(body.value)
+  lastEmittedHtml = serialized
+  html.value = serialized
+}
 
 function render() {
   if (body.value) {
@@ -30,6 +40,8 @@ function render() {
         pre.replaceChildren(code)
       }
     }
+    hydrateRichMath(body.value)
+    lastEmittedHtml = html.value
   }
 }
 
@@ -79,7 +91,7 @@ function onCodeLangChange(lang: string) {
   codeLang.value = lang
   if (activePre && body.value?.contains(activePre)) {
     applyLanguageToPre(activePre, lang)
-    html.value = body.value.innerHTML
+    syncHtmlFromDom()
   }
 }
 
@@ -106,14 +118,14 @@ function paste(event: ClipboardEvent) {
   if (!insertPlainTextInPre(text)) {
     document.execCommand('insertText', false, text)
   }
-  if (body.value) html.value = body.value.innerHTML
+  syncHtmlFromDom()
 }
 
 function exec(cmd: string, value?: string) {
   if (!body.value) return
   body.value.focus()
   document.execCommand(cmd, false, value)
-  html.value = body.value.innerHTML
+  syncHtmlFromDom()
 }
 
 function insertCodeBlock() {
@@ -147,10 +159,100 @@ function insertCodeBlock() {
   nextRange.selectNodeContents(code)
   sel?.removeAllRanges()
   sel?.addRange(nextRange)
-  html.value = body.value.innerHTML
+  syncHtmlFromDom()
+}
+
+const BLOCK_BOUNDARY_TAGS = new Set(['P', 'DIV', 'LI', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'SECTION', 'ARTICLE', 'MAIN'])
+
+function unwrapMathAtomNode(node: Node | null): HTMLElement | null {
+  if (!(node instanceof HTMLElement)) return null
+  if (node.classList.contains('rich-math-atom')) return node
+  if (node.tagName === 'SPAN' && node.children.length === 1 && node.firstElementChild instanceof HTMLElement) {
+    if (node.firstElementChild.classList.contains('rich-math-atom') && !(node.textContent ?? '').replace(node.firstElementChild.textContent ?? '', '').trim()) {
+      return node.firstElementChild
+    }
+  }
+  return null
+}
+
+function findAdjacentMathAtom(range: Range, direction: 'backward' | 'forward', root: HTMLElement): HTMLElement | null {
+  const step = (n: Node | null) => (direction === 'backward' ? n?.previousSibling ?? null : n?.nextSibling ?? null)
+  const skipEmpty = (start: Node | null): Node | null => {
+    let cur = start
+    while (cur && cur.nodeType === Node.TEXT_NODE && !(cur.nodeValue || '').replace(/\u200B/g, '')) {
+      cur = step(cur)
+    }
+    return cur
+  }
+
+  let cur: Node | null = null
+  const container = range.startContainer
+  const offset = range.startOffset
+
+  if (container.nodeType === Node.TEXT_NODE) {
+    const text = container.nodeValue || ''
+    if (direction === 'backward' && offset > 0) return null
+    if (direction === 'forward' && offset < text.length) return null
+    cur = skipEmpty(step(container))
+    let walk: Node | null = container.parentNode
+    while (!cur && walk && walk !== root && walk instanceof HTMLElement && !BLOCK_BOUNDARY_TAGS.has(walk.tagName)) {
+      cur = skipEmpty(step(walk))
+      walk = walk.parentNode
+    }
+  } else if (container instanceof Element) {
+    const idx = direction === 'backward' ? offset - 1 : offset
+    cur = skipEmpty(container.childNodes[idx] ?? null)
+    let walk: Node | null = container
+    while (!cur && walk && walk !== root && walk instanceof HTMLElement && !BLOCK_BOUNDARY_TAGS.has(walk.tagName)) {
+      cur = skipEmpty(step(walk))
+      walk = walk.parentNode
+    }
+  }
+
+  return unwrapMathAtomNode(cur)
+}
+
+function onRichClick(event: MouseEvent) {
+  const target = event.target as Element | null
+  if (target?.closest('a')) event.preventDefault()
+  const atom = target?.closest<HTMLElement>('.rich-math-atom')
+  if (atom && body.value?.contains(atom)) {
+    event.preventDefault()
+    event.stopPropagation()
+    formulaToolsRef.value?.openForAtom(atom)
+    return
+  }
+  if (!formulaToolsRef.value?.isOpen) {
+    formulaToolsRef.value?.clearSelectedAtom()
+  }
 }
 
 function onRichKeydown(event: KeyboardEvent) {
+  if ((event.key === 'Backspace' || event.key === 'Delete') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const sel = window.getSelection()
+    if (sel?.rangeCount && sel.isCollapsed && body.value) {
+      const atom = findAdjacentMathAtom(sel.getRangeAt(0), event.key === 'Backspace' ? 'backward' : 'forward', body.value)
+      if (atom && body.value.contains(atom)) {
+        event.preventDefault()
+        const parent = atom.parentElement
+        const removeTarget =
+          parent && parent !== body.value && parent.tagName === 'SPAN' && parent.children.length === 1 && parent.id
+            ? parent
+            : atom
+        const nextRange = document.createRange()
+        nextRange.setStartBefore(removeTarget)
+        nextRange.collapse(true)
+        if (atom.classList.contains('rich-math-selected')) {
+          formulaToolsRef.value?.cancel()
+        }
+        removeTarget.remove()
+        sel.removeAllRanges()
+        sel.addRange(nextRange)
+        syncHtmlFromDom()
+        return
+      }
+    }
+  }
   if (event.key !== 'Enter' || event.shiftKey || event.metaKey || event.ctrlKey) return
   const sel = window.getSelection()
   if (!sel?.rangeCount) return
@@ -161,15 +263,25 @@ function onRichKeydown(event: KeyboardEvent) {
   if (!insertPlainTextInPre('\n')) {
     document.execCommand('insertText', false, '\n')
   }
-  html.value = body.value.innerHTML
+  syncHtmlFromDom()
 }
 
 onMounted(render)
-watch(source, render, { flush: 'post' })
+watch(
+  source,
+  isSource => {
+    if (isSource) {
+      formulaToolsRef.value?.cancel()
+    } else {
+      render()
+    }
+  },
+  { flush: 'post' },
+)
 watch(
   html,
   next => {
-    if (!source.value && body.value && body.value.innerHTML !== next) {
+    if (!source.value && body.value && next !== lastEmittedHtml) {
       render()
     }
   },
@@ -209,7 +321,7 @@ watch(
       </div>
     </div>
 
-    <FormulaTools :html-source="source">
+    <FormulaTools ref="formulaToolsRef" :html-source="source" :rich-math="!source">
       <label v-if="source" style="display: grid; gap: 6px; margin-top: 8px">
         <span class="settings-label">章节正文（HTML）</span>
         <textarea v-model="html" class="editor-textarea" style="border-radius: 8px" rows="12" />
@@ -222,13 +334,13 @@ watch(
         role="textbox"
         aria-label="章节正文"
         aria-multiline="true"
-        @input="html = body!.innerHTML"
+        @input="syncHtmlFromDom"
         @mouseup="syncActiveCodeBlock"
         @keyup="syncActiveCodeBlock"
         @keydown="onRichKeydown"
         @paste="paste"
         @drop.prevent
-        @click="($event.target as Element).closest('a') && $event.preventDefault()"
+        @click="onRichClick"
       />
     </FormulaTools>
   </div>

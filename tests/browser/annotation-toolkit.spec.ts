@@ -61,8 +61,10 @@ test('multi-color highlights, underline/wavy styles, popover edits, LaTeX copy, 
   await popover.getByRole('button', { name: /标签/ }).click()
   await popover.getByRole('button', { name: '#易错' }).click()
   await popover.getByRole('textbox', { name: '自定义标签' }).fill('核心推导')
+  const tagSaved = page.waitForResponse(r => r.url().includes('/api/notes') && r.request().method() !== 'GET')
   await popover.getByRole('textbox', { name: '自定义标签' }).press('Enter')
   await expect(popover).toContainText('#核心推导')
+  await tagSaved
 
   // Reload and verify color, style, and tags persisted
   await page.reload()
