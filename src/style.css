@@ -3404,10 +3404,88 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 6px 10px;
+  min-height: 41px;
   padding: 6px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
+}
+.page-note-toolbar.is-preview-mode {
+  flex-wrap: nowrap;
+}
+.page-note-toolbar-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--line);
+  flex: none;
+}
+.page-note-preview-hint {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+.page-note-view-switch {
+  flex: none;
+  margin-left: auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 68%, var(--surface));
+  border: 1px solid var(--line);
+}
+.page-note-view-switch .mag-capsule {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface-hover) 52%, transparent);
+  box-shadow: none;
+}
+.page-note-view-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / 3);
+  height: calc(100% - 4px);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm), inset 0 0 0 1px color-mix(in srgb, var(--line-strong) 55%, transparent);
+  pointer-events: none;
+  z-index: 1;
+  will-change: transform;
+  transition: transform 0.24s cubic-bezier(0.22, 1.16, 0.36, 1);
+}
+.page-note-view-switch > button {
+  position: relative;
+  z-index: 2;
+  min-height: 24px;
+  min-width: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: none;
+  transition: color 0.16s ease;
+}
+.page-note-view-switch > button:hover:not(:disabled):not(.active) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink);
+}
+.page-note-view-switch > button.active,
+.page-note-view-switch > button.active:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-strong);
+  box-shadow: none;
 }
 .page-note-split {
   flex: 1 1 auto;
@@ -3451,10 +3529,35 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   background: color-mix(in srgb, var(--surface) 38%, transparent);
   font-size: 14px;
 }
-.page-note-split.is-narrow .page-note-preview-pane {
+.page-note-preview-content > :first-child {
+  margin-top: 0;
+}
+.page-note-preview-pane.is-full-preview {
+  border-left: 0;
+  border-top: 0;
+  background: transparent;
+  padding: 22px 32px 44px;
+  font-size: 15px;
+  line-height: 1.8;
+  cursor: text;
+}
+.page-note-preview-pane.is-full-preview .page-note-preview-content {
+  max-width: 760px;
+  margin: 0 auto;
+}
+.page-note-sheet-shell.is-maximized .page-note-preview-pane.is-full-preview {
+  padding: 32px 48px 64px;
+}
+.page-note-sheet-shell.is-maximized .page-note-preview-pane.is-full-preview .page-note-preview-content {
+  max-width: 840px;
+}
+.page-note-split.with-preview.is-narrow .page-note-preview-pane {
   border-left: 0;
   border-top: 1px solid var(--line);
   padding: 12px 16px 18px;
+}
+.page-note-split.is-narrow .page-note-preview-pane.is-full-preview {
+  padding: 16px 18px 32px;
 }
 .page-note-preview-empty {
   color: var(--subtle);
@@ -3511,6 +3614,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   .floating-sheet-pop-enter-active .floating-sheet-card,
   .floating-sheet-pop-leave-active .floating-sheet-card,
   .floating-sheet-pop-leave-active,
+  .page-note-view-thumb,
   .page-note-status-right.is-saving .page-note-status-dot {
     animation: none !important;
     transition: none !important;

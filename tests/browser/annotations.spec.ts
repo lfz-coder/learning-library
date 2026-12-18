@@ -354,6 +354,107 @@ test('page note expands as draggable floating sheet with maximize toggle, autosa
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 })
 
+test('page note supports edit, split and full preview modes with smart defaults and double-click to edit', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+
+  // Navigate to a fresh chapter with an empty note
+  await page.getByRole('button', { name: '下一节', exact: true }).click()
+  await expect(page.locator('.snapshot #chapter')).toHaveText('目标正文')
+
+  await page.getByRole('button', { name: '展开编辑学习笔记' }).click()
+  const noteSheet = page.getByRole('region', { name: '展开编辑学习笔记' })
+  await expect(noteSheet).toBeVisible()
+
+  const viewSwitch = noteSheet.getByRole('group', { name: '笔记视图模式' })
+  const editBtn = viewSwitch.getByRole('button', { name: '编辑', exact: true })
+  const splitBtn = viewSwitch.getByRole('button', { name: '分栏', exact: true })
+  const previewBtn = viewSwitch.getByRole('button', { name: '预览', exact: true })
+  const formatToolbar = noteSheet.getByRole('toolbar', { name: '笔记快捷格式' })
+  const editorPane = noteSheet.locator('.page-note-editor-pane')
+  const previewPane = noteSheet.getByLabel('笔记实时预览')
+
+  async function expectSingleActiveMode(expected: 'edit' | 'split' | 'preview') {
+    await expect(viewSwitch).toHaveClass(/segmented/)
+    await expect(viewSwitch.locator('.page-note-view-thumb')).toHaveCount(1)
+    await expect(viewSwitch.locator('button[aria-pressed="true"]')).toHaveCount(1)
+    await expect(viewSwitch.locator('button.active')).toHaveCount(1)
+    const activeBtn = expected === 'edit' ? editBtn : expected === 'split' ? splitBtn : previewBtn
+    await expect(activeBtn).toHaveAttribute('aria-pressed', 'true')
+    await expect(activeBtn).toHaveClass(/active/)
+  }
+
+  // 1. Empty note defaults to split mode with format toolbar, editor, preview, and footer visible
+  await expectSingleActiveMode('split')
+  await expect(formatToolbar).toBeVisible()
+  await expect(editorPane).toBeVisible()
+  await expect(previewPane).toBeVisible()
+  await expect(noteSheet.getByTestId('page-note-word-count')).toBeVisible()
+  await expect(noteSheet.getByTestId('page-note-save-status')).toBeVisible()
+
+  const splitSwitchBox = (await viewSwitch.boundingBox())!
+
+  // 2. Switch to edit mode: full-width editor, preview hidden, switch position stable
+  await editBtn.click()
+  await expectSingleActiveMode('edit')
+  await expect(formatToolbar).toBeVisible()
+  await expect(editorPane).toBeVisible()
+  await expect(previewPane).toHaveCount(0)
+  const editSwitchBox = (await viewSwitch.boundingBox())!
+  expect(Math.abs(editSwitchBox.x - splitSwitchBox.x)).toBeLessThan(2)
+  expect(Math.abs(editSwitchBox.y - splitSwitchBox.y)).toBeLessThan(2)
+
+  // Typing content while in edit mode does NOT reset the user's selected mode
+  const cmContent = noteSheet.locator('.cm-content')
+  await cmContent.click()
+  await page.keyboard.type('## 梯度下降推导\n核心更新公式 $\\theta_{t+1} = \\theta_t - \\eta \\nabla L(\\theta_t)$。\n\n```python\nloss.backward()\n```')
+  await expect(noteSheet.getByTestId('page-note-word-count')).not.toHaveText('0 字')
+  await expect(noteSheet.getByTestId('page-note-save-status')).toHaveText('已自动保存', { timeout: 5000 })
+  await expectSingleActiveMode('edit')
+  await expect(previewPane).toHaveCount(0)
+
+  // 3. Switch to full preview mode: editor & format toolbar hidden, full preview rendered, footer kept, switch stable
+  await previewBtn.click()
+  await expectSingleActiveMode('preview')
+  await expect(formatToolbar).toHaveCount(0)
+  await expect(editorPane).toHaveCount(0)
+  await expect(previewPane).toBeVisible()
+  await expect(previewPane).toHaveClass(/is-full-preview/)
+  await expect(previewPane.locator('h2')).toHaveText('梯度下降推导')
+  await expect(previewPane.locator('.katex')).toBeVisible()
+  await expect(previewPane.locator('pre code')).toContainText('loss.backward()')
+  await expect(noteSheet.getByTestId('page-note-word-count')).not.toHaveText('0 字')
+  await expect(noteSheet.getByTestId('page-note-save-status')).toBeVisible()
+  const previewSwitchBox = (await viewSwitch.boundingBox())!
+  expect(Math.abs(previewSwitchBox.x - splitSwitchBox.x)).toBeLessThan(2)
+  expect(Math.abs(previewSwitchBox.y - splitSwitchBox.y)).toBeLessThan(2)
+
+  // Full preview also works when maximized
+  await noteSheet.getByRole('button', { name: '最大化' }).click()
+  await expect(noteSheet).toHaveClass(/is-maximized/)
+  await expect(previewPane).toHaveClass(/is-full-preview/)
+  await noteSheet.getByRole('button', { name: '恢复浮窗' }).click()
+  await expect(noteSheet).not.toHaveClass(/is-maximized/)
+
+  // 4. Double-click preview pane switches back to edit mode
+  await previewPane.locator('h2').dblclick()
+  await expectSingleActiveMode('edit')
+  await expect(formatToolbar).toBeVisible()
+  await expect(editorPane).toBeVisible()
+  await expect(previewPane).toHaveCount(0)
+
+  // 5. Close and reopen: non-empty note defaults to full preview with format toolbar hidden
+  await noteSheet.getByRole('button', { name: '收起学习笔记' }).click()
+  await expect(noteSheet).toHaveCount(0)
+  await page.getByRole('button', { name: '展开编辑学习笔记' }).click()
+  await expect(noteSheet).toBeVisible()
+  await expectSingleActiveMode('preview')
+  await expect(formatToolbar).toHaveCount(0)
+  await expect(editorPane).toHaveCount(0)
+  await expect(previewPane).toBeVisible()
+  await expect(previewPane.locator('h2')).toHaveText('梯度下降推导')
+})
+
 test('chapter references, TOC jump and prev/next navigation work smoothly', async ({ page }) => {
   await page.goto('/')
   // Prev/Next navigation

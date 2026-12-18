@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import { renderMarkdownToHtml } from '../lib/markdown'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
@@ -32,13 +32,37 @@ const emit = defineEmits<{
   retry: []
 }>()
 
+type PageNoteViewMode = 'edit' | 'split' | 'preview'
+
 const { confirm } = useConfirm()
-const showPreview = ref(true)
+const viewMode = ref<PageNoteViewMode>(props.modelValue.trim() ? 'preview' : 'split')
 const isMaximized = ref(false)
 const savePhase = ref<'idle' | 'saving' | 'saved'>('idle')
 const mdInput = ref<InstanceType<typeof MarkdownCodeEditor>>()
 const previewEl = ref<HTMLElement>()
 const dictRef = ref<InstanceType<typeof CommandDictionaryModal>>()
+
+const showEditor = computed(() => viewMode.value === 'edit' || viewMode.value === 'split')
+const showPreview = computed(() => viewMode.value === 'split' || viewMode.value === 'preview')
+const activeModeIndex = computed(() => (viewMode.value === 'edit' ? 0 : viewMode.value === 'split' ? 1 : 2))
+
+function resolveDefaultViewMode(): PageNoteViewMode {
+  return props.modelValue.trim() ? 'preview' : 'split'
+}
+
+function setViewMode(mode: PageNoteViewMode, focusEditor = false) {
+  viewMode.value = mode
+  if (focusEditor && (mode === 'edit' || mode === 'split')) {
+    void nextTick(() => {
+      mdInput.value?.focus()
+    })
+  }
+}
+
+function handlePreviewDblClick() {
+  if (viewMode.value !== 'preview') return
+  setViewMode('edit', true)
+}
 
 let savedTimer: number | null = null
 
@@ -76,6 +100,7 @@ watch(
       isMaximized.value = false
     } else {
       savePhase.value = 'idle'
+      viewMode.value = resolveDefaultViewMode()
     }
   },
 )
@@ -99,7 +124,9 @@ watchEffect(() => {
   if (!props.open || !showPreview.value || !previewEl.value) return
   previewEl.value.innerHTML = props.modelValue.trim()
     ? renderMarkdownToHtml(props.modelValue)
-    : '<p class="page-note-preview-empty">在左侧输入 Markdown 或 $公式$，此处将实时渲染预览…</p>'
+    : viewMode.value === 'preview'
+      ? '<p class="page-note-preview-empty">暂无笔记内容，双击此处或点击右上角「编辑」开始记录…</p>'
+      : '<p class="page-note-preview-empty">在左侧输入 Markdown 或 $公式$，此处将实时渲染预览…</p>'
   typesetSnapshot(previewEl.value)
   highlightCodeBlocks(previewEl.value)
 })
@@ -204,8 +231,13 @@ onBeforeUnmount(() => {
         <button type="button" class="btn-sm" @click="emit('retry')">重新连接</button>
       </p>
 
-      <div class="page-note-toolbar">
-        <div class="toolbar-group" role="toolbar" aria-label="笔记快捷格式">
+      <div class="page-note-toolbar" :class="{ 'is-preview-mode': viewMode === 'preview' }">
+        <div
+          v-if="showEditor"
+          class="toolbar-group page-note-format-group"
+          role="toolbar"
+          aria-label="笔记快捷格式"
+        >
           <button type="button" class="toolbar-btn" title="二级标题" @click="insertMd('## ', '', '笔记要点')">H2</button>
           <button type="button" class="toolbar-btn" title="三级标题" @click="insertMd('### ', '', '子标题')">H3</button>
           <button type="button" class="toolbar-btn" title="加粗" @click="insertMd('**', '**', '加粗文字')"><AppIcon name="bold" :size="14" /></button>
@@ -214,33 +246,58 @@ onBeforeUnmount(() => {
           <button type="button" class="toolbar-btn" title="代码块" @click="insertMd('\n```python\n', '\n```\n', '# 代码')">代码块</button>
           <button type="button" class="toolbar-btn" title="引用" @click="insertMd('> ', '', '引用内容')"><AppIcon name="quote" :size="14" /></button>
           <button type="button" class="toolbar-btn" title="列表" @click="insertMd('- ', '', '列表项')"><AppIcon name="list" :size="14" /></button>
-        </div>
-        <div class="toolbar-group">
+          <span class="page-note-toolbar-sep" aria-hidden="true" />
           <button type="button" class="toolbar-btn" @click="dictRef?.open()">
             <AppIcon name="book" :size="14" />
             <span>命令字典</span>
           </button>
+        </div>
+        <span v-else class="page-note-preview-hint">双击正文可进入编辑</span>
+
+        <div class="segmented page-note-view-switch" role="group" aria-label="笔记视图模式">
+          <span
+            class="page-note-view-thumb"
+            aria-hidden="true"
+            :style="{ transform: `translate3d(${activeModeIndex * 100}%, 0, 0)` }"
+          />
           <button
             type="button"
-            class="toolbar-btn"
-            :class="{ active: showPreview }"
-            :aria-pressed="showPreview"
-            @click="showPreview = !showPreview"
+            :class="{ active: viewMode === 'edit' }"
+            :aria-pressed="viewMode === 'edit'"
+            @click="setViewMode('edit', true)"
           >
-            <AppIcon name="eye" :size="14" />
-            <span>{{ showPreview ? '关闭预览' : '实时预览' }}</span>
+            编辑
+          </button>
+          <button
+            type="button"
+            :class="{ active: viewMode === 'split' }"
+            :aria-pressed="viewMode === 'split'"
+            @click="setViewMode('split')"
+          >
+            分栏
+          </button>
+          <button
+            type="button"
+            :class="{ active: viewMode === 'preview' }"
+            :aria-pressed="viewMode === 'preview'"
+            @click="setViewMode('preview')"
+          >
+            预览
           </button>
         </div>
       </div>
 
       <div
         class="page-note-split"
-        :class="{
-          'with-preview': showPreview,
-          'is-narrow': isMobile || (!sheetMax && width < 620),
-        }"
+        :class="[
+          `mode-${viewMode}`,
+          {
+            'with-preview': viewMode === 'split',
+            'is-narrow': isMobile || (!sheetMax && width < 620),
+          },
+        ]"
       >
-        <div class="page-note-editor-pane">
+        <div v-if="showEditor" class="page-note-editor-pane">
           <FormulaTools>
             <MarkdownCodeEditor
               ref="mdInput"
@@ -253,10 +310,13 @@ onBeforeUnmount(() => {
         </div>
         <div
           v-if="showPreview"
-          ref="previewEl"
-          class="page-note-preview-pane snapshot"
+          class="page-note-preview-pane"
+          :class="{ 'is-full-preview': viewMode === 'preview' }"
           aria-label="笔记实时预览"
-        />
+          @dblclick="handlePreviewDblClick"
+        >
+          <div ref="previewEl" class="page-note-preview-content snapshot" />
+        </div>
       </div>
 
       <CommandDictionaryModal ref="dictRef" @insert="insertFromDictionary" />
