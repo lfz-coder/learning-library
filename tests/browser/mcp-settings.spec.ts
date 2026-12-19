@@ -139,11 +139,18 @@ test('MCP settings panel: status toggle, token visibility & rotation, client sni
   await panel.getByRole('tab', { name: /Streamable HTTP/ }).click()
   await expect(snippetCode).toContainText('"url":')
 
-  // Dynamic tool catalog: shows all 27 tools grouped across 4 categories
-  await expect(panel.locator('.mcp-card').last().locator('.dialog-tab-badge')).toHaveText('27')
+  // Dynamic tool catalog: shows all 33 tools grouped across 4 categories
+  await expect(panel.locator('.mcp-card').last().locator('.dialog-tab-badge')).toHaveText('33')
   await expect(panel.locator('.mcp-tool-group')).toHaveCount(4)
+  await expect(panel).toContainText('知识库与书架管理')
   await panel.getByRole('button', { name: '展开全部' }).click()
-  await expect(panel.locator('.mcp-tool-row')).toHaveCount(27)
+  await expect(panel.locator('.mcp-tool-row')).toHaveCount(33)
+  await expect(panel).toContainText('list_source_groups')
+  await expect(panel).toContainText('create_source_group')
+  await expect(panel).toContainText('update_source_group')
+  await expect(panel).toContainText('delete_source_group')
+  await expect(panel).toContainText('set_source_group')
+  await expect(panel).toContainText('set_source_pinned')
   await expect(panel).toContainText('batch_create_chapters')
   await expect(panel).toContainText('get_authoring_guide')
 })

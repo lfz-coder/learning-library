@@ -175,12 +175,26 @@ $$
 ![架构示意图](/content/my-book/assets/<sha256>.png)
 ```
 
-## 7. 批量构建整本知识库推荐流程
+## 7. 跨章节锚点与显式 ID（标题 `{#id}` 与图片 `{#id}`）
 
-1. `create_source` 创建资料源（如 `id: "llm-notes"`, `kind: "book"`）
-2. `batch_create_chapters` 一次性提交树状或带 `key` / `parent_key` 的有序章节列表
-3. `update_reading_state` 写入章节导读笔记、书签与待复习标记
-4. `create_annotation` 添加关键概念高亮、标签或挖空复习卡片
+支持为标题或图片显式指定锚点 ID（允许字母、数字、中文、`_`、`.`、`:`、`-`），供页内跳转或跨章节精准定位：
+
+```markdown
+#### 设置 {#settings}
+
+![系统架构图](/content/my-book/assets/<sha256>.png){#fig-arch}
+
+- 页内跳转：[跳转到设置](#settings)、[查看架构图](#fig-arch)
+- 跨章节跳转：[第 3 章设置](chapter-3.html#settings)、[图 1 架构图](chapter-3.html#fig-arch)
+```
+
+## 8. 批量构建整本知识库与书架整理推荐流程
+
+1. 可选先调用 `create_source_group` 创建书架分组（或通过 `list_source_groups` 获取已有 `groupId`）
+2. `create_source` 创建资料源（如 `id: "llm-notes"`, `kind: "book"`，可选直接传 `group_id` 归入书架、`pinned: true` 置顶常读；后续也可用 `set_source_group` / `set_source_pinned` 调整）
+3. `batch_create_chapters` 一次性提交树状或带 `key` / `parent_key` 的有序章节列表
+4. `update_reading_state` 写入章节导读笔记、书签与待复习标记
+5. `create_annotation` 添加关键概念高亮、标签或挖空复习卡片
 """
 
 
@@ -598,14 +612,81 @@ class McpRuntime:
 # Tool handlers
 # ---------------------------------------------------------------------------
 
+def _enrich_source_group(
+    store: TaskStore,
+    source: dict[str, Any],
+    group_map: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    item = dict(source)
+    gid = item.get("groupId") or None
+    item["groupId"] = gid
+    item["pinned"] = bool(item.get("pinned", False))
+    if gid is None:
+        item["groupName"] = None
+    elif group_map is not None:
+        item["groupName"] = group_map.get(gid)
+    else:
+        grp = store.get_source_group(gid)
+        item["groupName"] = grp["name"] if grp else None
+    return item
+
+
+def _validate_optional_group_and_pin(
+    store: TaskStore,
+    args: dict[str, Any],
+) -> tuple[bool, str | None, bool, bool | None]:
+    has_group = "group_id" in args
+    target_group: str | None = None
+    if has_group:
+        raw_group = args["group_id"]
+        if raw_group is not None and not isinstance(raw_group, str):
+            raise ValueError("书架 ID 应为文本或空")
+        target_group = (raw_group or "").strip() or None
+        if target_group is not None and not store.get_source_group(target_group):
+            raise LookupError("目标书架不存在")
+
+    has_pinned = "pinned" in args and args["pinned"] is not None
+    pinned_val: bool | None = None
+    if has_pinned:
+        if not isinstance(args["pinned"], bool):
+            raise ValueError("pinned 参数应为布尔值")
+        pinned_val = args["pinned"]
+
+    return has_group, target_group, has_pinned, pinned_val
+
+
 def _tool_list_sources(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
     include_archived = bool(args.get("include_archived", False))
-    active = rt.store.list_sources(archived=False)
-    for item in active:
+    raw_group_filter = args.get("group_id")
+    if raw_group_filter is not None and not isinstance(raw_group_filter, str):
+        raise ValueError("group_id 应为字符串")
+    group_filter = (raw_group_filter or "").strip() or None
+    pinned_only = args.get("pinned_only", False)
+    if pinned_only is None:
+        pinned_only = False
+    if not isinstance(pinned_only, bool):
+        raise ValueError("pinned_only 参数应为布尔值")
+
+    group_map = {g["id"]: g["name"] for g in rt.store.list_source_groups()}
+    raw_active = rt.store.list_sources(archived=False)
+    active: list[dict[str, Any]] = []
+    for raw_item in raw_active:
+        item = _enrich_source_group(rt.store, raw_item, group_map)
+        if group_filter == "ungrouped":
+            if item["groupId"] is not None:
+                continue
+        elif group_filter is not None:
+            if item["groupId"] != group_filter:
+                continue
+        if pinned_only and not item["pinned"]:
+            continue
         item["chapterCount"] = len(rt.chapters.list(item["id"])["pages"])
+        active.append(item)
+
     result: dict[str, Any] = {"sources": active}
     if include_archived:
-        result["archivedSources"] = rt.store.list_sources(archived=True)
+        archived = [_enrich_source_group(rt.store, s, group_map) for s in rt.store.list_sources(archived=True)]
+        result["archivedSources"] = archived
     return result
 
 
@@ -622,9 +703,15 @@ def _tool_create_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
     source = SourceConfig.from_dict(payload)
     if rt.store.get_source(source.id):
         raise ValueError(f"资料源 '{source.id}' 已存在")
+    has_group, target_group, has_pinned, pinned_val = _validate_optional_group_and_pin(rt.store, args)
     rt.imports.save_source(source, edit=False)
+    if has_group and target_group is not None:
+        rt.store.set_source_group(source.id, target_group)
+    if has_pinned and pinned_val is True:
+        rt.store.set_source_pinned(source.id, True)
     invalidate_source_frameworks_cache(source.id)
-    return {"source": source.as_dict()}
+    saved = rt.store.get_source(source.id) or source.as_dict()
+    return {"source": _enrich_source_group(rt.store, saved)}
 
 
 def _tool_update_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
@@ -632,6 +719,9 @@ def _tool_update_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
     existing = rt.store.get_source(source_id)
     if not existing:
         raise LookupError("资料源不存在")
+    has_group, target_group, has_pinned, pinned_val = _validate_optional_group_and_pin(rt.store, args)
+    if (has_group or has_pinned) and rt.store.is_archived(source_id):
+        raise LookupError("资料源不存在或已移入回收站")
     merged = dict(existing)
     for arg_key, cfg_key in (
         ("name", "name"),
@@ -646,8 +736,74 @@ def _tool_update_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
             merged[cfg_key] = args[arg_key]
     source = SourceConfig.from_dict(merged)
     rt.imports.save_source(source, edit=True)
+    if has_group:
+        rt.store.set_source_group(source_id, target_group)
+    if has_pinned and pinned_val is not None:
+        rt.store.set_source_pinned(source_id, pinned_val)
     invalidate_source_frameworks_cache(source.id)
-    return {"source": source.as_dict()}
+    saved = rt.store.get_source(source.id) or source.as_dict()
+    return {"source": _enrich_source_group(rt.store, saved)}
+
+
+def _tool_list_source_groups(rt: McpRuntime, _args: dict[str, Any]) -> dict[str, Any]:
+    groups = rt.store.list_source_groups()
+    active_sources = rt.store.list_sources(archived=False)
+    counts: dict[str, int] = {}
+    ungrouped_count = 0
+    pinned_count = 0
+    for src in active_sources:
+        gid = src.get("groupId")
+        if gid:
+            counts[gid] = counts.get(gid, 0) + 1
+        else:
+            ungrouped_count += 1
+        if src.get("pinned"):
+            pinned_count += 1
+    enriched = [{**g, "sourceCount": counts.get(g["id"], 0)} for g in groups]
+    return {
+        "groups": enriched,
+        "groupCount": len(enriched),
+        "totalSources": len(active_sources),
+        "ungroupedCount": ungrouped_count,
+        "pinnedCount": pinned_count,
+    }
+
+
+def _tool_create_source_group(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    group = rt.store.create_source_group(args["name"])
+    return {"group": {**group, "sourceCount": 0}}
+
+
+def _tool_update_source_group(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    group_id = args["group_id"]
+    name = args.get("name")
+    sort_order = args.get("sort_order")
+    if name is None and sort_order is None:
+        raise ValueError("请至少提供 name 或 sort_order 中的一项")
+    group = rt.store.update_source_group(group_id, name=name, sort_order=sort_order)
+    active_sources = rt.store.list_sources(archived=False)
+    source_count = sum(1 for s in active_sources if s.get("groupId") == group["id"])
+    return {"group": {**group, "sourceCount": source_count}}
+
+
+def _tool_delete_source_group(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    group_id = args["group_id"]
+    res = rt.store.delete_source_group(group_id)
+    return {"deleted": True, **res}
+
+
+def _tool_set_source_group(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    group_id = args.get("group_id")
+    updated = rt.store.set_source_group(source_id, group_id)
+    return {"source": _enrich_source_group(rt.store, updated)}
+
+
+def _tool_set_source_pinned(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    pinned = args["pinned"]
+    updated = rt.store.set_source_pinned(source_id, pinned)
+    return {"source": _enrich_source_group(rt.store, updated)}
 
 
 def _tool_archive_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
@@ -1152,6 +1308,7 @@ def _tool_get_authoring_guide(_rt: McpRuntime, _args: dict[str, Any]) -> dict[st
             "details": "<details><summary>...</summary>...</details>",
             "tables": "GFM pipe tables",
             "assets": "upload_asset_base64 -> /content/<sourceId>/assets/<sha256>.<ext>",
+            "anchors": "heading {#id} and image ![alt](url){#id} for in-page and cross-chapter links",
         },
     }
 
@@ -1161,15 +1318,17 @@ def _tool_get_authoring_guide(_rt: McpRuntime, _args: dict[str, Any]) -> dict[st
 # ---------------------------------------------------------------------------
 
 TOOL_SPECS: tuple[ToolSpec, ...] = (
-    # 1. Sources
+    # 1. Sources & Shelf Groups
     ToolSpec(
         name="list_sources",
         category="sources",
-        description="列出当前知识库中的所有资料源（可选包含回收站中的已归档资料源）。",
+        description="列出当前知识库中的所有资料源（含书架分组 groupId/groupName 与置顶状态 pinned，支持按书架分组、未分组或仅置顶筛选，可选包含已归档资料源）。",
         input_schema={
             "type": "object",
             "properties": {
                 "include_archived": {"type": "boolean", "description": "是否同时返回已归档资料源，默认 false"},
+                "group_id": {"type": "string", "description": "可选：按书架分组 ID 筛选；传 'ungrouped' 仅返回未分组资料源"},
+                "pinned_only": {"type": "boolean", "description": "可选：为 true 时仅返回置顶常读资料源，默认 false"},
             },
         },
         handler=_tool_list_sources,
@@ -1177,7 +1336,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="create_source",
         category="sources",
-        description="创建一个新的知识库/资料源（可用于 AI 生成全新教程、读书笔记或知识体系）。",
+        description="创建一个新的知识库/资料源（可选直接归入指定书架分组或设为置顶常读）。",
         input_schema={
             "type": "object",
             "required": ["id", "name"],
@@ -1187,6 +1346,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "homepage": {"type": "string", "description": "可选在线地址（http/https），纯本地知识库可留空"},
                 "description": {"type": "string", "description": "资料源简介"},
                 "kind": {"type": "string", "description": "类型，如 book / website / paper / notes，默认 book"},
+                "group_id": {"type": ["string", "null"], "description": "可选：归入的书架分组 ID（留空或不传表示未分组）"},
+                "pinned": {"type": "boolean", "description": "可选：是否设为置顶常读，默认 false"},
             },
         },
         handler=_tool_create_source,
@@ -1194,7 +1355,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="update_source",
         category="sources",
-        description="更新已有资料源的名称、简介、在线地址或启用状态。",
+        description="更新已有资料源的名称、简介、在线地址、启用状态、所属书架分组或置顶状态。",
         input_schema={
             "type": "object",
             "required": ["source_id"],
@@ -1205,9 +1366,87 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "description": {"type": "string"},
                 "kind": {"type": "string"},
                 "enabled": {"type": "boolean"},
+                "group_id": {"type": ["string", "null"], "description": "可选：更新所属书架分组 ID；传 null 或空字符串移回未分组，不传则保持原值"},
+                "pinned": {"type": "boolean", "description": "可选：更新置顶常读状态；不传则保持原值"},
             },
         },
         handler=_tool_update_source,
+    ),
+    ToolSpec(
+        name="list_source_groups",
+        category="sources",
+        description="列出所有自定义书架分组及每组资料数量，同时返回未分组与置顶常读统计。",
+        input_schema={"type": "object", "properties": {}},
+        handler=_tool_list_source_groups,
+    ),
+    ToolSpec(
+        name="create_source_group",
+        category="sources",
+        description="新建一个自定义书架分组（单层分组，名称不可重复，最多 40 字）。",
+        input_schema={
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string", "description": "书架名称（1-40 字，不可与已有书架重名）"},
+            },
+        },
+        handler=_tool_create_source_group,
+    ),
+    ToolSpec(
+        name="update_source_group",
+        category="sources",
+        description="重命名指定书架分组（可选同时更新排序序号 sort_order）。",
+        input_schema={
+            "type": "object",
+            "required": ["group_id"],
+            "properties": {
+                "group_id": {"type": "string", "description": "书架分组 ID"},
+                "name": {"type": "string", "description": "新的书架名称（1-40 字）"},
+                "sort_order": {"type": "integer", "description": "可选：新的排序序号"},
+            },
+        },
+        handler=_tool_update_source_group,
+    ),
+    ToolSpec(
+        name="delete_source_group",
+        category="sources",
+        description="删除指定书架分组（安全解散分组不删书，原组内资料自动归回未分组并保留置顶状态）。",
+        input_schema={
+            "type": "object",
+            "required": ["group_id"],
+            "properties": {
+                "group_id": {"type": "string", "description": "要删除的书架分组 ID"},
+            },
+        },
+        handler=_tool_delete_source_group,
+    ),
+    ToolSpec(
+        name="set_source_group",
+        category="sources",
+        description="将指定资料源移入书架分组，或传空（null / 空字符串）将其移出书架归回未分组。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {
+                "source_id": {"type": "string", "description": "资料源 ID"},
+                "group_id": {"type": ["string", "null"], "description": "目标书架分组 ID；传 null、空字符串或省略表示移回未分组"},
+            },
+        },
+        handler=_tool_set_source_group,
+    ),
+    ToolSpec(
+        name="set_source_pinned",
+        category="sources",
+        description="置顶或取消置顶指定资料源（与书架分组正交独立）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "pinned"],
+            "properties": {
+                "source_id": {"type": "string", "description": "资料源 ID"},
+                "pinned": {"type": "boolean", "description": "true 为置顶常读，false 为取消置顶"},
+            },
+        },
+        handler=_tool_set_source_pinned,
     ),
     ToolSpec(
         name="archive_source",
@@ -1571,7 +1810,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="get_authoring_guide",
         category="media_io",
-        description="获取当前版本支持的 Mermaid 图表、KaTeX 公式、五类 Callout 提示框、折叠块、表格与资源嵌入完整写作规范与示例。",
+        description="获取当前版本支持的 Mermaid 图表、KaTeX 公式、五类 Callout 提示框、折叠块、表格、跨章节锚点与资源嵌入完整写作规范与示例。",
         input_schema={"type": "object", "properties": {}},
         handler=_tool_get_authoring_guide,
     ),

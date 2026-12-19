@@ -606,6 +606,196 @@ flowchart LR
         self.assertEqual(st, 200)
         self.assertTrue(purge_err["result"]["isError"])
 
+    def test_shelf_groups_and_pinning_mcp_tools(self):
+        token = self._get_token()
+
+        # Verify tools/list exposes all 6 new shelf/pinning tools
+        st, listed_tools, _ = self._mcp_rpc(token, "tools/list", req_id=101)
+        self.assertEqual(st, 200)
+        tool_names = {t["name"] for t in listed_tools["result"]["tools"]}
+        for expected_tool in (
+            "list_source_groups",
+            "create_source_group",
+            "update_source_group",
+            "delete_source_group",
+            "set_source_group",
+            "set_source_pinned",
+        ):
+            self.assertIn(expected_tool, tool_names)
+
+        # Verify authoring guide includes anchor ID syntax & shelf workflow
+        guide = self._call_tool(token, "get_authoring_guide")
+        self.assertIn("{#settings}", guide["guide"])
+        self.assertIn("{#fig-arch}", guide["guide"])
+        self.assertIn("create_source_group", guide["guide"])
+        self.assertIn("anchors", guide["supportedFeatures"])
+
+        # Initial groups summary (default seeded d2l-zh is ungrouped & unpinned)
+        init_groups = self._call_tool(token, "list_source_groups")
+        self.assertEqual(init_groups["groupCount"], 0)
+        self.assertEqual(init_groups["groups"], [])
+        self.assertEqual(init_groups["totalSources"], 1)
+        self.assertEqual(init_groups["ungroupedCount"], 1)
+        self.assertEqual(init_groups["pinnedCount"], 0)
+
+        # Create two shelf groups
+        g_ai = self._call_tool(token, "create_source_group", {"name": "人工智能"})["group"]
+        g_sys = self._call_tool(token, "create_source_group", {"name": "系统工程"})["group"]
+        self.assertEqual(g_ai["name"], "人工智能")
+        self.assertEqual(g_ai["sourceCount"], 0)
+
+        # Rename shelf group
+        g_ai_renamed = self._call_tool(
+            token,
+            "update_source_group",
+            {"group_id": g_ai["id"], "name": "深度学习"},
+        )["group"]
+        self.assertEqual(g_ai_renamed["name"], "深度学习")
+
+        # create_source with invalid group_id fails cleanly without creating orphan source
+        st, bad_create, _ = self._mcp_rpc(
+            token,
+            "tools/call",
+            {
+                "name": "create_source",
+                "arguments": {"id": "orphan-book", "name": "孤儿书", "group_id": "group-missing"},
+            },
+            req_id=102,
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(bad_create["result"]["isError"])
+        self.assertIsNone(self.store.get_source("orphan-book"))
+
+        # create_source with group_id + pinned
+        s1 = self._call_tool(
+            token,
+            "create_source",
+            {"id": "llm-book", "name": "大模型手册", "group_id": g_ai["id"], "pinned": True},
+        )["source"]
+        self.assertEqual(s1["groupId"], g_ai["id"])
+        self.assertEqual(s1["groupName"], "深度学习")
+        self.assertTrue(s1["pinned"])
+
+        # create_source without group_id/pinned keeps backward-compatible defaults
+        s2 = self._call_tool(
+            token,
+            "create_source",
+            {"id": "rust-book", "name": "Rust 实战"},
+        )["source"]
+        self.assertIsNone(s2["groupId"])
+        self.assertIsNone(s2["groupName"])
+        self.assertFalse(s2["pinned"])
+
+        # set_source_group and set_source_pinned
+        moved = self._call_tool(
+            token,
+            "set_source_group",
+            {"source_id": "rust-book", "group_id": g_sys["id"]},
+        )["source"]
+        self.assertEqual(moved["groupId"], g_sys["id"])
+        self.assertEqual(moved["groupName"], "系统工程")
+
+        pinned_d2l = self._call_tool(
+            token,
+            "set_source_pinned",
+            {"source_id": "d2l-zh", "pinned": True},
+        )["source"]
+        self.assertTrue(pinned_d2l["pinned"])
+        self.assertIsNone(pinned_d2l["groupId"])
+
+        # update_source omitting group_id/pinned preserves them
+        upd_desc = self._call_tool(
+            token,
+            "update_source",
+            {"source_id": "llm-book", "description": "新版简介"},
+        )["source"]
+        self.assertEqual(upd_desc["description"], "新版简介")
+        self.assertEqual(upd_desc["groupId"], g_ai["id"])
+        self.assertEqual(upd_desc["groupName"], "深度学习")
+        self.assertTrue(upd_desc["pinned"])
+
+        # list_sources returns groupId/groupName/pinned and supports filters
+        all_sources = self._call_tool(token, "list_sources")["sources"]
+        by_id = {s["id"]: s for s in all_sources}
+        self.assertEqual(by_id["llm-book"]["groupName"], "深度学习")
+        self.assertTrue(by_id["llm-book"]["pinned"])
+        self.assertEqual(by_id["rust-book"]["groupName"], "系统工程")
+        self.assertFalse(by_id["rust-book"]["pinned"])
+        self.assertIsNone(by_id["d2l-zh"]["groupId"])
+        self.assertIsNone(by_id["d2l-zh"]["groupName"])
+        self.assertTrue(by_id["d2l-zh"]["pinned"])
+
+        only_ai = self._call_tool(token, "list_sources", {"group_id": g_ai["id"]})["sources"]
+        self.assertEqual([s["id"] for s in only_ai], ["llm-book"])
+
+        only_ungrouped = self._call_tool(token, "list_sources", {"group_id": "ungrouped"})["sources"]
+        self.assertEqual([s["id"] for s in only_ungrouped], ["d2l-zh"])
+
+        only_pinned = self._call_tool(token, "list_sources", {"pinned_only": True})["sources"]
+        self.assertEqual({s["id"] for s in only_pinned}, {"d2l-zh", "llm-book"})
+
+        ai_and_pinned = self._call_tool(
+            token,
+            "list_sources",
+            {"group_id": g_ai["id"], "pinned_only": True},
+        )["sources"]
+        self.assertEqual([s["id"] for s in ai_and_pinned], ["llm-book"])
+
+        sys_and_pinned = self._call_tool(
+            token,
+            "list_sources",
+            {"group_id": g_sys["id"], "pinned_only": True},
+        )["sources"]
+        self.assertEqual(sys_and_pinned, [])
+
+        # list_source_groups stats match
+        groups_summary = self._call_tool(token, "list_source_groups")
+        self.assertEqual(groups_summary["groupCount"], 2)
+        self.assertEqual(groups_summary["totalSources"], 3)
+        self.assertEqual(groups_summary["ungroupedCount"], 1)
+        self.assertEqual(groups_summary["pinnedCount"], 2)
+        group_counts = {g["id"]: g["sourceCount"] for g in groups_summary["groups"]}
+        self.assertEqual(group_counts, {g_ai["id"]: 1, g_sys["id"]: 1})
+
+        # update_source can also move group and toggle pinned
+        upd_move = self._call_tool(
+            token,
+            "update_source",
+            {"source_id": "rust-book", "group_id": g_ai["id"], "pinned": True},
+        )["source"]
+        self.assertEqual(upd_move["groupId"], g_ai["id"])
+        self.assertEqual(upd_move["groupName"], "深度学习")
+        self.assertTrue(upd_move["pinned"])
+
+        # set_source_group with empty string returns source to ungrouped
+        unmoved = self._call_tool(
+            token,
+            "set_source_group",
+            {"source_id": "rust-book", "group_id": ""},
+        )["source"]
+        self.assertIsNone(unmoved["groupId"])
+        self.assertIsNone(unmoved["groupName"])
+
+        # delete_source_group safely disbands group without deleting books and preserves pinned
+        deleted_grp = self._call_tool(token, "delete_source_group", {"group_id": g_ai["id"]})
+        self.assertTrue(deleted_grp["deleted"])
+        self.assertEqual(deleted_grp["id"], g_ai["id"])
+        self.assertEqual(deleted_grp["ungroupedCount"], 1)
+
+        after_del = {s["id"]: s for s in self._call_tool(token, "list_sources")["sources"]}
+        self.assertIn("llm-book", after_del)
+        self.assertIsNone(after_del["llm-book"]["groupId"])
+        self.assertIsNone(after_del["llm-book"]["groupName"])
+        self.assertTrue(after_del["llm-book"]["pinned"])
+
+        # Unpin via set_source_pinned
+        unpinned = self._call_tool(
+            token,
+            "set_source_pinned",
+            {"source_id": "llm-book", "pinned": False},
+        )["source"]
+        self.assertFalse(unpinned["pinned"])
+
 
 if __name__ == "__main__":
     unittest.main()

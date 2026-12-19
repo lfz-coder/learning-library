@@ -28,7 +28,7 @@ type SnippetMode = 'http' | 'stdio'
 
 const CATEGORY_ORDER = ['sources', 'chapters', 'annotations', 'media_io']
 const CATEGORY_META: Record<string, { label: string; summary: string }> = {
-  sources: { label: '知识库管理', summary: '资料源创建、更新、归档、恢复与回收站管理' },
+  sources: { label: '知识库与书架管理', summary: '资料源创建更新、书架分组、置顶常读、归档恢复与回收站' },
   chapters: { label: '章节与批量生成', summary: '目录树查询、全文检索、单章读写与批量建树' },
   annotations: { label: '笔记、标注、挖空与书签', summary: '学习进度、章节笔记、四色高亮、标签与挖空复习' },
   media_io: { label: '媒体、导入、导出与规范', summary: '资源上传、网页抓取导入、Markdown 导出与写作规范' },
