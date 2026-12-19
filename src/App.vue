@@ -48,6 +48,7 @@ const noteStore = useSelectionNotes()
 const library = useLibrary()
 const {
   sources: configuredSources,
+  groups: sourceGroups,
   tasks,
   currentTask,
   activeId,
@@ -57,6 +58,11 @@ const {
   error: importError,
   trash: sourceTrash,
   saveSource,
+  createGroup,
+  renameGroup,
+  deleteGroup,
+  togglePinSource,
+  moveSourceToGroup,
   remove: removeSource,
   restore: restoreSource,
   purge: purgeSource,
@@ -1129,6 +1135,7 @@ watch(tasks, (next, previous) => {
             <div class="rail-top">
               <SourceSwitcher
                 :sources="configuredSources"
+                :groups="sourceGroups"
                 :active-id="activeId"
                 @select="switchSource"
                 @manage="openManager('sources')"
@@ -1358,6 +1365,7 @@ watch(tasks, (next, previous) => {
     <LibraryManagerDialog
       ref="managerRef"
       :sources="configuredSources"
+      :groups="sourceGroups"
       :source-trash="sourceTrash"
       :chapter-trash="chapterTrash"
       :tasks="tasks"
@@ -1367,6 +1375,11 @@ watch(tasks, (next, previous) => {
       :is-busy="isBusy"
       :error="importError || monitorError || diagnosticsError"
       :save-source="saveSource"
+      :create-group="createGroup"
+      :rename-group="renameGroup"
+      :delete-group="deleteGroup"
+      :toggle-pin-source="togglePinSource"
+      :move-source-to-group="moveSourceToGroup"
       :convert-sources="convertSources"
       :upload-files="uploadFiles"
       :clearing-tasks="clearingTasks"

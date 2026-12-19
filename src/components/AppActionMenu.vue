@@ -9,7 +9,9 @@ export interface ActionMenuItem {
   icon?: InstanceType<typeof AppIcon>['$props']['name']
   danger?: boolean
   disabled?: boolean
+  checked?: boolean
   dividerBefore?: boolean
+  sectionLabel?: string
   onSelect: () => void
 }
 
@@ -268,11 +270,12 @@ onBeforeUnmount(() => {
         />
         <template v-for="(item, idx) in items" :key="item.id">
           <div v-if="item.dividerBefore" class="action-menu-divider" role="separator" />
+          <div v-if="item.sectionLabel" class="action-menu-section" role="presentation">{{ item.sectionLabel }}</div>
           <button
             type="button"
             role="menuitem"
             class="action-menu-item"
-            :class="{ danger: item.danger, active: idx === activeIndex }"
+            :class="{ danger: item.danger, active: idx === activeIndex, checked: item.checked }"
             :data-menu-idx="idx"
             :disabled="item.disabled"
             @mouseenter="onItemEnter(idx)"

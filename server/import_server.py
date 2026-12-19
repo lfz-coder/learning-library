@@ -499,25 +499,46 @@ class Handler(BaseHTTPRequestHandler):
             data = self.read_json()
             if self.path == "/api/backup/restore":
                 if not isinstance(data, dict) or not any(
-                    k in data for k in ("sources", "archivedSources", "chapterEdits", "readingStates", "notes")
+                    k in data for k in ("sourceGroups", "sources", "archivedSources", "chapterEdits", "readingStates", "notes")
                 ):
                     return self.send_json(400, {"error": "备份文件格式无效"})
-                counts = {"sources": 0, "chapters": 0, "states": 0, "notes": 0}
+                counts = {"groups": 0, "sources": 0, "chapters": 0, "states": 0, "notes": 0}
                 now = utc_now()
                 with STORE.lock, STORE.db() as conn:
+                    for grp in data.get("sourceGroups") or []:
+                        if not isinstance(grp, dict) or not grp.get("id") or not isinstance(grp.get("name"), str) or not grp["name"].strip():
+                            continue
+                        conn.execute(
+                            """INSERT INTO source_groups(id,name,sort_order,created_at,updated_at) VALUES(?,?,?,?,?)
+                               ON CONFLICT(id) DO UPDATE SET name=excluded.name,sort_order=excluded.sort_order,updated_at=excluded.updated_at""",
+                            (
+                                str(grp["id"]),
+                                grp["name"].strip()[:40],
+                                int(grp.get("sortOrder") if grp.get("sortOrder") is not None else (grp.get("sort_order") or 0)),
+                                grp.get("createdAt") or grp.get("created_at") or now,
+                                grp.get("updatedAt") or grp.get("updated_at") or now,
+                            ),
+                        )
+                        counts["groups"] += 1
+                    valid_group_ids = {r[0] for r in conn.execute("SELECT id FROM source_groups").fetchall()}
                     for archived_flag, key in ((0, "sources"), (1, "archivedSources")):
                         for src in data.get(key) or []:
                             if not isinstance(src, dict) or not src.get("id") or not src.get("name"):
                                 continue
                             clean = {
                                 k: v for k, v in src.items()
-                                if k not in ("imported", "archivedAt", "archived_at", "diskBytes", "retentionDays")
+                                if k not in ("imported", "archivedAt", "archived_at", "diskBytes", "retentionDays", "groupId", "group_id", "pinned", "pinnedAt", "pinned_at")
                             }
                             archived_at = (src.get("archivedAt") or src.get("archived_at") or now) if archived_flag else None
+                            raw_group_id = src.get("groupId") if "groupId" in src else src.get("group_id")
+                            group_id = raw_group_id if isinstance(raw_group_id, str) and raw_group_id in valid_group_ids else None
+                            pinned_flag = int(bool(src.get("pinned", 0)))
+                            pinned_at = (src.get("pinnedAt") or src.get("pinned_at") or now) if pinned_flag else None
                             conn.execute(
-                                """INSERT INTO sources(id,payload,created_at,updated_at,archived,archived_at) VALUES(?,?,?,?,?,?)
+                                """INSERT INTO sources(id,payload,created_at,updated_at,archived,archived_at,group_id,pinned,pinned_at) VALUES(?,?,?,?,?,?,?,?,?)
                                    ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,
-                                     archived=excluded.archived,archived_at=excluded.archived_at""",
+                                     archived=excluded.archived,archived_at=excluded.archived_at,
+                                     group_id=excluded.group_id,pinned=excluded.pinned,pinned_at=excluded.pinned_at""",
                                 (
                                     clean["id"],
                                     json.dumps(clean, ensure_ascii=False),
@@ -525,6 +546,9 @@ class Handler(BaseHTTPRequestHandler):
                                     clean.get("updatedAt") or now,
                                     archived_flag,
                                     archived_at,
+                                    group_id,
+                                    pinned_flag,
+                                    pinned_at,
                                 ),
                             )
                             counts["sources"] += 1
@@ -811,6 +835,7 @@ class Handler(BaseHTTPRequestHandler):
             with STORE.db() as conn:
                 payload = {
                     "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "sourceGroups": STORE.list_source_groups(),
                     "sources": STORE.list_sources(archived=False),
                     "archivedSources": STORE.list_sources(archived=True),
                     "chapterEdits": [dict(r) for r in conn.execute("SELECT * FROM chapter_edits").fetchall()],

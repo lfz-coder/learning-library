@@ -1,7 +1,28 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import {api} from '../lib/request'
-import type { EmptyTrashResult, ImportTask, PurgeResult, SourceConfig, SourceInput } from '../types/library'
-import { createSource, emptyTrash, loadRemoteSources, loadSources, loadTasks, archiveSource, purgeSource, restoreSource, loadSourceTrash, saveSources, saveTasks, syncSource } from '../lib/sourceStorage'
+import type { EmptyTrashResult, ImportTask, PurgeResult, SourceConfig, SourceGroup, SourceInput } from '../types/library'
+import {
+  createSource,
+  createSourceGroup,
+  deleteSourceGroup,
+  emptyTrash,
+  loadRemoteSourceGroups,
+  loadRemoteSources,
+  loadSourceGroups,
+  loadSources,
+  loadTasks,
+  archiveSource,
+  purgeSource,
+  renameSourceGroup,
+  restoreSource,
+  loadSourceTrash,
+  saveSourceGroups,
+  saveSources,
+  saveTasks,
+  setSourceGroup,
+  setSourcePinned,
+  syncSource,
+} from '../lib/sourceStorage'
 import { cancelImport, clearImportHistory, confirmImportLogin, listImports, retryImport, skipImportPage, startImport } from '../lib/importApi'
 import { uploadForIngest } from '../lib/convertApi'
 import { defaultUploadTarget } from '../lib/convertFormats'
@@ -9,6 +30,7 @@ import { activeImports, isActiveImport } from '../lib/importStatus'
 
 export function useSources() {
   const sources = ref(loadSources())
+  const groups = ref<SourceGroup[]>(loadSourceGroups())
   const trash = ref<SourceConfig[]>([])
   let sourceRevision = 0
   // Progress updates replace snapshots. Large task histories need no deep proxies.
@@ -72,15 +94,21 @@ export function useSources() {
   }
   async function refreshSources() {
     const revision = ++sourceRevision
-    const [remote, removed] = await Promise.all([loadRemoteSources(), loadSourceTrash()])
+    const [remote, removed, remoteGroups] = await Promise.all([
+      loadRemoteSources(),
+      loadSourceTrash(),
+      loadRemoteSourceGroups().catch(() => groups.value),
+    ])
     if (revision !== sourceRevision) return
     sources.value = remote
     trash.value = removed
+    groups.value = remoteGroups
     if (!remote.some(item => item.id === activeId.value)) {
       const remembered = localStorage.getItem('learning-library:active-source')
       activeId.value = remote.find(item => item.id === remembered)?.id ?? remote[0]?.id ?? ''
     }
     saveSources(remote)
+    saveSourceGroups(remoteGroups)
   }
   async function perform(action: () => Promise<void>) {
     error.value = ''
@@ -181,5 +209,39 @@ export function useSources() {
   function skipPage(taskId: string) {
     return perform(async () => upsert(await skipImportPage(taskId)))
   }
-  return {sources, tasks, currentTask, activeId, activeSource, busy, isBusy, hasRunningImport, error, trash, saveSource, remove, restore, purge, clearTrash, removeTask, clearFinishedTasks, runImport, uploadFiles, cancel, retry, confirmLogin, skipPage, refreshTasks, refreshSources}
+  async function createGroup(name: string): Promise<SourceGroup> {
+    const created = await createSourceGroup(name)
+    groups.value = [...groups.value, created]
+    saveSourceGroups(groups.value)
+    return created
+  }
+  async function renameGroup(id: string, name: string): Promise<SourceGroup> {
+    const updated = await renameSourceGroup(id, name)
+    groups.value = groups.value.map(g => (g.id === id ? updated : g))
+    saveSourceGroups(groups.value)
+    return updated
+  }
+  async function deleteGroup(id: string): Promise<{ id: string; ungroupedCount: number }> {
+    const result = await deleteSourceGroup(id)
+    groups.value = groups.value.filter(g => g.id !== id)
+    sources.value = sources.value.map(s => (s.groupId === id ? { ...s, groupId: null } : s))
+    saveSourceGroups(groups.value)
+    saveSources(sources.value)
+    return result
+  }
+  async function togglePinSource(id: string, pinned: boolean): Promise<SourceConfig> {
+    const updated = await setSourcePinned(id, pinned)
+    sourceRevision++
+    sources.value = sources.value.map(s => (s.id === id ? { ...s, ...updated, imported: s.imported ?? updated.imported } : s))
+    saveSources(sources.value)
+    return updated
+  }
+  async function moveSourceToGroup(id: string, groupId: string | null): Promise<SourceConfig> {
+    const updated = await setSourceGroup(id, groupId)
+    sourceRevision++
+    sources.value = sources.value.map(s => (s.id === id ? { ...s, ...updated, imported: s.imported ?? updated.imported } : s))
+    saveSources(sources.value)
+    return updated
+  }
+  return {sources, groups, tasks, currentTask, activeId, activeSource, busy, isBusy, hasRunningImport, error, trash, saveSource, createGroup, renameGroup, deleteGroup, togglePinSource, moveSourceToGroup, remove, restore, purge, clearTrash, removeTask, clearFinishedTasks, runImport, uploadFiles, cancel, retry, confirmLogin, skipPage, refreshTasks, refreshSources}
 }

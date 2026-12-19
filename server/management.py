@@ -37,29 +37,74 @@ def _chapter_request(method, tail, data, store, chapters):
         return 200, chapters.purge(source_id, tail[2])
 
 
+def _has_local_copy(root, source_id: str) -> bool:
+    if (root / source_id / "manifest.json").is_file():
+        return True
+    return source_id == "d2l-zh" and (root / "d2l" / "manifest.json").is_file()
+
+
+def _source_group_request(method, tail, handler, store):
+    if method == "GET" and not tail:
+        return 200, store.list_source_groups()
+    if method == "POST" and not tail:
+        data = handler.read_json()
+        return 201, store.create_source_group(data.get("name"))
+    if method == "PUT" and len(tail) == 1:
+        data = handler.read_json()
+        if "name" not in data and "sortOrder" not in data:
+            raise ValueError("请提供要修改的书架名称或排序")
+        return 200, store.update_source_group(
+            tail[0],
+            name=data.get("name") if "name" in data else None,
+            sort_order=data.get("sortOrder") if "sortOrder" in data else None,
+        )
+    if method == "DELETE" and len(tail) == 1:
+        return 200, store.delete_source_group(tail[0])
+
+
 def _source_request(method, tail, handler, store, imports, trash_cleaner=None):
     if method == "GET" and tail == ["trash"]:
         if trash_cleaner is not None:
             trash_cleaner.run_once(force=False, min_interval=3600.0)
         return 200, list_source_trash(store, imports.root, store.path.parent)
+    if method == "PUT" and len(tail) == 2 and tail[1] == "pin":
+        data = handler.read_json()
+        if "pinned" not in data:
+            raise ValueError("请提供 pinned 参数")
+        updated = store.set_source_pinned(tail[0], data["pinned"])
+        return 200, {**updated, "imported": _has_local_copy(imports.root, tail[0])}
+    if method == "PUT" and len(tail) == 2 and tail[1] == "group":
+        data = handler.read_json()
+        if "groupId" not in data:
+            raise ValueError("请提供 groupId 参数")
+        updated = store.set_source_group(tail[0], data["groupId"])
+        return 200, {**updated, "imported": _has_local_copy(imports.root, tail[0])}
     if method == "DELETE" and len(tail) == 2 and tail[1] == "purge":
         return 200, imports.purge_source(tail[0])
     if method == "PUT" and len(tail) == 2 and tail[1] == "restore":
         with imports.lock:
             store.set_archived(tail[0], False)
             invalidate_source_frameworks_cache(tail[0])
-            return 200, store.get_source(tail[0])
+            restored = store.get_source(tail[0])
+            return 200, {**restored, "imported": _has_local_copy(imports.root, tail[0])} if restored else None
     if method == "DELETE" and len(tail) == 1:
         imports.archive_source(tail[0])
         invalidate_source_frameworks_cache(tail[0])
         return 200, {"id": tail[0]}
     if (method == "POST" and not tail) or (method == "PUT" and len(tail) == 1):
-        source = SourceConfig.from_dict(handler.read_json()["source"])
+        raw_source = handler.read_json()["source"]
+        source = SourceConfig.from_dict(raw_source)
         if tail and tail[0] != source.id:
             raise LookupError("资料源不存在")
         imports.save_source(source, edit=bool(tail))
+        if not tail and isinstance(raw_source, dict):
+            if raw_source.get("groupId"):
+                store.set_source_group(source.id, raw_source.get("groupId"))
+            if raw_source.get("pinned") is True:
+                store.set_source_pinned(source.id, True)
         invalidate_source_frameworks_cache(source.id)
-        return (200 if tail else 201), source.as_dict()
+        saved = store.get_source(source.id) or source.as_dict()
+        return (200 if tail else 201), {**saved, "imported": _has_local_copy(imports.root, source.id)}
 
 
 def _trash_request(method, tail, handler, store, chapters, imports):
@@ -82,6 +127,8 @@ def manage(handler, method, store, chapters, imports, trash_cleaner=None):
                 response = _chapter_request(method, tail, data, store, chapters)
         elif domain == ["api", "sources"]:
             response = _source_request(method, tail, handler, store, imports, trash_cleaner=trash_cleaner)
+        elif domain == ["api", "source-groups"]:
+            response = _source_group_request(method, tail, handler, store)
         elif domain == ["api", "trash"]:
             response = _trash_request(method, tail, handler, store, chapters, imports)
         else:

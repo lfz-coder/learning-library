@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import SourceForm from './SourceForm.vue'
 import AppIcon from './AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './AppActionMenu.vue'
@@ -9,18 +9,29 @@ import { acceptFromSources, defaultUploadTarget } from '../lib/convertFormats'
 import { downloadExport, exportSourceUrl } from '../lib/exportDownload'
 import { fetchFrameworks } from '../lib/convertApi'
 import { activeImports, canRetryImport, latestImports, statusLabels } from '../lib/importStatus'
-import type { ImportTask, SourceConfig, SourceInput } from '../types/library'
+import type { ImportTask, SourceConfig, SourceGroup, SourceInput } from '../types/library'
 
-const props = defineProps<{
-  sources: SourceConfig[]
-  tasks: ImportTask[]
-  activeId: string
-  isBusy: (sourceId: string) => boolean
-  saveSource: (input: SourceInput, source?: SourceConfig) => Promise<void>
-  /** Source extensions accepted by the converter; empty hides the upload entry. */
-  convertSources?: string[]
-  uploadFiles?: (files: File[], target: 'html' | 'md' | ((file: File) => 'html' | 'md')) => Promise<ImportTask[]>
-}>()
+const props = withDefaults(
+  defineProps<{
+    sources: SourceConfig[]
+    groups?: SourceGroup[]
+    tasks: ImportTask[]
+    activeId: string
+    isBusy: (sourceId: string) => boolean
+    saveSource: (input: SourceInput, source?: SourceConfig) => Promise<void>
+    createGroup?: (name: string) => Promise<SourceGroup>
+    renameGroup?: (id: string, name: string) => Promise<SourceGroup>
+    deleteGroup?: (id: string) => Promise<{ id: string; ungroupedCount: number }>
+    togglePinSource?: (id: string, pinned: boolean) => Promise<SourceConfig>
+    moveSourceToGroup?: (id: string, groupId: string | null) => Promise<SourceConfig>
+    /** Source extensions accepted by the converter; empty hides the upload entry. */
+    convertSources?: string[]
+    uploadFiles?: (files: File[], target: 'html' | 'md' | ((file: File) => 'html' | 'md')) => Promise<ImportTask[]>
+  }>(),
+  {
+    groups: () => [],
+  },
+)
 
 const { showToast } = useToast()
 const exportingKey = ref('')
@@ -30,10 +41,175 @@ const uploading = ref(false)
 const uploadAccept = computed(() => acceptFromSources(props.convertSources ?? []))
 const canUpload = computed(() => !!props.uploadFiles && (props.convertSources?.length ?? 0) > 0)
 
+// Shelf navigation state
+type ShelfFilter = 'all' | 'pinned' | 'ungrouped' | string
+const selectedShelf = ref<ShelfFilter>('all')
+const creatingShelf = ref(false)
+const newShelfName = ref('')
+const newShelfInput = ref<HTMLInputElement>()
+const savingShelf = ref(false)
+
+const renamingShelfId = ref<string | null>(null)
+const renameShelfName = ref('')
+const renameShelfInput = ref<HTMLInputElement>()
+
+const deletingShelfId = ref<string | null>(null)
+const busyPinId = ref<string | null>(null)
+
+const groupMap = computed(() => new Map(props.groups.map(g => [g.id, g])))
+
+watch(
+  () => props.groups,
+  next => {
+    if (
+      selectedShelf.value !== 'all' &&
+      selectedShelf.value !== 'pinned' &&
+      selectedShelf.value !== 'ungrouped' &&
+      !next.some(g => g.id === selectedShelf.value)
+    ) {
+      selectedShelf.value = 'all'
+    }
+  },
+)
+
+function sourceGroup(s: SourceConfig): SourceGroup | undefined {
+  return s.groupId ? groupMap.value.get(s.groupId) : undefined
+}
+
+const pinnedCount = computed(() => props.sources.filter(s => !!s.pinned).length)
+const ungroupedCount = computed(() => props.sources.filter(s => !sourceGroup(s)).length)
+const groupCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const s of props.sources) {
+    if (s.groupId && groupMap.value.has(s.groupId)) {
+      counts.set(s.groupId, (counts.get(s.groupId) ?? 0) + 1)
+    }
+  }
+  return counts
+})
+
+async function openCreateShelf() {
+  renamingShelfId.value = null
+  deletingShelfId.value = null
+  creatingShelf.value = true
+  newShelfName.value = ''
+  await nextTick()
+  newShelfInput.value?.focus()
+}
+
+function cancelCreateShelf() {
+  creatingShelf.value = false
+  newShelfName.value = ''
+}
+
+async function submitCreateShelf() {
+  const name = newShelfName.value.trim()
+  if (!name) {
+    showToast('请输入书架名称', 'error')
+    return
+  }
+  if (!props.createGroup || savingShelf.value) return
+  savingShelf.value = true
+  try {
+    const created = await props.createGroup(name)
+    creatingShelf.value = false
+    newShelfName.value = ''
+    selectedShelf.value = created.id
+    showToast(`已新建书架「${created.name}」`, 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '新建书架失败', 'error')
+  } finally {
+    savingShelf.value = false
+  }
+}
+
+async function startRenameShelf(group: SourceGroup) {
+  creatingShelf.value = false
+  deletingShelfId.value = null
+  renamingShelfId.value = group.id
+  renameShelfName.value = group.name
+  await nextTick()
+  renameShelfInput.value?.focus()
+  renameShelfInput.value?.select()
+}
+
+function cancelRenameShelf() {
+  renamingShelfId.value = null
+  renameShelfName.value = ''
+}
+
+async function submitRenameShelf(group: SourceGroup) {
+  const name = renameShelfName.value.trim()
+  if (!name) {
+    showToast('请输入书架名称', 'error')
+    return
+  }
+  if (name === group.name) {
+    cancelRenameShelf()
+    return
+  }
+  if (!props.renameGroup || savingShelf.value) return
+  savingShelf.value = true
+  try {
+    const updated = await props.renameGroup(group.id, name)
+    renamingShelfId.value = null
+    renameShelfName.value = ''
+    showToast(`已重命名为「${updated.name}」`, 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '重命名书架失败', 'error')
+  } finally {
+    savingShelf.value = false
+  }
+}
+
+function startDeleteShelf(group: SourceGroup) {
+  creatingShelf.value = false
+  renamingShelfId.value = null
+  deletingShelfId.value = deletingShelfId.value === group.id ? null : group.id
+}
+
+async function confirmDeleteShelf(group: SourceGroup) {
+  if (!props.deleteGroup || savingShelf.value) return
+  savingShelf.value = true
+  try {
+    const res = await props.deleteGroup(group.id)
+    deletingShelfId.value = null
+    if (selectedShelf.value === group.id) selectedShelf.value = 'all'
+    const hint = res.ungroupedCount > 0 ? `，${res.ungroupedCount} 项资料已归回未分组` : ''
+    showToast(`已删除书架「${group.name}」${hint}`, 'info')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '删除书架失败', 'error')
+  } finally {
+    savingShelf.value = false
+  }
+}
+
+async function onTogglePin(source: SourceConfig) {
+  if (!props.togglePinSource || busyPinId.value === source.id) return
+  busyPinId.value = source.id
+  const nextPinned = !source.pinned
+  try {
+    await props.togglePinSource(source.id, nextPinned)
+    showToast(nextPinned ? `已置顶「${source.name}」` : `已取消置顶「${source.name}」`, 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '更新置顶状态失败', 'error')
+  } finally {
+    busyPinId.value = null
+  }
+}
+
+async function onMoveToGroup(source: SourceConfig, groupId: string | null) {
+  if (!props.moveSourceToGroup) return
+  try {
+    await props.moveSourceToGroup(source.id, groupId)
+    const targetName = groupId ? groupMap.value.get(groupId)?.name : null
+    showToast(targetName ? `已移入书架「${targetName}」` : `已将「${source.name}」移出分组`, 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '移动书架失败', 'error')
+  }
+}
+
 async function exportSource(source: SourceConfig, format: 'zip' | 'md', framework?: string) {
-  // The manager has its own export menu, so mirror the selector used by the
-  // ConvertDonut instead of allowing a multi-framework request to fail after
-  // the browser has already started a download.
   if (format === 'md' && framework === undefined) {
     try {
       const frameworks = await fetchFrameworks(source.id)
@@ -143,12 +319,13 @@ async function onBackupFilePicked(event: Event) {
   if (!file) return
   try {
     const parsed = JSON.parse(await file.text()) as Record<string, unknown>
+    const groupCount = Array.isArray(parsed.sourceGroups) ? parsed.sourceGroups.length : 0
     const srcCount = Array.isArray(parsed.sources) ? parsed.sources.length : 0
     const archivedCount = Array.isArray(parsed.archivedSources) ? parsed.archivedSources.length : 0
     const chCount = Array.isArray(parsed.chapterEdits) ? parsed.chapterEdits.length : 0
     const noteCount = Array.isArray(parsed.notes) ? parsed.notes.length : 0
     const stateCount = Array.isArray(parsed.readingStates) ? parsed.readingStates.length : 0
-    if (!srcCount && !archivedCount && !chCount && !noteCount && !stateCount) {
+    if (!groupCount && !srcCount && !archivedCount && !chCount && !noteCount && !stateCount) {
       showToast('所选 JSON 文件不包含有效的备份数据', 'error')
       return
     }
@@ -186,11 +363,26 @@ const kindLabels: Record<SourceConfig['kind'], string> = {
   file: '文件',
 }
 
-const matches = computed(() =>
-  props.sources.filter(s =>
-    (s.name + ' ' + s.description).toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()),
-  ),
-)
+const matches = computed(() => {
+  const shelf = selectedShelf.value
+  const term = search.value.trim().toLocaleLowerCase()
+  const scoped = props.sources.filter(s => {
+    if (shelf === 'pinned' && !s.pinned) return false
+    if (shelf === 'ungrouped' && !!sourceGroup(s)) return false
+    if (shelf !== 'all' && shelf !== 'pinned' && shelf !== 'ungrouped' && s.groupId !== shelf) return false
+    if (!term) return true
+    return (s.name + ' ' + s.description).toLocaleLowerCase().includes(term)
+  })
+  // Keep pinned sources surfaced first while preserving original order within each tier.
+  const pinned: SourceConfig[] = []
+  const regular: SourceConfig[] = []
+  for (const s of scoped) {
+    if (s.pinned) pinned.push(s)
+    else regular.push(s)
+  }
+  pinned.sort((a, b) => (b.pinnedAt || '').localeCompare(a.pinnedAt || ''))
+  return [...pinned, ...regular]
+})
 
 const contentEls = new Map<string, HTMLElement>()
 const overflowingIds = ref<Set<string>>(new Set())
@@ -277,7 +469,10 @@ onBeforeUnmount(() => {
 watch(
   () =>
     matches.value
-      .map(s => `${s.id}\0${s.name}\0${s.description ?? ''}\0${s.homepage ?? ''}\0${props.isBusy(s.id) ? 1 : 0}`)
+      .map(
+        s =>
+          `${s.id}\0${s.name}\0${s.description ?? ''}\0${s.homepage ?? ''}\0${s.groupId ?? ''}\0${s.pinned ? 1 : 0}\0${props.isBusy(s.id) ? 1 : 0}`,
+      )
       .join('\n'),
   () => {
     measureAllOverflows()
@@ -302,7 +497,7 @@ const backupMenuItems = computed<ActionMenuItem[]>(() => [
   {
     id: 'export-json',
     label: '导出全库数据 (JSON)',
-    description: '含资料源配置、自建章节、学习进度与便利贴（不含离线快照与图片）',
+    description: '含资料源配置、书架分组、自建章节、学习进度与便利贴（不含离线快照与图片）',
     icon: 'download',
     onSelect: () => void downloadBackup(),
   },
@@ -390,6 +585,46 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       onSelect: () => uploadInput.value?.click(),
     })
   }
+
+  // Move to shelf section
+  if (props.moveSourceToGroup) {
+    const currentGroup = sourceGroup(s)
+    if (props.groups.length > 0) {
+      props.groups.forEach((g, idx) => {
+        const isCurrent = currentGroup?.id === g.id
+        items.push({
+          id: `shelf:${g.id}`,
+          label: g.name,
+          icon: isCurrent ? 'check' : 'folder',
+          checked: isCurrent,
+          disabled: isCurrent,
+          dividerBefore: idx === 0,
+          sectionLabel: idx === 0 ? '移至书架' : undefined,
+          onSelect: () => void onMoveToGroup(s, g.id),
+        })
+      })
+      if (currentGroup) {
+        items.push({
+          id: 'shelf:ungroup',
+          label: '移出分组（设为未分组）',
+          icon: 'close',
+          onSelect: () => void onMoveToGroup(s, null),
+        })
+      }
+    } else {
+      items.push({
+        id: 'shelf:empty',
+        label: '暂无自定义书架',
+        description: '可在左侧先新建书架',
+        icon: 'folder',
+        disabled: true,
+        dividerBefore: true,
+        sectionLabel: '移至书架',
+        onSelect: () => {},
+      })
+    }
+  }
+
   items.push({
     id: 'delete',
     label: '删除资料源',
@@ -404,177 +639,384 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
 </script>
 <template>
   <section class="source-manager">
-    <div class="source-toolbar">
-      <div class="search-box" style="max-width: 280px">
-        <AppIcon name="search" :size="14" />
-        <input
-          v-model="search"
-          type="search"
-          class="module-search"
-          aria-label="搜索资料源"
-          placeholder="搜索资料源…"
-        />
-      </div>
-      <div class="manage-actions">
-        <AppActionMenu
-          :items="backupMenuItems"
-          icon="database"
-          :label="restoring ? '恢复中…' : '数据备份'"
-          aria-label="数据备份"
-          title="导出全库数据 (JSON) 或从 JSON 备份恢复"
-          variant="ghost"
-          size="md"
-          :menu-width="290"
-          align="right"
-          show-chevron
-          :disabled="restoring"
-        />
-        <input ref="backupInput" type="file" accept="application/json,.json" style="display: none" @change="onBackupFilePicked" />
-
-        <AppActionMenu
-          v-if="canUpload"
-          :items="addMenuItems"
-          icon="plus"
-          :label="uploading ? '上传中…' : '添加资料'"
-          aria-label="添加资料"
-          title="新建在线 / 空白资料源，或上传本地文档"
-          variant="primary"
-          size="md"
-          :menu-width="280"
-          align="right"
-          show-chevron
-          :disabled="uploading"
-        />
+    <!-- Left lightweight shelf navigation -->
+    <aside class="shelf-sidebar" aria-label="书架筛选">
+      <div class="shelf-nav-group">
         <button
-          v-else
           type="button"
-          class="btn-primary add-source"
-          @click="form = { mode: 'new' }"
+          class="shelf-item"
+          :class="{ active: selectedShelf === 'all' }"
+          :aria-current="selectedShelf === 'all' ? 'true' : undefined"
+          @click="selectedShelf = 'all'"
         >
-          <AppIcon name="plus" :size="14" />
-          <span>添加资料</span>
+          <span class="shelf-item-main">
+            <AppIcon name="book-open" :size="14" />
+            <span class="shelf-item-name">全部资料</span>
+          </span>
+          <span class="shelf-item-count">{{ sources.length }}</span>
         </button>
-        <input
-          v-if="canUpload"
-          ref="uploadInput"
-          type="file"
-          multiple
-          :accept="uploadAccept"
-          style="display: none"
-          @change="onUploadPicked"
-        />
-      </div>
-    </div>
 
-    <div class="source-scroll">
-      <SourceForm
-        v-if="form"
-        :key="form.mode + ':' + (form.source?.id || 'new')"
-        :source="form.mode === 'edit' ? form.source : undefined"
-        :clone-from="form.mode === 'clone' ? form.source : undefined"
-        :locked-import="form.mode === 'edit' && !!form.source && isImported(form.source)"
-        :importing="form.mode === 'edit' && !!form.source && isBusy(form.source.id)"
-        :save="saveSource"
-        @close="form = null"
-      />
-
-      <div class="source-grid">
-        <article
-          v-for="s in matches"
-          :key="s.id"
-          class="source-card source"
-          :class="{ active: s.id === activeId }"
+        <button
+          type="button"
+          class="shelf-item"
+          :class="{ active: selectedShelf === 'pinned' }"
+          :aria-current="selectedShelf === 'pinned' ? 'true' : undefined"
+          @click="selectedShelf = 'pinned'"
         >
-          <div
-            :ref="el => setContentRef(s.id, el)"
-            :data-source-id="s.id"
-            class="source-card-content"
-            :class="{ 'is-overflowing': overflowingIds.has(s.id) }"
+          <span class="shelf-item-main">
+            <AppIcon name="pin" :size="14" />
+            <span class="shelf-item-name">置顶常读</span>
+          </span>
+          <span class="shelf-item-count">{{ pinnedCount }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="shelf-item"
+          :class="{ active: selectedShelf === 'ungrouped' }"
+          :aria-current="selectedShelf === 'ungrouped' ? 'true' : undefined"
+          @click="selectedShelf = 'ungrouped'"
+        >
+          <span class="shelf-item-main">
+            <AppIcon name="folder" :size="14" />
+            <span class="shelf-item-name">未分组</span>
+          </span>
+          <span class="shelf-item-count">{{ ungroupedCount }}</span>
+        </button>
+      </div>
+
+      <div class="shelf-divider" role="separator" />
+
+      <div class="shelf-section-head">
+        <span class="shelf-section-title">自定义书架</span>
+        <button
+          v-if="createGroup"
+          type="button"
+          class="shelf-add-btn"
+          aria-label="新建书架"
+          @click="openCreateShelf"
+        >
+          <AppIcon name="plus" :size="12" />
+          <span>新建书架</span>
+        </button>
+      </div>
+
+      <form v-if="creatingShelf" class="shelf-inline-form" @submit.prevent="submitCreateShelf">
+        <input
+          ref="newShelfInput"
+          v-model="newShelfName"
+          type="text"
+          class="shelf-inline-input"
+          aria-label="新书架名称"
+          placeholder="输入书架名…"
+          maxlength="40"
+          @keydown.esc.stop="cancelCreateShelf"
+        />
+        <div class="shelf-inline-actions">
+          <button type="submit" class="btn-primary btn-xs" :disabled="savingShelf">创建</button>
+          <button type="button" class="btn-ghost btn-xs" @click="cancelCreateShelf">取消</button>
+        </div>
+      </form>
+
+      <div class="shelf-custom-list">
+        <p v-if="!groups.length && !creatingShelf" class="shelf-empty-hint">
+          按主题建几个书架，管理更轻松
+        </p>
+
+        <div
+          v-for="g in groups"
+          :key="g.id"
+          class="shelf-row-wrap"
+          :data-shelf-id="g.id"
+        >
+          <form
+            v-if="renamingShelfId === g.id"
+            class="shelf-inline-form"
+            @submit.prevent="submitRenameShelf(g)"
           >
-            <div class="source-card-head">
-              <strong class="source-card-title" :title="s.name">{{ s.name }}</strong>
-              <div class="source-card-badges">
-                <span
-                  v-if="isImported(s) && !isBusy(s.id)"
-                  class="status-pill"
-                  data-status="succeeded"
-                  title="已存为独立本地副本，防止重复导入覆盖笔记与便利贴"
-                >
-                  ✓ 本地副本
+            <input
+              ref="renameShelfInput"
+              v-model="renameShelfName"
+              type="text"
+              class="shelf-inline-input"
+              aria-label="重命名书架"
+              maxlength="40"
+              @keydown.esc.stop="cancelRenameShelf"
+            />
+            <div class="shelf-inline-actions">
+              <button type="submit" class="btn-primary btn-xs" :disabled="savingShelf">保存</button>
+              <button type="button" class="btn-ghost btn-xs" @click="cancelRenameShelf">取消</button>
+            </div>
+          </form>
+
+          <template v-else>
+            <div class="shelf-row" :class="{ active: selectedShelf === g.id }">
+              <button
+                type="button"
+                class="shelf-item shelf-item-custom"
+                :class="{ active: selectedShelf === g.id }"
+                :aria-current="selectedShelf === g.id ? 'true' : undefined"
+                @click="selectedShelf = g.id"
+              >
+                <span class="shelf-item-main">
+                  <AppIcon name="folder" :size="14" />
+                  <span class="shelf-item-name" :title="g.name">{{ g.name }}</span>
                 </span>
-                <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
+                <span class="shelf-item-count">{{ groupCounts.get(g.id) ?? 0 }}</span>
+              </button>
+              <div v-if="renameGroup || deleteGroup" class="shelf-row-actions">
+                <button
+                  v-if="renameGroup"
+                  type="button"
+                  class="shelf-row-icon-btn"
+                  :aria-label="`重命名「${g.name}」`"
+                  title="重命名书架"
+                  @click.stop="startRenameShelf(g)"
+                >
+                  <AppIcon name="edit" :size="12" />
+                </button>
+                <button
+                  v-if="deleteGroup"
+                  type="button"
+                  class="shelf-row-icon-btn is-danger"
+                  :aria-label="`删除「${g.name}」`"
+                  title="删除书架（保留书籍）"
+                  @click.stop="startDeleteShelf(g)"
+                >
+                  <AppIcon name="trash" :size="12" />
+                </button>
               </div>
             </div>
-            <p v-if="s.description" class="source-card-desc" :title="s.description">{{ s.description }}</p>
-            <div v-if="s.homepage" class="source-card-url" :title="s.homepage">{{ s.homepage }}</div>
-          </div>
 
-          <div v-if="isBusy(s.id)" class="source-import-live" aria-live="polite">
-            <div class="source-import-head">
-              <span class="manage-actions" style="gap: 6px">
-                <span class="spinner" aria-hidden="true" />
-                <strong>{{ statusLabels[activeTasks.get(s.id)?.status ?? 'queued'] }}</strong>
-              </span>
-              <b>{{ activeTasks.get(s.id)?.progress ?? 0 }}%</b>
+            <div v-if="deletingShelfId === g.id" class="shelf-delete-confirm">
+              <span class="shelf-delete-hint">仅移除书架，书籍归回未分组</span>
+              <div class="shelf-inline-actions">
+                <button
+                  type="button"
+                  class="btn-danger btn-xs"
+                  :disabled="savingShelf"
+                  @click="confirmDeleteShelf(g)"
+                >
+                  确认删除
+                </button>
+                <button type="button" class="btn-ghost btn-xs" @click="deletingShelfId = null">取消</button>
+              </div>
             </div>
-            <div class="progress-track">
-              <div
-                class="progress-bar-inner animated"
-                :style="{ width: Math.max(8, Math.min(100, activeTasks.get(s.id)?.progress ?? 8)) + '%' }"
-              />
-            </div>
-            <small v-if="activeTasks.get(s.id)?.message" class="source-import-msg">{{ activeTasks.get(s.id)?.message }}</small>
-          </div>
+          </template>
+        </div>
+      </div>
+    </aside>
 
-          <div class="source-card-footer">
-            <div class="source-card-primary">
-              <button
-                type="button"
-                class="btn-sm"
-                :class="s.id === activeId ? 'btn-primary' : ''"
-                @click="form = null; emit('select', s.id)"
-              >
-                {{ s.id === activeId ? '当前阅读中' : '切换阅读' }}
-              </button>
-              <button
-                v-if="isBusy(s.id)"
-                type="button"
-                class="btn-sm"
-                :disabled="!activeTasks.has(s.id) || activeTasks.get(s.id)?.status === 'cancelling'"
-                @click="emit('cancel', s.id)"
-              >
-                取消导入
-              </button>
-              <button
-                v-else-if="!isImported(s) && s.homepage"
-                type="button"
-                class="btn-sm"
-                @click="importSource(s.id)"
-              >
-                {{ resumeTaskId(s.id) ? '继续导入' : '开始在线导入' }}
-              </button>
+    <!-- Right fixed toolbar + scrolling fixed-height card grid -->
+    <div class="source-main">
+      <div class="source-toolbar">
+        <div class="search-box" style="max-width: 280px">
+          <AppIcon name="search" :size="14" />
+          <input
+            v-model="search"
+            type="search"
+            class="module-search"
+            aria-label="搜索资料源"
+            placeholder="搜索资料源…"
+          />
+        </div>
+        <div class="manage-actions">
+          <AppActionMenu
+            :items="backupMenuItems"
+            icon="database"
+            :label="restoring ? '恢复中…' : '数据备份'"
+            aria-label="数据备份"
+            title="导出全库数据 (JSON) 或从 JSON 备份恢复"
+            variant="ghost"
+            size="md"
+            :menu-width="290"
+            align="right"
+            show-chevron
+            :disabled="restoring"
+          />
+          <input ref="backupInput" type="file" accept="application/json,.json" style="display: none" @change="onBackupFilePicked" />
+
+          <AppActionMenu
+            v-if="canUpload"
+            :items="addMenuItems"
+            icon="plus"
+            :label="uploading ? '上传中…' : '添加资料'"
+            aria-label="添加资料"
+            title="新建在线 / 空白资料源，或上传本地文档"
+            variant="primary"
+            size="md"
+            :menu-width="280"
+            align="right"
+            show-chevron
+            :disabled="uploading"
+          />
+          <button
+            v-else
+            type="button"
+            class="btn-primary add-source"
+            @click="form = { mode: 'new' }"
+          >
+            <AppIcon name="plus" :size="14" />
+            <span>添加资料</span>
+          </button>
+          <input
+            v-if="canUpload"
+            ref="uploadInput"
+            type="file"
+            multiple
+            :accept="uploadAccept"
+            style="display: none"
+            @change="onUploadPicked"
+          />
+        </div>
+      </div>
+
+      <div class="source-scroll">
+        <SourceForm
+          v-if="form"
+          :key="form.mode + ':' + (form.source?.id || 'new')"
+          :source="form.mode === 'edit' ? form.source : undefined"
+          :clone-from="form.mode === 'clone' ? form.source : undefined"
+          :locked-import="form.mode === 'edit' && !!form.source && isImported(form.source)"
+          :importing="form.mode === 'edit' && !!form.source && isBusy(form.source.id)"
+          :save="saveSource"
+          @close="form = null"
+        />
+
+        <div v-if="!matches.length" class="source-empty-state">
+          <p v-if="search.trim()">当前筛选下未找到匹配的资料源。</p>
+          <p v-else-if="selectedShelf === 'pinned'">还没有置顶常读的资料，点击卡片右下角图钉即可置顶。</p>
+          <p v-else-if="selectedShelf === 'ungrouped'">所有资料均已分配到书架中。</p>
+          <p v-else-if="selectedShelf !== 'all'">这个书架还没有资料，可在资料卡片「…」菜单中移入。</p>
+          <p v-else>暂无资料源。</p>
+          <button
+            v-if="selectedShelf !== 'all' || search.trim()"
+            type="button"
+            class="btn-ghost btn-sm"
+            @click="selectedShelf = 'all'; search = ''"
+          >
+            查看全部资料
+          </button>
+        </div>
+
+        <div v-else class="source-grid">
+          <article
+            v-for="s in matches"
+            :key="s.id"
+            class="source-card source"
+            :class="{ active: s.id === activeId, 'is-pinned': !!s.pinned }"
+            :data-source-id="s.id"
+          >
+            <div
+              :ref="el => setContentRef(s.id, el)"
+              :data-source-id="s.id"
+              class="source-card-content"
+              :class="{ 'is-overflowing': overflowingIds.has(s.id) }"
+            >
+              <div class="source-card-head">
+                <strong class="source-card-title" :title="s.name">{{ s.name }}</strong>
+                <div class="source-card-badges">
+                  <span
+                    v-if="isImported(s) && !isBusy(s.id)"
+                    class="status-pill"
+                    data-status="succeeded"
+                    title="已存为独立本地副本，防止重复导入覆盖笔记与便利贴"
+                  >
+                    ✓ 本地副本
+                  </span>
+                  <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
+                </div>
+              </div>
+              <div v-if="sourceGroup(s)" class="source-card-shelf-row">
+                <span class="source-card-shelf-tag" :title="`所属书架：${sourceGroup(s)?.name}`">
+                  <AppIcon name="folder" :size="11" />
+                  <span>{{ sourceGroup(s)?.name }}</span>
+                </span>
+              </div>
+              <p v-if="s.description" class="source-card-desc" :title="s.description">{{ s.description }}</p>
+              <div v-if="s.homepage" class="source-card-url" :title="s.homepage">{{ s.homepage }}</div>
             </div>
 
-            <div class="source-card-secondary">
-              <AppActionMenu
-                :items="exportMenuItems(s)"
-                icon="download"
-                aria-label="导出资料源"
-                title="导出资料源（ZIP / 合集 MD）"
-                variant="icon"
-                align="right"
-              />
-              <AppActionMenu
-                :items="moreMenuItems(s)"
-                icon="more"
-                aria-label="更多操作"
-                title="编辑、另存为新副本或删除"
-                variant="icon"
-                align="right"
-              />
+            <div v-if="isBusy(s.id)" class="source-import-live" aria-live="polite">
+              <div class="source-import-head">
+                <span class="manage-actions" style="gap: 6px">
+                  <span class="spinner" aria-hidden="true" />
+                  <strong>{{ statusLabels[activeTasks.get(s.id)?.status ?? 'queued'] }}</strong>
+                </span>
+                <b>{{ activeTasks.get(s.id)?.progress ?? 0 }}%</b>
+              </div>
+              <div class="progress-track">
+                <div
+                  class="progress-bar-inner animated"
+                  :style="{ width: Math.max(8, Math.min(100, activeTasks.get(s.id)?.progress ?? 8)) + '%' }"
+                />
+              </div>
+              <small v-if="activeTasks.get(s.id)?.message" class="source-import-msg">{{ activeTasks.get(s.id)?.message }}</small>
             </div>
-          </div>
-        </article>
+
+            <div class="source-card-footer">
+              <div class="source-card-primary">
+                <button
+                  type="button"
+                  class="btn-sm"
+                  :class="s.id === activeId ? 'btn-primary' : ''"
+                  @click="form = null; emit('select', s.id)"
+                >
+                  {{ s.id === activeId ? '当前阅读中' : '切换阅读' }}
+                </button>
+                <button
+                  v-if="isBusy(s.id)"
+                  type="button"
+                  class="btn-sm"
+                  :disabled="!activeTasks.has(s.id) || activeTasks.get(s.id)?.status === 'cancelling'"
+                  @click="emit('cancel', s.id)"
+                >
+                  取消导入
+                </button>
+                <button
+                  v-else-if="!isImported(s) && s.homepage"
+                  type="button"
+                  class="btn-sm"
+                  @click="importSource(s.id)"
+                >
+                  {{ resumeTaskId(s.id) ? '继续导入' : '开始在线导入' }}
+                </button>
+              </div>
+
+              <div class="source-card-secondary">
+                <button
+                  v-if="togglePinSource"
+                  type="button"
+                  class="btn-icon source-pin-btn"
+                  :class="{ 'is-pinned': !!s.pinned }"
+                  :aria-label="s.pinned ? '取消置顶' : '置顶常读'"
+                  :aria-pressed="!!s.pinned"
+                  :title="s.pinned ? '取消置顶常读' : '置顶常读'"
+                  :disabled="busyPinId === s.id"
+                  @click="onTogglePin(s)"
+                >
+                  <AppIcon name="pin" :size="14" />
+                </button>
+                <AppActionMenu
+                  :items="exportMenuItems(s)"
+                  icon="download"
+                  aria-label="导出资料源"
+                  title="导出资料源（ZIP / 合集 MD）"
+                  variant="icon"
+                  align="right"
+                />
+                <AppActionMenu
+                  :items="moreMenuItems(s)"
+                  icon="more"
+                  aria-label="更多操作"
+                  title="编辑、移至书架、另存为新副本或删除"
+                  variant="icon"
+                  align="right"
+                />
+              </div>
+            </div>
+          </article>
+        </div>
       </div>
     </div>
 

@@ -8,7 +8,7 @@ export type IconName =
   | 'rotate-ccw' | 'alert' | 'eye' | 'list-ordered' | 'maximize' | 'minimize' | 'more' | 'convert' | 'locate'
   | 'tag' | 'underline' | 'wavy' | 'bookmark' | 'flag' | 'eye-off' | 'eraser'
   | 'undo' | 'redo' | 'strikethrough' | 'link' | 'check-square' | 'minus'
-  | 'table' | 'image' | 'video' | 'music' | 'terminal' | 'volume' | 'dictionary'
+  | 'table' | 'image' | 'video' | 'music' | 'terminal' | 'volume' | 'dictionary' | 'pin'
 
 withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
 </script>
@@ -246,6 +246,10 @@ withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
       <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
       <path d="m9.5 13 2.5-6 2.5 6" />
       <path d="M10.4 11.2h3.2" />
+    </template>
+    <template v-else-if="name === 'pin'">
+      <path d="M12 17v5" />
+      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
     </template>
   </svg>
 </template>

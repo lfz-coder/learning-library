@@ -699,3 +699,188 @@ test('diagnostics manual clear uses inline confirmation, updates top status to h
   }
   for (const top of tops) expect(top).toBe(tops[0])
 })
+
+test('shelf groups CRUD, pin/unpin, move to shelf, source switcher grouping & cross-shelf search, 204px cards, 12 themes and 5-tab 0px jump', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+
+  // Fail immediately if any native browser dialog (alert/confirm/prompt) ever opens
+  let nativeDialogTriggered = false
+  page.on('dialog', async dlg => {
+    nativeDialogTriggered = true
+    await dlg.dismiss()
+  })
+
+  // Open Library Manager and create two extra local books
+  await page.getByRole('button', { name: '资料管理' }).click()
+  const dialog = page.getByRole('dialog', { name: '资料管理' })
+  await expect(dialog).toBeVisible()
+  const sidebar = dialog.locator('.shelf-sidebar')
+  const baseCount = Number(await sidebar.locator('.shelf-item', { hasText: '全部资料' }).locator('.shelf-item-count').textContent())
+  const totalCount = baseCount + 2
+
+  await openNewSourceForm(page)
+  await dialog.getByLabel('资料源名称').fill('PyTorch 源码精读与底层调度架构设计长标题测试')
+  await dialog.getByRole('button', { name: '保存资料源', exact: true }).click()
+  await expect(dialog.locator('.source-card', { hasText: 'PyTorch 源码精读' })).toBeVisible()
+
+  await openNewSourceForm(page)
+  await dialog.getByLabel('资料源名称').fill('Rust 异步运行时笔记')
+  await dialog.getByRole('button', { name: '保存资料源', exact: true }).click()
+  await expect(dialog.locator('.source-card', { hasText: 'Rust 异步运行时笔记' })).toBeVisible()
+
+  await expect(sidebar.locator('.shelf-item', { hasText: '全部资料' }).locator('.shelf-item-count')).toHaveText(String(totalCount))
+  await expect(sidebar.locator('.shelf-item', { hasText: '置顶常读' }).locator('.shelf-item-count')).toHaveText('0')
+  await expect(sidebar.locator('.shelf-item', { hasText: '未分组' }).locator('.shelf-item-count')).toHaveText(String(totalCount))
+
+  // Create shelf inline (no window.prompt)
+  await sidebar.getByRole('button', { name: '新建书架' }).click()
+  await sidebar.getByLabel('新书架名称').fill('深度学习')
+  await sidebar.getByRole('button', { name: '创建', exact: true }).click()
+  await expect(sidebar.locator('.shelf-row', { hasText: '深度学习' })).toBeVisible()
+  // Newly created shelf is auto-selected and empty
+  await expect(dialog.locator('.source-empty-state')).toContainText('这个书架还没有资料')
+
+  // Create a second shelf
+  await sidebar.getByRole('button', { name: '新建书架' }).click()
+  await sidebar.getByLabel('新书架名称').fill('系统编程')
+  await sidebar.getByRole('button', { name: '创建', exact: true }).click()
+  await expect(sidebar.locator('.shelf-row', { hasText: '系统编程' })).toBeVisible()
+
+  // Rename shelf inline
+  const sysRow = sidebar.locator('.shelf-row', { hasText: '系统编程' })
+  await sysRow.hover()
+  await sysRow.getByRole('button', { name: '重命名「系统编程」' }).click()
+  await sidebar.getByLabel('重命名书架').fill('系统与工程')
+  await sidebar.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(sidebar.locator('.shelf-row', { hasText: '系统与工程' })).toBeVisible()
+
+  // Switch back to 全部资料
+  await sidebar.locator('.shelf-item', { hasText: '全部资料' }).click()
+  await expect(dialog.locator('.source-card')).toHaveCount(totalCount)
+
+  // Move 'PyTorch 源码精读...' to '深度学习' via card '...' menu
+  const pytorchCard = dialog.locator('.source-card', { hasText: 'PyTorch 源码精读' })
+  await pytorchCard.getByRole('button', { name: '更多操作' }).click()
+  await page.getByRole('menuitem', { name: '深度学习' }).click()
+  await expect(pytorchCard.locator('.source-card-shelf-tag')).toHaveText('深度学习')
+  await expect(sidebar.locator('.shelf-row', { hasText: '深度学习' }).locator('.shelf-item-count')).toHaveText('1')
+  await expect(sidebar.locator('.shelf-item', { hasText: '未分组' }).locator('.shelf-item-count')).toHaveText(String(totalCount - 1))
+
+  // Move 'Rust 异步运行时笔记' to '系统与工程'
+  const rustCard = dialog.locator('.source-card', { hasText: 'Rust 异步运行时笔记' })
+  await rustCard.getByRole('button', { name: '更多操作' }).click()
+  await page.getByRole('menuitem', { name: '系统与工程' }).click()
+  await expect(rustCard.locator('.source-card-shelf-tag')).toHaveText('系统与工程')
+  await expect(sidebar.locator('.shelf-item', { hasText: '未分组' }).locator('.shelf-item-count')).toHaveText(String(totalCount - 2))
+
+  // Pin '动手学深度学习'
+  const d2lCard = dialog.locator('.source-card', { hasText: '动手学深度学习' })
+  await d2lCard.getByRole('button', { name: '置顶常读' }).click()
+  await expect(d2lCard.getByRole('button', { name: '取消置顶' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(sidebar.locator('.shelf-item', { hasText: '置顶常读' }).locator('.shelf-item-count')).toHaveText('1')
+
+  // Filter by 置顶常读
+  await sidebar.locator('.shelf-item', { hasText: '置顶常读' }).click()
+  await expect(dialog.locator('.source-card')).toHaveCount(1)
+  await expect(dialog.locator('.source-card').first()).toContainText('动手学深度学习')
+
+  // Filter by 深度学习 shelf
+  await sidebar.locator('.shelf-item', { hasText: '深度学习' }).click()
+  await expect(dialog.locator('.source-card')).toHaveCount(1)
+  await expect(dialog.locator('.source-card').first()).toContainText('PyTorch 源码精读')
+
+  // Back to 全部资料 and verify uniform 204px card height across all 12 themes
+  await sidebar.locator('.shelf-item', { hasText: '全部资料' }).click()
+  await expect(dialog.locator('.source-card')).toHaveCount(totalCount)
+
+  const themes = ['light', 'eink', 'paper', 'mist', 'sage', 'rose', 'sepia', 'forest', 'dark', 'mocha', 'midnight', 'dusk']
+  for (const theme of themes) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t }, theme)
+    const check = await dialog.evaluate(el => {
+      const side = getComputedStyle(el.querySelector('.shelf-sidebar')!)
+      const heights = Array.from(el.querySelectorAll<HTMLElement>('.source-card')).map(c => Math.round(c.getBoundingClientRect().height))
+      return { sideBorder: side.borderTopWidth, sideBg: side.backgroundColor, heights }
+    })
+    expect(check.sideBorder, `theme ${theme} sidebar borderless`).toBe('0px')
+    expect(check.sideBg, `theme ${theme} sidebar soft bg`).not.toBe('rgba(0, 0, 0, 0)')
+    expect(check.heights, `theme ${theme} uniform 204px cards`).toEqual(Array(totalCount).fill(204))
+  }
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'paper' })
+
+  // Verify 0px jump across all 5 tabs with shelf sidebar active
+  const tabPatterns = [/资料源/, /导入任务/, /回收站/, /运行诊断/, /MCP 服务/]
+  const tabRects: Array<{ height: number; top: number }> = []
+  for (const pattern of tabPatterns) {
+    await dialog.getByRole('tab', { name: pattern }).click()
+    tabRects.push(
+      await dialog.evaluate(el => {
+        const r = el.getBoundingClientRect()
+        return { height: Math.round(r.height * 100) / 100, top: Math.round(r.top * 100) / 100 }
+      }),
+    )
+  }
+  for (const r of tabRects) {
+    expect(r.height).toBe(tabRects[0].height)
+    expect(r.top).toBe(tabRects[0].top)
+  }
+
+  // Close manager and verify SourceSwitcher dropdown grouping, pinning, collapse/expand, cross-shelf search, and width clamping
+  await dialog.getByRole('button', { name: '返回阅读' }).click()
+  await page.getByRole('button', { name: '切换资料源' }).click()
+  const menu = page.getByRole('menu', { name: '资料源列表' })
+  await expect(menu).toBeVisible()
+
+  // Pinned section at top
+  await expect(menu.locator('.source-dropdown-section.is-pinned')).toContainText('置顶常读')
+  await expect(menu.locator('.source-dropdown-section.is-pinned')).toContainText('动手学深度学习')
+
+  // Custom shelf sections exist and can collapse/expand
+  const dlSection = menu.locator('.source-dropdown-section[data-group-id]', { hasText: '深度学习' })
+  await expect(dlSection).toContainText('PyTorch 源码精读')
+  await dlSection.locator('.source-dropdown-heading.is-collapsible').click()
+  await expect(dlSection.getByRole('menuitemradio')).toHaveCount(0)
+
+  // Cross-shelf search auto-expands collapsed group and finds the book
+  await menu.getByLabel('筛选资料源').fill('PyTorch')
+  await expect(menu.getByRole('menuitemradio', { name: /PyTorch 源码精读/ })).toBeVisible()
+  await menu.getByLabel('筛选资料源').fill('')
+
+  // Dropdown width never overflows its container and long title ellipsizes
+  const overflowCheck = await menu.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const options = Array.from(el.querySelectorAll<HTMLElement>('.source-option'))
+    return {
+      overflowsX: el.scrollWidth > el.clientWidth + 1,
+      allOptionsContained: options.every(o => o.getBoundingClientRect().right <= rect.right + 1),
+    }
+  })
+  expect(overflowCheck.overflowsX).toBe(false)
+  expect(overflowCheck.allOptionsContained).toBe(true)
+  await page.keyboard.press('Escape')
+
+  // Reopen manager: delete shelf '深度学习' via inline confirm -> book stays and returns to 未分组
+  await page.getByRole('button', { name: '资料管理' }).click()
+  await expect(dialog).toBeVisible()
+  const dlRow = sidebar.locator('.shelf-row', { hasText: '深度学习' })
+  await dlRow.hover()
+  await dlRow.getByRole('button', { name: '删除「深度学习」' }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  await expect(sidebar.locator('.shelf-delete-confirm')).toContainText('仅移除书架，书籍归回未分组')
+  await sidebar.locator('.shelf-delete-confirm').getByRole('button', { name: '确认删除' }).click()
+  await expect(sidebar.locator('.shelf-row', { hasText: '深度学习' })).toHaveCount(0)
+  await expect(dialog.locator('.source-card', { hasText: 'PyTorch 源码精读' })).toBeVisible()
+  await expect(dialog.locator('.source-card', { hasText: 'PyTorch 源码精读' }).locator('.source-card-shelf-tag')).toHaveCount(0)
+
+  // Move 'Rust 异步运行时笔记' out of group via '...' menu
+  await rustCard.getByRole('button', { name: '更多操作' }).click()
+  await page.getByRole('menuitem', { name: /移出分组/ }).click()
+  await expect(rustCard.locator('.source-card-shelf-tag')).toHaveCount(0)
+
+  // Unpin '动手学深度学习'
+  await d2lCard.getByRole('button', { name: '取消置顶' }).click()
+  await expect(d2lCard.getByRole('button', { name: '置顶常读' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(sidebar.locator('.shelf-item', { hasText: '置顶常读' }).locator('.shelf-item-count')).toHaveText('0')
+
+  expect(nativeDialogTriggered).toBe(false)
+})

@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import threading
+import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -124,6 +125,27 @@ class TaskStore:
                 conn.execute("ALTER TABLE sources ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
             if "archived_at" not in source_cols:
                 conn.execute("ALTER TABLE sources ADD COLUMN archived_at TEXT")
+            if "group_id" not in source_cols:
+                conn.execute("ALTER TABLE sources ADD COLUMN group_id TEXT")
+            if "pinned" not in source_cols:
+                conn.execute("ALTER TABLE sources ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            if "pinned_at" not in source_cols:
+                conn.execute("ALTER TABLE sources ADD COLUMN pinned_at TEXT")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS source_groups(
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )"""
+            )
+            group_cols = {r[1] for r in conn.execute("PRAGMA table_info(source_groups)")}
+            if "sort_order" not in group_cols:
+                conn.execute("ALTER TABLE source_groups ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+            if "updated_at" not in group_cols:
+                conn.execute("ALTER TABLE source_groups ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sources_group ON sources(group_id)")
             conn.execute("""CREATE TABLE IF NOT EXISTS app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
             conn.execute("""CREATE TABLE IF NOT EXISTS chapter_edits(
                 source_id TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,parent_id TEXT,body TEXT,
@@ -193,24 +215,190 @@ class TaskStore:
         with self.lock, self.db() as conn:
             conn.execute("INSERT INTO sources(id,payload,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at", (source.id, json.dumps(source.as_dict(), ensure_ascii=False), now, now))
 
+    @staticmethod
+    def _source_row(row: sqlite3.Row, *, include_archived_at: bool = False) -> dict[str, Any]:
+        item = json.loads(row["payload"])
+        item["groupId"] = row["group_id"] or None
+        item["pinned"] = bool(row["pinned"])
+        if row["pinned"] and row["pinned_at"]:
+            item["pinnedAt"] = row["pinned_at"]
+        else:
+            item.pop("pinnedAt", None)
+        if include_archived_at and row["archived_at"]:
+            item["archivedAt"] = row["archived_at"]
+        return item
+
     def list_sources(self, archived=False) -> list[dict[str, Any]]:
         with self.db() as conn:
             rows = conn.execute(
-                "SELECT payload, archived_at FROM sources WHERE archived=? ORDER BY created_at",
+                "SELECT payload, archived_at, group_id, pinned, pinned_at FROM sources WHERE archived=? ORDER BY created_at",
                 (int(archived),),
             ).fetchall()
-        result = []
-        for row in rows:
-            item = json.loads(row["payload"])
-            if archived and row["archived_at"]:
-                item["archivedAt"] = row["archived_at"]
-            result.append(item)
-        return result
+        return [self._source_row(row, include_archived_at=bool(archived)) for row in rows]
 
     def get_source(self, source_id: str) -> dict[str, Any] | None:
         with self.db() as conn:
-            row = conn.execute("SELECT payload FROM sources WHERE id=?", (source_id,)).fetchone()
-        return json.loads(row[0]) if row else None
+            row = conn.execute(
+                "SELECT payload, archived, archived_at, group_id, pinned, pinned_at FROM sources WHERE id=?",
+                (source_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return self._source_row(row, include_archived_at=bool(row["archived"]))
+
+    @staticmethod
+    def _group_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "sortOrder": int(row["sort_order"] or 0),
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"] or row["created_at"],
+        }
+
+    @staticmethod
+    def _normalize_group_name(name: Any) -> str:
+        if not isinstance(name, str):
+            raise ValueError("书架名称应为文本")
+        cleaned = name.strip()
+        if not cleaned:
+            raise ValueError("请输入书架名称")
+        if len(cleaned) > 40:
+            raise ValueError("书架名称不能超过 40 个字符")
+        return cleaned
+
+    def list_source_groups(self) -> list[dict[str, Any]]:
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT id, name, sort_order, created_at, updated_at FROM source_groups ORDER BY sort_order ASC, created_at ASC"
+            ).fetchall()
+        return [self._group_row(row) for row in rows]
+
+    def get_source_group(self, group_id: str) -> dict[str, Any] | None:
+        with self.db() as conn:
+            row = conn.execute(
+                "SELECT id, name, sort_order, created_at, updated_at FROM source_groups WHERE id=?",
+                (group_id,),
+            ).fetchone()
+        return self._group_row(row) if row else None
+
+    def create_source_group(self, name: Any) -> dict[str, Any]:
+        cleaned = self._normalize_group_name(name)
+        now = utc_now()
+        with self.lock, self.db() as conn:
+            dup = conn.execute(
+                "SELECT 1 FROM source_groups WHERE lower(name)=lower(?)",
+                (cleaned,),
+            ).fetchone()
+            if dup:
+                raise ValueError("已存在同名书架")
+            max_order = conn.execute("SELECT COALESCE(MAX(sort_order), -1) FROM source_groups").fetchone()[0]
+            group_id = f"group-{uuid.uuid4().hex[:12]}"
+            conn.execute(
+                "INSERT INTO source_groups(id, name, sort_order, created_at, updated_at) VALUES(?,?,?,?,?)",
+                (group_id, cleaned, int(max_order) + 1, now, now),
+            )
+            row = conn.execute(
+                "SELECT id, name, sort_order, created_at, updated_at FROM source_groups WHERE id=?",
+                (group_id,),
+            ).fetchone()
+        return self._group_row(row)
+
+    def update_source_group(
+        self,
+        group_id: str,
+        *,
+        name: Any = None,
+        sort_order: Any = None,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self.lock, self.db() as conn:
+            existing = conn.execute(
+                "SELECT id, name, sort_order, created_at, updated_at FROM source_groups WHERE id=?",
+                (group_id,),
+            ).fetchone()
+            if not existing:
+                raise LookupError("书架不存在")
+            next_name = existing["name"]
+            if name is not None:
+                next_name = self._normalize_group_name(name)
+                dup = conn.execute(
+                    "SELECT 1 FROM source_groups WHERE lower(name)=lower(?) AND id<>?",
+                    (next_name, group_id),
+                ).fetchone()
+                if dup:
+                    raise ValueError("已存在同名书架")
+            next_order = int(existing["sort_order"] or 0)
+            if sort_order is not None:
+                if isinstance(sort_order, bool) or not isinstance(sort_order, int):
+                    raise ValueError("排序值应为整数")
+                next_order = sort_order
+            conn.execute(
+                "UPDATE source_groups SET name=?, sort_order=?, updated_at=? WHERE id=?",
+                (next_name, next_order, now, group_id),
+            )
+            row = conn.execute(
+                "SELECT id, name, sort_order, created_at, updated_at FROM source_groups WHERE id=?",
+                (group_id,),
+            ).fetchone()
+        return self._group_row(row)
+
+    def delete_source_group(self, group_id: str) -> dict[str, Any]:
+        """Delete a shelf group and move all its sources back to ungrouped (never deletes sources)."""
+        now = utc_now()
+        with self.lock, self.db() as conn:
+            existing = conn.execute("SELECT id FROM source_groups WHERE id=?", (group_id,)).fetchone()
+            if not existing:
+                raise LookupError("书架不存在")
+            cur = conn.execute(
+                "UPDATE sources SET group_id=NULL, updated_at=? WHERE group_id=?",
+                (now, group_id),
+            )
+            ungrouped_count = int(cur.rowcount or 0)
+            conn.execute("DELETE FROM source_groups WHERE id=?", (group_id,))
+        return {"id": group_id, "ungroupedCount": ungrouped_count}
+
+    def set_source_pinned(self, source_id: str, pinned: Any) -> dict[str, Any]:
+        if not isinstance(pinned, bool):
+            raise ValueError("pinned 参数应为布尔值")
+        now = utc_now()
+        pinned_at = now if pinned else None
+        with self.lock, self.db() as conn:
+            row = conn.execute("SELECT archived FROM sources WHERE id=?", (source_id,)).fetchone()
+            if not row or row["archived"]:
+                raise LookupError("资料源不存在或已移入回收站")
+            conn.execute(
+                "UPDATE sources SET pinned=?, pinned_at=?, updated_at=? WHERE id=?",
+                (int(pinned), pinned_at, now, source_id),
+            )
+            updated = conn.execute(
+                "SELECT payload, archived, archived_at, group_id, pinned, pinned_at FROM sources WHERE id=?",
+                (source_id,),
+            ).fetchone()
+        return self._source_row(updated)
+
+    def set_source_group(self, source_id: str, group_id: Any) -> dict[str, Any]:
+        if group_id is not None and not isinstance(group_id, str):
+            raise ValueError("书架 ID 应为文本或空")
+        target_group = (group_id or "").strip() or None
+        now = utc_now()
+        with self.lock, self.db() as conn:
+            row = conn.execute("SELECT archived FROM sources WHERE id=?", (source_id,)).fetchone()
+            if not row or row["archived"]:
+                raise LookupError("资料源不存在或已移入回收站")
+            if target_group is not None:
+                exists = conn.execute("SELECT 1 FROM source_groups WHERE id=?", (target_group,)).fetchone()
+                if not exists:
+                    raise LookupError("目标书架不存在")
+            conn.execute(
+                "UPDATE sources SET group_id=?, updated_at=? WHERE id=?",
+                (target_group, now, source_id),
+            )
+            updated = conn.execute(
+                "SELECT payload, archived, archived_at, group_id, pinned, pinned_at FROM sources WHERE id=?",
+                (source_id,),
+            ).fetchone()
+        return self._source_row(updated)
 
     def set_archived(self, source_id: str, archived: bool) -> None:
         now = utc_now()

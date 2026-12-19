@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { ContentPage, ImportMetrics, ImportTask, SourceConfig, SourceInput } from '../types/library'
+import type { ContentPage, ImportMetrics, ImportTask, SourceConfig, SourceGroup, SourceInput } from '../types/library'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
 import { useConfirm } from '../composables/useConfirm'
 import SourceManager from './SourceManager.vue'
@@ -12,6 +12,7 @@ export type ManagerTab = 'sources' | 'tasks' | 'trash' | 'diagnostics' | 'mcp'
 
 const props = defineProps<{
   sources: SourceConfig[]
+  groups?: SourceGroup[]
   sourceTrash: SourceConfig[]
   chapterTrash: ContentPage[]
   tasks: ImportTask[]
@@ -21,6 +22,11 @@ const props = defineProps<{
   isBusy: (sourceId: string) => boolean
   error: string
   saveSource: (input: SourceInput, source?: SourceConfig) => Promise<void>
+  createGroup?: (name: string) => Promise<SourceGroup>
+  renameGroup?: (id: string, name: string) => Promise<SourceGroup>
+  deleteGroup?: (id: string) => Promise<{ id: string; ungroupedCount: number }>
+  togglePinSource?: (id: string, pinned: boolean) => Promise<SourceConfig>
+  moveSourceToGroup?: (id: string, groupId: string | null) => Promise<SourceConfig>
   convertSources?: string[]
   uploadFiles?: (files: File[], target: 'html' | 'md' | ((file: File) => 'html' | 'md')) => Promise<ImportTask[]>
   clearingTasks?: boolean
@@ -267,10 +273,16 @@ defineExpose({ open, close })
         <SourceManager
           v-if="tab === 'sources'"
           :sources="sources"
+          :groups="groups"
           :tasks="tasks"
           :active-id="activeId"
           :is-busy="isBusy"
           :save-source="saveSource"
+          :create-group="createGroup"
+          :rename-group="renameGroup"
+          :delete-group="deleteGroup"
+          :toggle-pin-source="togglePinSource"
+          :move-source-to-group="moveSourceToGroup"
           :convert-sources="convertSources"
           :upload-files="uploadFiles"
           @select="emit('select', $event)"
