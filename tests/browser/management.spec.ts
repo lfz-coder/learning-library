@@ -306,46 +306,128 @@ test('library manager dialog and tab bar keep identical height and top position 
   await expect(dialog.getByRole('tab', { name: /导入任务/ })).toHaveAttribute('aria-selected', 'true')
 })
 
-test('diagnostics distinguish automatic browser fallback from errors and preserve details', async ({ page }) => {
+test('diagnostics distinguish automatic browser fallback from errors and preserve collapsible details', async ({ page }) => {
   const url = 'https://example.org/' + 'path/'.repeat(80)
   const entries = [
     { id: 1, level: 'info', code: 'browser_fallback', message: 'HTTP 521：' + url, created_at: '2026-01-01T00:00:00Z' },
     { id: 2, level: 'error', code: 'unexpected_code', message: '原始错误信息', created_at: '2026-01-03T00:00:00Z' },
     { id: 3, level: 'warning', code: 'fetch_retry', message: 'timeout', created_at: '2026-01-02T00:00:00Z' },
   ]
+  const tasks = [
+    { id: 'done-task', sourceId: 'd2l-zh', status: 'succeeded', progress: 100, updatedAt: '2026-01-02T00:00:00Z' },
+    { id: 'active-task', sourceId: 'running-source', status: 'running', progress: 62, updatedAt: '2026-01-03T00:00:00Z' },
+  ]
   await page.route('**/api/diagnostics', route => route.fulfill({ json: entries }))
-  await page.route('**/api/metrics', route => route.fulfill({ json: { queueDepth: 0, workers: 2, errors: 0, tasks: 1 } }))
-  await page.route('**/api/import', route => route.fulfill({ json: [
-    { id: 'fixture', sourceId: 'd2l-zh', status: 'succeeded', progress: 100, updatedAt: '2026-01-02T00:00:00Z' },
-  ] }))
+  await page.route('**/api/metrics', route => route.fulfill({ json: { queueDepth: 1, workers: 2, errors: 0, tasks: 2 } }))
+  await page.route('**/api/import', route => route.fulfill({ json: tasks }))
   await page.goto('/')
   await page.getByRole('button', { name: '资料管理' }).click()
   const open = () => page.getByRole('tab', { name: /运行诊断/ }).click()
   await open()
+
   const panel = page.locator('.admin-panel')
-  await expect(panel).toContainText('动手学深度学习')
-  await expect(panel.locator('progress')).toHaveAttribute('value', '100')
-  const records = panel.locator('article:has(details)')
-  await expect(records.locator('strong')).toHaveText(['发生未识别的错误', '请求遇阻，已安排重试', '已自动切换到浏览器'])
+  await expect(panel.locator('.overview')).toContainText('导入进行中')
+  await expect(panel.locator('.overview-metrics')).toContainText('排队中')
+  await expect(panel.locator('.overview-metrics')).toContainText('并发上限')
+  await expect(panel.locator('.overview-metrics')).toContainText('历史错误')
+  await expect(panel.locator('.overview-metrics')).toContainText('任务总数')
+
+  // Completed task hides 100% progress bar; non-completed task shows slender progress bar + percentage
+  const doneTask = panel.locator('.task-item').filter({ hasText: '动手学深度学习' })
+  await expect(doneTask).toBeVisible()
+  await expect(doneTask.locator('[role="progressbar"]')).toHaveCount(0)
+  await expect(doneTask).not.toContainText('100%')
+
+  const activeTask = panel.locator('.task-item').filter({ hasText: 'running-source' })
+  await expect(activeTask.locator('[role="progressbar"]')).toHaveAttribute('aria-valuenow', '62')
+  await expect(activeTask).toContainText('62%')
+
+  // Diagnostic records are sorted newest-first and collapse advice/URL/raw details by default
+  const records = panel.locator('.diag-entry')
+  await expect(records.locator('.diag-title')).toHaveText(['发生未识别的错误', '请求遇阻，已安排重试', '已自动切换到浏览器'])
+  await expect(records.first().locator('.diag-raw')).toBeHidden()
+  await expect(records.last().locator('.diag-advice')).toBeHidden()
+  await expect(records.last().locator('.diag-url')).toBeHidden()
+
+  // Clicking summary expands explanation, URL, and raw error details
   await records.first().locator('summary').click()
   await expect(records.first().getByText('unexpected_code · 原始错误信息')).toBeVisible()
-  const address = records.last().locator('summary')
-  await expect(address).toHaveAttribute('title', url)
-  expect(await address.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
-  await address.click()
-  await expect(records.last().locator('details div').first()).toHaveText(url)
+
+  await records.last().locator('summary').click()
+  await expect(records.last().locator('.diag-advice')).toBeVisible()
+  await expect(records.last().locator('.diag-url')).toHaveAttribute('title', url)
+  await expect(records.last().locator('.diag-url')).toHaveText(url)
+
+  // Segmented filter capsule switches between all and warnings/errors only
   await panel.getByRole('button', { name: /仅告警与错误/ }).click()
   await expect(records).toHaveCount(2)
+  await panel.getByRole('button', { name: /全部/ }).click()
+  await expect(records).toHaveCount(3)
+
+  // When only browser_fallback info remains and all tasks succeeded, overview reports healthy
+  tasks.splice(1)
   entries.splice(1)
+  await page.route('**/api/metrics', route => route.fulfill({ json: { queueDepth: 0, workers: 2, errors: 0, tasks: 1 } }))
   await page.getByRole('tab', { name: /资料源/ }).click()
   await open()
-  await expect(panel).toContainText('当前无需处理')
+  await expect(panel.locator('.overview')).toContainText('当前无需处理')
   await panel.getByRole('button', { name: /仅告警与错误/ }).click()
   await expect(panel).toContainText('最近记录中没有告警或错误')
+
   entries.length = 0
   await page.getByRole('tab', { name: /资料源/ }).click()
   await open()
   await expect(panel).toContainText('暂无诊断记录')
+})
+
+test('diagnostics adapt across all 12 themes with borderless soft cards and independent scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const themes = ['light', 'eink', 'paper', 'mist', 'sage', 'rose', 'sepia', 'forest', 'dark', 'mocha', 'midnight', 'dusk']
+  const manyTasks = Array.from({ length: 10 }, (_, i) => ({
+    id: `t-${i}`,
+    sourceId: i === 0 ? 'running-src' : `source-${i}`,
+    status: i === 0 ? 'running' : i === 1 ? 'failed' : 'succeeded',
+    progress: i === 0 ? 45 : i === 1 ? 20 : 100,
+    updatedAt: `2026-01-${String(10 + i).padStart(2, '0')}T08:00:00Z`,
+  }))
+  const manyEntries = Array.from({ length: 18 }, (_, i) => ({
+    id: i + 1,
+    level: i % 4 === 0 ? 'error' : i % 3 === 0 ? 'warning' : 'info',
+    code: i % 4 === 0 ? 'page_failed' : i % 3 === 0 ? 'fetch_retry' : 'browser_fallback',
+    message: `detail ${i + 1} https://example.org/doc/${i + 1}`,
+    created_at: `2026-01-${String(10 + i).padStart(2, '0')}T09:00:00Z`,
+  }))
+  await page.route('**/api/import', route => route.fulfill({ json: manyTasks }))
+  await page.route('**/api/diagnostics', route => route.fulfill({ json: manyEntries }))
+  await page.route('**/api/metrics', route => route.fulfill({ json: { queueDepth: 1, workers: 2, errors: 3, tasks: manyTasks.length } }))
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料管理' }).click()
+  const dialog = page.getByRole('dialog', { name: '资料管理' })
+  await dialog.getByRole('tab', { name: /运行诊断/ }).click()
+  await expect(dialog.locator('.diag-entry')).toHaveCount(18)
+
+  for (const theme of themes) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t }, theme)
+    const styles = await dialog.evaluate(el => {
+      const overview = getComputedStyle(el.querySelector('.overview')!)
+      const card = getComputedStyle(el.querySelector('.diag-card')!)
+      const scroll = el.querySelectorAll<HTMLElement>('.diag-scroll')[1]
+      const scrollStyle = getComputedStyle(scroll)
+      return {
+        overviewBorder: overview.borderTopWidth,
+        cardBorder: card.borderTopWidth,
+        cardBg: card.backgroundColor,
+        overflowY: scrollStyle.overflowY,
+        canScroll: scroll.scrollHeight > scroll.clientHeight,
+      }
+    })
+    expect(styles.overviewBorder, `theme ${theme} overview border`).toBe('0px')
+    expect(styles.cardBorder, `theme ${theme} card border`).toBe('0px')
+    expect(styles.cardBg, `theme ${theme} card bg`).not.toBe('rgba(0, 0, 0, 0)')
+    expect(styles.overflowY, `theme ${theme} scroll`).toBe('auto')
+    expect(styles.canScroll, `theme ${theme} independent scroll`).toBe(true)
+  }
 })
 
 test('diagnostics prioritize the latest task for each source over past failures', async ({ page }) => {

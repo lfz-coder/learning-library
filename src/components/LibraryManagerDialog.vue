@@ -256,7 +256,7 @@ defineExpose({ open, close })
         </button>
       </div>
 
-      <div class="dialog-body">
+      <div class="dialog-body" :class="{ 'is-diagnostics': tab === 'diagnostics' }">
         <p v-if="error" role="alert">{{ error }}</p>
 
         <!-- Tab 1: Sources -->

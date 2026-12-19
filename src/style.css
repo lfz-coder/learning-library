@@ -4757,6 +4757,12 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   align-content: start;
   gap: 16px;
 }
+.dialog-body.is-diagnostics {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 18px 22px 20px;
+}
 
 /* Source Manager Cards */
 .source-manager { display: grid; gap: 14px; }
@@ -4951,11 +4957,13 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   opacity: 1;
 }
 
-.metric-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-.metric-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--bg); display: grid; gap: 2px; }
-.metric-card b { font-size: 22px; color: var(--ink-strong); }
-.metric-card span { font-size: 12px; color: var(--muted); }
-.admin-columns { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 16px; }
+.admin-columns {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  gap: 20px;
+}
 
 /* Confirm Dialog & Toast Stack */
 .confirm-dialog {
@@ -5756,8 +5764,9 @@ button:active:not(:disabled) {
   }
   .reading-main { padding: 16px 18px 56px; }
   .chapter-editor { padding: 14px 14px 48px; }
-  .editor-meta, .editor-split.with-preview, .source-form-grid, .admin-columns, .chapter-pager { grid-template-columns: 1fr; }
-  .metric-grid { grid-template-columns: repeat(2, 1fr); }
+  .editor-meta, .editor-split.with-preview, .source-form-grid, .chapter-pager { grid-template-columns: 1fr; }
+  .admin-columns { grid-template-columns: 1fr; flex: none; }
+  .dialog-body.is-diagnostics { overflow-y: auto; padding: 16px; }
   .snapshot { font-size: calc(var(--text-size) - 0.5px); line-height: 1.8; }
   .snapshot .d2l-hero { display: block; }
   .snapshot .d2l-hero-cover { max-width: 176px; margin: 16px auto; }
