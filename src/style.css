@@ -5644,7 +5644,7 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 /* Command Dictionary Modal */
 .dict-cats { display: flex; flex-wrap: wrap; gap: 6px; }
 .dict-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px; }
-.dict-card {
+.dict-grid .dict-card {
   position: relative;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -5655,7 +5655,7 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   gap: 8px;
   transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
-.dict-card:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+.dict-grid .dict-card:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-sm); }
 .dict-card-preview {
   min-height: 40px;
   display: flex;
@@ -8500,7 +8500,7 @@ button:active:not(:disabled) {
   color: var(--accent-hover, var(--accent));
 }
 
-.dict-card {
+aside.dict-card {
   position: fixed;
   z-index: 65;
   width: min(324px, calc(100vw - 24px));
@@ -8905,7 +8905,7 @@ button:active:not(:disabled) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dict-card,
+  aside.dict-card,
   .dict-wave i,
   .dict-skel-line {
     animation: none;

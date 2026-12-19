@@ -51,7 +51,7 @@ const savingShelf = ref(false)
 
 const renamingShelfId = ref<string | null>(null)
 const renameShelfName = ref('')
-const renameShelfInput = ref<HTMLInputElement>()
+const renameShelfInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
 
 const deletingShelfId = ref<string | null>(null)
 const busyPinId = ref<string | null>(null)
@@ -61,13 +61,21 @@ const groupMap = computed(() => new Map(props.groups.map(g => [g.id, g])))
 watch(
   () => props.groups,
   next => {
+    const ids = new Set(next.map(g => g.id))
     if (
       selectedShelf.value !== 'all' &&
       selectedShelf.value !== 'pinned' &&
       selectedShelf.value !== 'ungrouped' &&
-      !next.some(g => g.id === selectedShelf.value)
+      !ids.has(selectedShelf.value)
     ) {
       selectedShelf.value = 'all'
+    }
+    if (renamingShelfId.value && !ids.has(renamingShelfId.value)) {
+      renamingShelfId.value = null
+      renameShelfName.value = ''
+    }
+    if (deletingShelfId.value && !ids.has(deletingShelfId.value)) {
+      deletingShelfId.value = null
     }
   },
 )
@@ -129,8 +137,9 @@ async function startRenameShelf(group: SourceGroup) {
   renamingShelfId.value = group.id
   renameShelfName.value = group.name
   await nextTick()
-  renameShelfInput.value?.focus()
-  renameShelfInput.value?.select()
+  const inputEl = Array.isArray(renameShelfInput.value) ? renameShelfInput.value[0] : renameShelfInput.value
+  inputEl?.focus()
+  inputEl?.select()
 }
 
 function cancelRenameShelf() {
@@ -331,7 +340,7 @@ async function onBackupFilePicked(event: Event) {
     }
     const ok = await confirm({
       title: '从 JSON 备份恢复',
-      message: `即将恢复：${srcCount} 个资料源、${archivedCount} 个回收站资料源、${chCount} 篇章节改动、${stateCount} 条笔记与进度、${noteCount} 条原文便利贴。同 ID 的资料源、章节改动、笔记与进度会被备份内容覆盖，其他已有资料保持不变。确定继续吗？`,
+      message: `即将恢复：${groupCount ? `${groupCount} 个书架分组、` : ''}${srcCount} 个资料源、${archivedCount} 个回收站资料源、${chCount} 篇章节改动、${stateCount} 条笔记与进度、${noteCount} 条原文便利贴。同 ID 的资料源、章节改动、笔记与进度会被备份内容覆盖，其他已有资料保持不变。确定继续吗？`,
       confirmText: '确认恢复',
     })
     if (!ok) return
@@ -345,7 +354,7 @@ async function onBackupFilePicked(event: Event) {
     if (!res.ok) throw new Error(result?.error || '恢复失败')
     const r = result?.restored ?? {}
     showToast(
-      `恢复成功：${r.sources ?? 0} 个资料源、${r.chapters ?? 0} 篇章节、${r.states ?? 0} 条笔记与进度、${r.notes ?? 0} 条便利贴`,
+      `恢复成功：${r.groups ? `${r.groups} 个书架、` : ''}${r.sources ?? 0} 个资料源、${r.chapters ?? 0} 篇章节、${r.states ?? 0} 条笔记与进度、${r.notes ?? 0} 条便利贴`,
       'success',
     )
     emit('restored')
@@ -471,7 +480,7 @@ watch(
     matches.value
       .map(
         s =>
-          `${s.id}\0${s.name}\0${s.description ?? ''}\0${s.homepage ?? ''}\0${s.groupId ?? ''}\0${s.pinned ? 1 : 0}\0${props.isBusy(s.id) ? 1 : 0}`,
+          `${s.id}\0${s.name}\0${s.description ?? ''}\0${s.homepage ?? ''}\0${s.groupId ?? ''}\0${sourceGroup(s)?.name ?? ''}\0${s.pinned ? 1 : 0}\0${isImported(s) ? 1 : 0}\0${props.isBusy(s.id) ? 1 : 0}`,
       )
       .join('\n'),
   () => {

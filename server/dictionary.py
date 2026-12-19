@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import re
 import sqlite3
 import ssl
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -62,9 +64,9 @@ _POS_NORMALIZE = {
 
 def clean_query(raw: str) -> str:
     """Trim surrounding punctuation/quotes and normalize internal whitespace."""
-    if not raw:
+    if not isinstance(raw, str) or not raw:
         return ""
-    text = raw.replace("\u2019", "'").replace("\u2018", "'").replace("\u00a0", " ")
+    text = raw[:512].replace("\u2019", "'").replace("\u2018", "'").replace("\u00a0", " ")
     text = _EDGE_TRIM_RE.sub("", text)
     text = _WHITESPACE_RE.sub(" ", text).strip()
     return text
@@ -238,10 +240,38 @@ def _looks_like_audio(data: bytes, content_type: str) -> bool:
 class DictionaryService:
     """Offline ECDICT lookup service with cached US/UK pronunciation audio proxy."""
 
-    def __init__(self, data_dir: Path, db_path: Path | None = None, audio_cache_dir: Path | None = None) -> None:
+    DEFAULT_MAX_AUDIO_CACHE_FILES = 500
+    DEFAULT_MAX_AUDIO_CACHE_BYTES = 50 * 1024 * 1024
+
+    def __init__(
+        self,
+        data_dir: Path,
+        db_path: Path | None = None,
+        audio_cache_dir: Path | None = None,
+        *,
+        max_audio_cache_files: int | None = None,
+        max_audio_cache_bytes: int | None = None,
+    ) -> None:
         self.data_dir = Path(data_dir)
         self._explicit_db_path = Path(db_path) if db_path else None
         self.audio_cache_dir = Path(audio_cache_dir) if audio_cache_dir else self.data_dir / "dict-audio-cache"
+        self.max_audio_cache_files = max(
+            1,
+            int(
+                max_audio_cache_files
+                if max_audio_cache_files is not None
+                else os.environ.get("LEARNING_DICT_AUDIO_CACHE_MAX_FILES", self.DEFAULT_MAX_AUDIO_CACHE_FILES)
+            ),
+        )
+        self.max_audio_cache_bytes = max(
+            1024,
+            int(
+                max_audio_cache_bytes
+                if max_audio_cache_bytes is not None
+                else os.environ.get("LEARNING_DICT_AUDIO_CACHE_MAX_BYTES", self.DEFAULT_MAX_AUDIO_CACHE_BYTES)
+            ),
+        )
+        self._cache_lock = threading.Lock()
 
     @property
     def db_path(self) -> Path:
@@ -431,15 +461,63 @@ class DictionaryService:
                 "lemmaHint": None,
                 "message": msg,
             }
+        except sqlite3.Error:
+            return {
+                "found": False,
+                "available": False,
+                "query": cleaned,
+                "word": cleaned,
+                "isPhrase": is_phrase,
+                "phonetic": "",
+                "meanings": [],
+                "tags": [],
+                "lemma": None,
+                "lemmaHint": None,
+                "message": "离线词典库读取失败，可直接点击下方按钮朗读（请检查或重新初始化 ecdict.db）",
+            }
         finally:
             conn.close()
+
+    def _prune_audio_cache(self) -> None:
+        """Keep audio cache within configured file count and byte budgets (evict oldest mtime first)."""
+        with self._cache_lock:
+            if not self.audio_cache_dir.is_dir():
+                return
+            entries: list[tuple[float, int, Path]] = []
+            total_bytes = 0
+            try:
+                for p in self.audio_cache_dir.iterdir():
+                    if not p.is_file() or p.suffix != ".mp3":
+                        continue
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    entries.append((st.st_mtime, st.st_size, p))
+                    total_bytes += st.st_size
+            except OSError:
+                return
+            if len(entries) <= self.max_audio_cache_files and total_bytes <= self.max_audio_cache_bytes:
+                return
+            entries.sort(key=lambda item: item[0])
+            remaining_count = len(entries)
+            for _mtime, size, path in entries:
+                if remaining_count <= self.max_audio_cache_files and total_bytes <= self.max_audio_cache_bytes:
+                    break
+                try:
+                    path.unlink(missing_ok=True)
+                    remaining_count -= 1
+                    total_bytes -= size
+                except OSError:
+                    continue
 
     def get_audio(self, raw_word: str, accent: str = "us", *, timeout: float = 2.5) -> tuple[bytes, str, bool] | None:
         """Return (audio_bytes, content_type, from_cache) or None if unavailable."""
         cleaned = clean_query(raw_word)
         if not cleaned or len(cleaned) > 60 or not _AUDIO_VALID_RE.match(cleaned):
             return None
-        norm_accent = "uk" if (accent or "").strip().lower() in ("uk", "gb", "en-gb") else "us"
+        accent_str = accent if isinstance(accent, str) else "us"
+        norm_accent = "uk" if accent_str.strip().lower() in ("uk", "gb", "en-gb") else "us"
         key = hashlib.sha256(f"{norm_accent}:{cleaned.lower()}".encode("utf-8")).hexdigest()[:32]
         cache_file = self.audio_cache_dir / f"{norm_accent}_{key}.mp3"
 
@@ -447,6 +525,10 @@ class DictionaryService:
             try:
                 cached = cache_file.read_bytes()
                 if len(cached) >= 200:
+                    try:
+                        os.utime(cache_file, None)
+                    except OSError:
+                        pass
                     return cached, "audio/mpeg", True
             except OSError:
                 pass
@@ -470,21 +552,27 @@ class DictionaryService:
                     return None
                 content_type = resp.headers.get("Content-Type", "audio/mpeg")
                 data = resp.read(512 * 1024)
-        except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError):
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ssl.SSLError):
             return None
 
         if not _looks_like_audio(data, content_type):
             return None
 
+        tmp_path: Path | None = None
         try:
             self.audio_cache_dir.mkdir(parents=True, exist_ok=True)
             fd, tmp_name = tempfile.mkstemp(prefix=".audio-", suffix=".tmp", dir=str(self.audio_cache_dir))
-            try:
-                os.write(fd, data)
-            finally:
-                os.close(fd)
-            Path(tmp_name).replace(cache_file)
+            tmp_path = Path(tmp_name)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            tmp_path.replace(cache_file)
+            tmp_path = None
+            self._prune_audio_cache()
         except OSError:
-            pass
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
         return data, "audio/mpeg", False

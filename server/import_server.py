@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import mimetypes
 import os
 import select
 import socket
@@ -17,6 +16,7 @@ from .asset_upload import (
     AssetUploadError,
     MAX_JSON_ASSET_BYTES,
     MAX_MULTIPART_BYTES,
+    MIME_TO_EXT,
     parse_json_upload,
     parse_multipart_upload,
     save_source_asset,
@@ -597,7 +597,10 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                         anchor = note.get("anchor")
                         if isinstance(anchor, dict):
-                            anchor = json.dumps(anchor, ensure_ascii=False, sort_keys=True)
+                            try:
+                                anchor = STORE._encode_anchor(anchor)
+                            except ValueError:
+                                anchor = json.dumps(anchor, ensure_ascii=False)
                         try:
                             color = normalize_note_color(note.get("color"))
                         except ValueError:
@@ -635,12 +638,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"restored": counts})
             if self.path == "/api/media":
                 raw = data["data"]
+                if not isinstance(raw, str) or not raw.strip():
+                    raise ValueError("上传数据不能为空")
                 header, encoded = raw.split(",", 1) if raw.startswith("data:") else ("", raw)
-                content_type = data.get("contentType") or header[5:].split(";", 1)[0] or "application/octet-stream"
+                content_type = (
+                    str(data.get("contentType") or header[5:].split(";", 1)[0] or "application/octet-stream")
+                    .split(";", 1)[0]
+                    .strip()
+                    .lower()
+                )
+                ext = MIME_TO_EXT.get(content_type)
+                if not ext:
+                    if content_type in ("application/octet-stream", "binary/octet-stream"):
+                        ext = ".bin"
+                    else:
+                        return self.send_json(415, {"error": f"不支持的媒体类型：{content_type}"})
                 binary = base64.b64decode(encoded)
                 checksum = hashlib.sha256(binary).hexdigest()
                 media_id = f"media-{checksum[:20]}"
-                ext = mimetypes.guess_extension(content_type) or ".bin"
                 relative = f"_media/{media_id}{ext}"
                 target = ROOT / "_media" / f"{media_id}{ext}"
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -819,11 +834,12 @@ class Handler(BaseHTTPRequestHandler):
             params = dict(parse_qsl(query))
             self.send_json(200, STORE.list_diagnostics(params.get("taskId")))
             return
-        if self.path.startswith("/api/pages/") and self.path.endswith("/versions"):
-            parts = self.path.split("/")
-            source_id, page_id = unquote(parts[3]), unquote(parts[4])
-            self.send_json(200, STORE.list_versions(source_id, page_id))
-            return
+        if path_only.startswith("/api/pages/") and path_only.endswith("/versions"):
+            parts = [unquote(p) for p in path_only.strip("/").split("/")]
+            if len(parts) == 5 and parts[:2] == ["api", "pages"] and parts[4] == "versions":
+                source_id, page_id = parts[2], parts[3]
+                self.send_json(200, STORE.list_versions(source_id, page_id))
+                return
         if self.path == "/api/sources":
             def has_local_copy(source_id: str) -> bool:
                 if (CHAPTERS.root / source_id / "manifest.json").is_file():
@@ -831,13 +847,22 @@ class Handler(BaseHTTPRequestHandler):
                 return source_id == "d2l-zh" and (CHAPTERS.root / "d2l" / "manifest.json").is_file()
             self.send_json(200, [{**s, "imported": has_local_copy(s["id"])} for s in STORE.list_sources()])
             return
-        if self.path == "/api/backup":
-            with STORE.db() as conn:
+        if path_only == "/api/backup":
+            with STORE.lock, STORE.db() as conn:
+                group_rows = conn.execute(
+                    "SELECT id, name, sort_order, created_at, updated_at FROM source_groups ORDER BY sort_order ASC, created_at ASC"
+                ).fetchall()
+                active_rows = conn.execute(
+                    "SELECT payload, archived_at, group_id, pinned, pinned_at FROM sources WHERE archived=0 ORDER BY created_at"
+                ).fetchall()
+                archived_rows = conn.execute(
+                    "SELECT payload, archived_at, group_id, pinned, pinned_at FROM sources WHERE archived=1 ORDER BY created_at"
+                ).fetchall()
                 payload = {
                     "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "sourceGroups": STORE.list_source_groups(),
-                    "sources": STORE.list_sources(archived=False),
-                    "archivedSources": STORE.list_sources(archived=True),
+                    "sourceGroups": [STORE._group_row(r) for r in group_rows],
+                    "sources": [STORE._source_row(r, include_archived_at=False) for r in active_rows],
+                    "archivedSources": [STORE._source_row(r, include_archived_at=True) for r in archived_rows],
                     "chapterEdits": [dict(r) for r in conn.execute("SELECT * FROM chapter_edits").fetchall()],
                     "readingStates": [dict(r) for r in conn.execute("SELECT * FROM reading_states").fetchall()],
                     "notes": [dict(r) for r in conn.execute("SELECT * FROM notes").fetchall()],
@@ -881,12 +906,6 @@ class Handler(BaseHTTPRequestHandler):
         if self.handle_import("PUT"):
             return
         if manage(self, "PUT", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
-            return
-        if self.path == "/api/diagnostics" or self.path.startswith("/api/diagnostics?"):
-            query = self.path.split("?", 1)[1] if "?" in self.path else ""
-            params = dict(parse_qsl(query))
-            cleared = STORE.clear_diagnostics(params.get("taskId"))
-            self.send_json(200, {"cleared": cleared})
             return
         if self.path.startswith("/api/notes/"):
             note_id = unquote(self.path.removeprefix("/api/notes/").partition("?")[0])

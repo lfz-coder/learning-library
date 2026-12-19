@@ -747,11 +747,18 @@ test('shelf groups CRUD, pin/unpin, move to shelf, source switcher grouping & cr
   await sidebar.getByRole('button', { name: '创建', exact: true }).click()
   await expect(sidebar.locator('.shelf-row', { hasText: '系统编程' })).toBeVisible()
 
-  // Rename shelf inline
+  // Rename shelf inline (guard against v-for array ref focus TypeError)
+  const renameErrors: string[] = []
+  const onPageError = (err: Error) => renameErrors.push(err.message)
+  page.on('pageerror', onPageError)
   const sysRow = sidebar.locator('.shelf-row', { hasText: '系统编程' })
   await sysRow.hover()
   await sysRow.getByRole('button', { name: '重命名「系统编程」' }).click()
-  await sidebar.getByLabel('重命名书架').fill('系统与工程')
+  const renameInput = sidebar.getByLabel('重命名书架')
+  await expect(renameInput).toBeFocused()
+  expect(renameErrors).toEqual([])
+  page.off('pageerror', onPageError)
+  await renameInput.fill('系统与工程')
   await sidebar.getByRole('button', { name: '保存', exact: true }).click()
   await expect(sidebar.locator('.shelf-row', { hasText: '系统与工程' })).toBeVisible()
 

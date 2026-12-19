@@ -96,11 +96,25 @@ def _source_request(method, tail, handler, store, imports, trash_cleaner=None):
         source = SourceConfig.from_dict(raw_source)
         if tail and tail[0] != source.id:
             raise LookupError("资料源不存在")
-        imports.save_source(source, edit=bool(tail))
+        target_group_id: str | None = None
+        should_pin = False
         if not tail and isinstance(raw_source, dict):
-            if raw_source.get("groupId"):
-                store.set_source_group(source.id, raw_source.get("groupId"))
-            if raw_source.get("pinned") is True:
+            if "groupId" in raw_source and raw_source.get("groupId") is not None:
+                raw_gid = raw_source.get("groupId")
+                if not isinstance(raw_gid, str):
+                    raise ValueError("书架 ID 应为文本或空")
+                target_group_id = raw_gid.strip() or None
+                if target_group_id is not None and not store.get_source_group(target_group_id):
+                    raise LookupError("目标书架不存在")
+            if "pinned" in raw_source and raw_source.get("pinned") is not None:
+                if not isinstance(raw_source.get("pinned"), bool):
+                    raise ValueError("pinned 参数应为布尔值")
+                should_pin = raw_source.get("pinned") is True
+        imports.save_source(source, edit=bool(tail))
+        if not tail:
+            if target_group_id is not None:
+                store.set_source_group(source.id, target_group_id)
+            if should_pin:
                 store.set_source_pinned(source.id, True)
         invalidate_source_frameworks_cache(source.id)
         saved = store.get_source(source.id) or source.as_dict()

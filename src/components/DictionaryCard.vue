@@ -117,7 +117,8 @@ function checkScrollOverflow() {
 
 async function fetchEntry(q: string) {
   abortController?.abort()
-  abortController = new AbortController()
+  const controller = new AbortController()
+  abortController = controller
   loading.value = true
   error.value = ''
   copied.value = false
@@ -126,17 +127,22 @@ async function fetchEntry(q: string) {
   playingAccent.value = null
 
   try {
-    const res = await lookupDictionary(q, abortController.signal)
+    const res = await lookupDictionary(q, controller.signal)
+    if (abortController !== controller) return
     entry.value = res
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') return
+    if (abortController !== controller || (err instanceof DOMException && err.name === 'AbortError')) return
     error.value = err instanceof Error ? err.message : '查词失败，请稍后重试'
     entry.value = null
   } finally {
-    loading.value = false
-    await nextTick()
-    updatePosition()
-    checkScrollOverflow()
+    if (abortController === controller) {
+      loading.value = false
+      await nextTick()
+      if (abortController === controller) {
+        updatePosition()
+        checkScrollOverflow()
+      }
+    }
   }
 }
 

@@ -171,7 +171,10 @@ test('smart editor auto-pairs $, upgrades $$, completes \\LaTeX with live previe
   await dict.getByPlaceholder('例如：交叉熵损失').fill('交叉熵损失')
   await dict.getByPlaceholder('-\\sum_i y_i \\log \\hat{y}_i').fill('-\\sum_i y_i \\log \\hat{y}_i')
   await dict.getByRole('button', { name: '保存到字典' }).click()
-  await dict.locator('.dict-card').filter({ hasText: '交叉熵损失' }).click()
+  const customCard = dict.locator('.dict-card').filter({ hasText: '交叉熵损失' })
+  // Regression guard: English dictionary popover `.dict-card` must not override Command Dictionary grid cards to position: fixed
+  await expect(customCard).toHaveCSS('position', 'relative')
+  await customCard.click()
   await expect(dict).not.toBeVisible()
   await expect(body).toContainText('-\\sum_i y_i \\log \\hat{y}_i')
 })

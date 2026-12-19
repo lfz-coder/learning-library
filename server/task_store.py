@@ -420,9 +420,9 @@ class TaskStore:
             if not row["archived"]:
                 raise ValueError("请先将资料源移入回收站后再彻底删除")
             task_ids = [r[0] for r in conn.execute("SELECT id FROM import_tasks WHERE source_id=?", (source_id,)).fetchall()]
-            if task_ids:
-                placeholders = ",".join("?" * len(task_ids))
-                conn.execute(f"DELETE FROM diagnostics WHERE task_id IN ({placeholders})", task_ids)
+            for batch in _chunked(task_ids):
+                placeholders = ",".join("?" * len(batch))
+                conn.execute(f"DELETE FROM diagnostics WHERE task_id IN ({placeholders})", batch)
             conn.execute("DELETE FROM import_tasks WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM chapter_edits WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM notes WHERE source_id=?", (source_id,))
@@ -831,31 +831,32 @@ class TaskStore:
             return self._note_row(row)
 
     def update_note(self, note_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-        with self.lock, self.db() as conn:
-            row = conn.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
-            if not row:
-                raise LookupError("标注不存在")
-            expected = changes.get("previousUpdate")
-            if expected is not None and row["updated_at"] != expected:
-                raise NoteConflict("便利贴已在其他窗口更新或删除，请复制草稿并刷新。")
-            current = self._note_row(row)
-            merged = {
-                **current,
-                "id": note_id,
-                "source_id": current["source_id"],
-                "page_id": current["page_id"],
-                "page_title": changes["page_title"] if "page_title" in changes else current["page_title"],
-                "quote": changes["quote"] if "quote" in changes else current["quote"],
-                "content": changes["content"] if "content" in changes else current["content"],
-                "color": changes["color"] if "color" in changes else current["color"],
-                "style": changes["style"] if "style" in changes else current["style"],
-                "tags": changes["tags"] if "tags" in changes else current["tags"],
-                "cloze": changes["cloze"] if "cloze" in changes else current["cloze"],
-                "anchor": changes["anchor"] if "anchor" in changes else current["anchor"],
-                "created_at": current["created_at"],
-                "updated_at": changes.get("updated_at") or utc_now(),
-            }
-        return self.save_note(merged)
+        with self.lock:
+            with self.db() as conn:
+                row = conn.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
+                if not row:
+                    raise LookupError("标注不存在")
+                expected = changes.get("previousUpdate")
+                if expected is not None and row["updated_at"] != expected:
+                    raise NoteConflict("便利贴已在其他窗口更新或删除，请复制草稿并刷新。")
+                current = self._note_row(row)
+                merged = {
+                    **current,
+                    "id": note_id,
+                    "source_id": current["source_id"],
+                    "page_id": current["page_id"],
+                    "page_title": changes["page_title"] if "page_title" in changes else current["page_title"],
+                    "quote": changes["quote"] if "quote" in changes else current["quote"],
+                    "content": changes["content"] if "content" in changes else current["content"],
+                    "color": changes["color"] if "color" in changes else current["color"],
+                    "style": changes["style"] if "style" in changes else current["style"],
+                    "tags": changes["tags"] if "tags" in changes else current["tags"],
+                    "cloze": changes["cloze"] if "cloze" in changes else current["cloze"],
+                    "anchor": changes["anchor"] if "anchor" in changes else current["anchor"],
+                    "created_at": current["created_at"],
+                    "updated_at": changes.get("updated_at") or utc_now(),
+                }
+            return self.save_note(merged)
 
     def delete_note(self, note_id: str) -> None:
         with self.lock, self.db() as conn:

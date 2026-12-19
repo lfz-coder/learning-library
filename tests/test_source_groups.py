@@ -248,6 +248,81 @@ class SourceGroupsApiTests(unittest.TestCase):
         self.assertEqual(sources_restored[0]["groupId"], shelf_id)
         self.assertTrue(sources_restored[0]["pinned"])
 
+    def test_post_source_invalid_group_does_not_create_orphan(self):
+        status, err = self.request_json(
+            "POST",
+            "/api/sources",
+            {
+                "source": {
+                    "id": "orphan-check",
+                    "name": "Orphan Check",
+                    "homepage": "",
+                    "kind": "book",
+                    "groupId": "group-does-not-exist",
+                }
+            },
+        )
+        self.assertEqual(status, 404)
+        self.assertIn("不存在", err.get("error", ""))
+        self.assertIsNone(self.store.get_source("orphan-check"))
+
+    def test_http_hardening_media_pages_and_diagnostics_put(self):
+        import base64
+
+        # POST /api/media rejects HTML upload with 415
+        html_b64 = base64.b64encode(b"<script>alert(1)</script>").decode("ascii")
+        status, _ = self.request_json(
+            "POST",
+            "/api/media",
+            {"data": f"data:text/html;base64,{html_b64}", "contentType": "text/html"},
+        )
+        self.assertEqual(status, 415)
+
+        # Malformed /api/pages/versions returns 404 instead of 500
+        status, _ = self.request_json("GET", "/api/pages/versions")
+        self.assertEqual(status, 404)
+
+        # PUT /api/diagnostics does not clear diagnostics
+        self.store.add_diagnostic("t-keep", "warning", "sample", "keep me")
+        status, _ = self.request_json("PUT", "/api/diagnostics", {})
+        self.assertEqual(status, 404)
+        self.assertEqual(len(self.store.list_diagnostics()), 1)
+
+        # Backup restore with dict anchor matches TaskStore._encode_anchor canonical order
+        anchor = {"start": 10, "exact": "hello", "prefix": "pre ", "suffix": " post"}
+        status, restored = self.request_json(
+            "POST",
+            "/api/backup/restore",
+            {
+                "notes": [
+                    {
+                        "id": "note-anchor-1",
+                        "source_id": "d2l-zh",
+                        "page_id": "p-1",
+                        "page_title": "Intro",
+                        "quote": "hello",
+                        "content": "memo",
+                        "anchor": anchor,
+                    }
+                ]
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(restored["restored"]["notes"], 1)
+        # Re-saving same anchor via save_note should deduplicate cleanly instead of colliding
+        saved = self.store.save_note(
+            {
+                "id": "note-anchor-2",
+                "source_id": "d2l-zh",
+                "page_id": "p-1",
+                "page_title": "Intro",
+                "quote": "hello",
+                "content": "memo updated",
+                "anchor": anchor,
+            }
+        )
+        self.assertEqual(saved["id"], "note-anchor-1")
+
 
 if __name__ == "__main__":
     unittest.main()

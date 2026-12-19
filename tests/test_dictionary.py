@@ -199,6 +199,59 @@ class DictionaryUnitTests(unittest.TestCase):
             else:
                 os.environ["LEARNING_DICT_AUDIO_OFFLINE"] = old_offline
 
+    def test_corrupt_db_and_huge_query_degrade_gracefully(self):
+        corrupt = self.root / "corrupt.db"
+        corrupt.write_bytes(b"not a valid sqlite file")
+        svc = DictionaryService(self.root, db_path=corrupt)
+        res = svc.lookup("   " + "a" * 5000)
+        self.assertFalse(res["found"])
+        self.assertFalse(res["available"])
+
+    def test_audio_cache_prunes_oldest_entries_when_over_budget(self):
+        import time
+        from unittest.mock import patch
+        import http.client
+
+        cache_dir = self.root / "bounded-cache"
+        svc = DictionaryService(
+            self.root,
+            db_path=self.db_path,
+            audio_cache_dir=cache_dir,
+            max_audio_cache_files=2,
+            max_audio_cache_bytes=10 * 1024,
+        )
+        fake_mp3 = b"ID3" + b"\x00" * 300
+
+        class _FakeResp:
+            status = 200
+            headers = {"Content-Type": "audio/mpeg"}
+
+            def read(self, _n=-1):
+                return fake_mp3
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        old_offline = os.environ.pop("LEARNING_DICT_AUDIO_OFFLINE", None)
+        try:
+            with patch("server.dictionary.urllib.request.urlopen", return_value=_FakeResp()):
+                for w in ("alpha", "beta", "gamma"):
+                    res = svc.get_audio(w, "us")
+                    self.assertIsNotNone(res)
+                    time.sleep(0.02)
+            cached_files = sorted(cache_dir.glob("*.mp3"))
+            self.assertEqual(len(cached_files), 2)
+
+            # HTTPException from upstream should return None cleanly instead of raising
+            with patch("server.dictionary.urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"")):
+                self.assertIsNone(svc.get_audio("delta", "us"))
+        finally:
+            if old_offline is not None:
+                os.environ["LEARNING_DICT_AUDIO_OFFLINE"] = old_offline
+
 
 if __name__ == "__main__":
     unittest.main()

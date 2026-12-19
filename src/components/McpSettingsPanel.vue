@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../lib/request'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
@@ -245,6 +245,10 @@ async function handleRotateToken() {
 
 onMounted(() => {
   void fetchConfig()
+})
+
+onBeforeUnmount(() => {
+  if (copyTimer) window.clearTimeout(copyTimer)
 })
 </script>
 

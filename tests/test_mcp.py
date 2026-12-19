@@ -796,6 +796,79 @@ flowchart LR
         )["source"]
         self.assertFalse(unpinned["pinned"])
 
+    def test_mcp_edge_cases_and_sanitization(self):
+        token = self._get_token()
+        grp = self._call_tool(token, "create_source_group", {"name": "归档测试书架"})["group"]
+        self._call_tool(
+            token,
+            "create_source",
+            {"id": "edge-src", "name": "Edge Source", "group_id": grp["id"]},
+        )
+        # Archive and restore -> restore_source should include groupName
+        self._call_tool(token, "archive_source", {"source_id": "edge-src"})
+        restored = self._call_tool(token, "restore_source", {"source_id": "edge-src"})
+        self.assertTrue(restored["restored"])
+        self.assertEqual(restored["source"]["groupName"], "归档测试书架")
+
+        # batch_create_chapters with invalid parent_id fails atomically with 0 chapters created
+        status, bad_batch_rpc, _ = self._mcp_rpc(
+            token,
+            "tools/call",
+            {
+                "name": "batch_create_chapters",
+                "arguments": {
+                    "source_id": "edge-src",
+                    "chapters": [
+                        {"title": "Valid First", "content": "ok"},
+                        {"title": "Bad Child", "parent_id": "nonexistent-parent", "content": "nope"},
+                    ],
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(bad_batch_rpc["result"]["isError"])
+        self.assertIn("上级目录不存在", bad_batch_rpc["result"]["structuredContent"]["error"])
+        self.assertEqual(self._call_tool(token, "list_chapters", {"source_id": "edge-src"})["count"], 0)
+
+        # batch_create_chapters trims whitespace on parent_key
+        ok_batch = self._call_tool(
+            token,
+            "batch_create_chapters",
+            {
+                "source_id": "edge-src",
+                "chapters": [
+                    {"key": "root", "title": "Root", "content": "[bad](javascript:alert(1))"},
+                    {"key": "child", "parent_key": " root ", "title": "Child", "content": "child body"},
+                ],
+            },
+        )
+        self.assertEqual(ok_batch["createdCount"], 2)
+        root_ch = self._call_tool(
+            token,
+            "get_chapter",
+            {"source_id": "edge-src", "page_id": ok_batch["idMap"]["root"], "include_html": True},
+        )
+        self.assertIn('<a href="#"', root_ch["html"])
+        self.assertNotIn('href="javascript:', root_ch["html"])
+
+        # create_annotation rejects string "false" for cloze
+        status, bad_ann_rpc, _ = self._mcp_rpc(
+            token,
+            "tools/call",
+            {
+                "name": "create_annotation",
+                "arguments": {
+                    "source_id": "edge-src",
+                    "page_id": ok_batch["idMap"]["root"],
+                    "quote": "Root",
+                    "cloze": "false",
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(bad_ann_rpc["result"]["isError"])
+        self.assertIn("cloze", bad_ann_rpc["result"]["structuredContent"]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

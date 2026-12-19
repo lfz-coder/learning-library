@@ -208,6 +208,14 @@ def _esc_html(text: str) -> str:
     )
 
 
+def _safe_url(raw: str) -> str:
+    cleaned = html_lib.unescape(raw).strip()
+    lowered = re.sub(r"[\s\x00-\x1f]+", "", cleaned).lower()
+    if lowered.startswith(("javascript:", "vbscript:", "data:text/html")):
+        return "#"
+    return raw
+
+
 def _esc_attr(text: str) -> str:
     return _esc_html(text).replace("\n", "&#10;").replace("\r", "&#13;")
 
@@ -310,12 +318,12 @@ def render_markdown_to_html(source: str) -> str:
         text = _esc_html(raw)
         text = re.sub(
             r"!\[([^\]]*)\]\(([^)\s]+)\)(?:\{#([\w.:-]+)\})?",
-            lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}"' + (f' id="{m.group(3)}"' if m.group(3) else "") + " />",
+            lambda m: f'<img src="{_safe_url(m.group(2))}" alt="{m.group(1)}"' + (f' id="{m.group(3)}"' if m.group(3) else "") + " />",
             text,
         )
         text = re.sub(
             r"\[([^\]]+)\]\(([^)\s]+)\)",
-            lambda m: f'<a href="{m.group(2)}" target="_blank" rel="noopener">{m.group(1)}</a>',
+            lambda m: f'<a href="{_safe_url(m.group(2))}" target="_blank" rel="noopener">{m.group(1)}</a>',
             text,
         )
         text = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", text)
@@ -818,7 +826,8 @@ def _tool_restore_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]
     with rt.imports.lock:
         rt.store.set_archived(source_id, False)
         invalidate_source_frameworks_cache(source_id)
-        return {"restored": True, "source": rt.store.get_source(source_id)}
+        restored = rt.store.get_source(source_id)
+        return {"restored": True, "source": _enrich_source_group(rt.store, restored) if restored else None}
 
 
 def _tool_list_trash(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
@@ -971,6 +980,7 @@ def _tool_batch_create_chapters(rt: McpRuntime, args: dict[str, Any]) -> dict[st
     # Pre-validate the entire batch before creating any chapters so malformed
     # later entries never leave a half-created tree behind.
     seen_keys: set[str] = set()
+    existing_page_ids = {p["id"] for p in rt.chapters.list(source_id)["pages"]}
 
     def _validate_one(item: Any) -> None:
         if not isinstance(item, dict):
@@ -984,10 +994,14 @@ def _tool_batch_create_chapters(rt: McpRuntime, args: dict[str, Any]) -> dict[st
         fmt = (item.get("format") or default_format or "markdown").strip().lower()
         if fmt not in ("markdown", "html"):
             raise ValueError("format 参数仅支持 'markdown' 或 'html'")
-        if "parent_key" in item and item["parent_key"]:
-            pkey = str(item["parent_key"])
+        if "parent_key" in item and item["parent_key"] is not None and str(item["parent_key"]).strip():
+            pkey = str(item["parent_key"]).strip()
             if pkey not in seen_keys:
                 raise ValueError(f"parent_key '{pkey}' 尚未创建，请按父节点先于子节点的顺序排列")
+        elif "parent_id" in item and item["parent_id"] is not None:
+            pid = item["parent_id"]
+            if not isinstance(pid, str) or pid not in existing_page_ids:
+                raise ValueError("上级目录不存在")
         key = item.get("key")
         if key is not None and str(key).strip():
             seen_keys.add(str(key).strip())
@@ -1010,8 +1024,8 @@ def _tool_batch_create_chapters(rt: McpRuntime, args: dict[str, Any]) -> dict[st
         body = encode_chapter_body(item.get("content") or "", fmt)
 
         parent_id = inherited_parent
-        if "parent_key" in item and item["parent_key"]:
-            pkey = str(item["parent_key"])
+        if "parent_key" in item and item["parent_key"] is not None and str(item["parent_key"]).strip():
+            pkey = str(item["parent_key"]).strip()
             parent_id = id_map[pkey]
         elif "parent_id" in item and item["parent_id"] is not None:
             parent_id = item["parent_id"]
@@ -1175,7 +1189,7 @@ def _tool_create_annotation(rt: McpRuntime, args: dict[str, Any]) -> dict[str, A
             "color": args.get("color", "amber"),
             "style": args.get("style", "highlight"),
             "tags": args.get("tags", []),
-            "cloze": bool(args.get("cloze", False)),
+            "cloze": args.get("cloze", False),
             "anchor": args.get("anchor"),
         }
         saved = rt.store.save_note(note_payload)
@@ -1943,7 +1957,9 @@ def _handle_single_rpc(rt: McpRuntime, payload: Any) -> dict[str, Any] | None:
             AssetUploadError,
             FrameworkSelectionRequired,
         ) as exc:
-            err_payload = {"error": str(exc)}
+            err_payload: dict[str, Any] = {"error": str(exc)}
+            if isinstance(exc, FrameworkSelectionRequired):
+                err_payload["frameworks"] = exc.frameworks
             return _jsonrpc_result(
                 req_id,
                 {

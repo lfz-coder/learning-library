@@ -65,11 +65,13 @@ export async function lookupDictionary(query: string, signal?: AbortSignal): Pro
     throw new Error(msg)
   }
   const data = (await res.json()) as DictionaryLookupResult
-  if (lookupCache.size >= MAX_CACHE_ENTRIES) {
-    const firstKey = lookupCache.keys().next().value
-    if (firstKey !== undefined) lookupCache.delete(firstKey)
+  if (data.available !== false) {
+    if (lookupCache.size >= MAX_CACHE_ENTRIES) {
+      const firstKey = lookupCache.keys().next().value
+      if (firstKey !== undefined) lookupCache.delete(firstKey)
+    }
+    lookupCache.set(key, data)
   }
-  lookupCache.set(key, data)
   return data
 }
 
