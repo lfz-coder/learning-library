@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type {
   CodeFontMode,
+  DictionaryAccent,
+  DictionarySettings,
   FontFamilyMode,
   LineHeightMode,
   ObjectAnnotateSettings,
@@ -20,6 +22,7 @@ const lineHeight = defineModel<LineHeightMode>('lineHeight', { required: true })
 const codeWrap = defineModel<boolean>('codeWrap', { required: true })
 const focusMode = defineModel<boolean>('focusMode', { required: true })
 const objectAnnotate = defineModel<ObjectAnnotateSettings>('objectAnnotate', { required: true })
+const dictionary = defineModel<DictionarySettings>('dictionary', { required: true })
 
 const emit = defineEmits<{ reset: [] }>()
 
@@ -98,6 +101,21 @@ function toggleObjectAnnotateEnabled(event: Event) {
 function toggleObjectAnnotateType(key: ObjectAnnotateType) {
   if (!objectAnnotate.value.enabled) return
   objectAnnotate.value = { ...objectAnnotate.value, [key]: !objectAnnotate.value[key] }
+}
+
+const accentOptions: Array<{ value: DictionaryAccent; label: string; hint: string }> = [
+  { value: 'us', label: '美音 US', hint: '优先使用美式发音' },
+  { value: 'uk', label: '英音 UK', hint: '优先使用英式发音' },
+]
+
+function toggleDictionaryEnabled(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  dictionary.value = { ...dictionary.value, enabled: checked }
+}
+
+function selectDictionaryAccent(accent: DictionaryAccent) {
+  if (!dictionary.value.enabled) return
+  dictionary.value = { ...dictionary.value, accent }
 }
 
 const currentTheme = computed(() => themes.find(t => t.value === theme.value) ?? themes.find(t => t.value === 'paper') ?? themes[0])
@@ -295,6 +313,46 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
             @click="toggleObjectAnnotateType(opt.key)"
           >
             <AppIcon v-if="objectAnnotate[opt.key]" name="check" :size="11" />
+            <span>{{ opt.label }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-divider" aria-hidden="true" />
+
+      <div class="settings-group settings-dictionary" role="group" aria-label="英文查词">
+        <label class="settings-switch-row">
+          <span class="settings-label-inline">
+            <span class="settings-label">英文查词</span>
+            <span class="settings-hint">划词显示词典卡</span>
+          </span>
+          <input
+            :checked="dictionary.enabled"
+            type="checkbox"
+            class="settings-switch"
+            role="switch"
+            aria-label="启用英文查词"
+            @change="toggleDictionaryEnabled"
+          />
+        </label>
+        <div
+          class="settings-pill-row"
+          :class="{ disabled: !dictionary.enabled }"
+          role="group"
+          aria-label="偏好口音"
+        >
+          <button
+            v-for="opt in accentOptions"
+            :key="opt.value"
+            type="button"
+            class="settings-pill"
+            :class="{ active: dictionary.enabled && dictionary.accent === opt.value }"
+            :aria-pressed="dictionary.accent === opt.value"
+            :disabled="!dictionary.enabled"
+            :title="opt.hint"
+            @click="selectDictionaryAccent(opt.value)"
+          >
+            <AppIcon v-if="dictionary.accent === opt.value" name="check" :size="11" />
             <span>{{ opt.label }}</span>
           </button>
         </div>

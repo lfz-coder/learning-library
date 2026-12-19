@@ -5,6 +5,10 @@ playwright-report/
 graphify-out/
 public/content/
 server/data/
+data/
+*.db
+*.sqlite
+*.sqlite3
 .tools/
 __pycache__/
 *.py[cod]

@@ -40,7 +40,7 @@ import OutlineList, { type OutlineItem } from './components/OutlineList.vue'
 const ChapterEditor = defineAsyncComponent(() => import('./components/ChapterEditor.vue'))
 const PageNoteEditor = defineAsyncComponent(() => import('./components/PageNoteEditor.vue'))
 
-const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, resetAppearance } = useTheme()
+const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, resetAppearance } = useTheme()
 const { confirm } = useConfirm()
 const { showToast } = useToast()
 
@@ -878,6 +878,22 @@ function handleQuoteToNote(markdown: string) {
   })
 }
 
+function handleAppendToNote(markdown: string) {
+  if (!selected.value) return
+  const text = markdown.trim()
+  if (!text) return
+  const prev = (pageState.value?.note || '').trimEnd()
+  const next = prev ? `${prev}\n${text}\n` : `${text}\n`
+  updateState({ note: next })
+  showToast('已记入本章学习笔记', 'success', {
+    label: '打开笔记',
+    onClick: () => {
+      rightOpen.value = true
+      companionTab.value = 'note'
+    },
+  })
+}
+
 async function saveSelection(
   passage: Passage | null,
   content: string,
@@ -1041,6 +1057,7 @@ watch(tasks, (next, previous) => {
       v-model:code-wrap="codeWrap"
       v-model:focus-mode="focusReading"
       v-model:object-annotate="objectAnnotate"
+      v-model:dictionary="dictionary"
       :source-name="activeSource?.name || ''"
       :chapter-title="selected?.title || ''"
       :can-edit="!!selected && !loading && !reading && !error"
@@ -1243,6 +1260,7 @@ watch(tasks, (next, previous) => {
               :notes="pageNotes"
               :active-note-id="annotationDraft?.note?.id ?? null"
               :object-annotate="objectAnnotate"
+              :dictionary="dictionary"
               :importing-chapter="importingChapters"
               :chapter-import-status="chapterImportStatus"
               :follow-link="library.followLink"
@@ -1253,6 +1271,7 @@ watch(tasks, (next, previous) => {
               @delete-note="handleDeleteNote"
               @clear-notes="handleClearNotes"
               @quote-to-note="handleQuoteToNote"
+              @append-to-note="handleAppendToNote"
               @open-note="handleOpenNote($event, false)"
               @toc-change="tocItems = $event"
               @variant-change="onVariantChange"

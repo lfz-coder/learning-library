@@ -2,7 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { ContentPage, NoteColor, NoteStyle, SelectionNote } from '../types/library'
 import { annotatableObjectSelector, classifyAnnotatableObject, PassageIndex, type Passage } from '../lib/selectionAnchor'
-import { DEFAULT_OBJECT_ANNOTATE, type ObjectAnnotateSettings } from '../composables/useTheme'
+import {
+  DEFAULT_DICTIONARY_SETTINGS,
+  DEFAULT_OBJECT_ANNOTATE,
+  type DictionarySettings,
+  type ObjectAnnotateSettings,
+} from '../composables/useTheme'
+import { extractLookupCandidate } from '../lib/dictionary'
 import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { serializeRangeToMarkdown } from '../lib/selectionMarkdown'
 import { wrapSnapshotTables } from '../lib/snapshotTables'
@@ -15,6 +21,7 @@ import { extractToc, type TocItem } from '../lib/chapterTree'
 import { useToast } from '../composables/useToast'
 import { useImageLightbox } from '../composables/useImageLightbox'
 import AppIcon from './AppIcon.vue'
+import DictionaryCard, { type AnchorRect } from './DictionaryCard.vue'
 
 const props = defineProps<{
   title: string
@@ -24,6 +31,7 @@ const props = defineProps<{
   notes: SelectionNote[]
   activeNoteId?: string | null
   objectAnnotate?: ObjectAnnotateSettings
+  dictionary?: DictionarySettings
   selfTestMode?: boolean
   revealedClozeIds?: Set<string>
   followLink: (url: URL, body: HTMLElement) => boolean
@@ -36,6 +44,7 @@ const emit = defineEmits<{
   'delete-note': [note: SelectionNote]
   'clear-notes': [notes: SelectionNote[]]
   'quote-to-note': [markdown: string]
+  'append-to-note': [markdown: string]
   'open-note': [note: SelectionNote]
   'toggle-cloze-reveal': [noteId: string]
   'toc-change': [items: TocItem[]]
@@ -96,6 +105,12 @@ const selectionOverlappingNotes = computed(() => {
   const idSet = new Set(ids)
   return props.notes.filter(n => idSet.has(n.id))
 })
+const dictionaryConfig = computed(() => props.dictionary ?? DEFAULT_DICTIONARY_SETTINGS)
+const selectionLookupQuery = computed(() => {
+  if (!dictionaryConfig.value.enabled || !selectionBar.value) return null
+  return extractLookupCandidate(selectionBar.value.passage.quote)
+})
+const dictionaryCard = shallowRef<{ query: string; anchorRect: AnchorRect } | null>(null)
 const notePopover = shallowRef<{
   noteId: string
   left: number
@@ -520,6 +535,7 @@ function findOverlappingNotes(passage: Passage): SelectionNote[] {
 function captureSelection(event: PointerEvent | KeyboardEvent) {
   if (!index || !body.value || !host.value) return
   if (event instanceof KeyboardEvent && !event.shiftKey && event.key !== 'Shift') return
+  if (event.target instanceof Element && event.target.closest('.dict-card')) return
   const selection = window.getSelection()
   if (!selection?.rangeCount || selection.isCollapsed) {
     selectionBar.value = null
@@ -654,6 +670,41 @@ function copySelectedMarkdown() {
   selectionBar.value = null
   activeSelectionRange = null
 }
+
+function triggerDictionaryLookup() {
+  const query = selectionLookupQuery.value
+  const bar = selectionBar.value
+  if (!query || !bar) return
+  const rect = activeSelectionRange?.getBoundingClientRect()
+  const anchorRect: AnchorRect = rect && (rect.width > 0 || rect.height > 0)
+    ? {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      }
+    : {
+        left: bar.left,
+        top: bar.top,
+        right: bar.left + 120,
+        bottom: bar.top + 24,
+        width: 120,
+        height: 24,
+      }
+  selectionBar.value = null
+  activeSelectionRange = null
+  notePopover.value = null
+  dictionaryCard.value = { query, anchorRect }
+}
+
+watch(
+  () => [props.html, props.page?.id, dictionaryConfig.value.enabled],
+  () => {
+    dictionaryCard.value = null
+  },
+)
 
 function openNotePopover(
   note: SelectionNote,
@@ -1190,6 +1241,17 @@ defineExpose({ scrollToNote, scrollToHeading })
         <AppIcon name="copy" :size="13" />
         <span>复制</span>
       </button>
+      <button
+        v-if="selectionLookupQuery"
+        type="button"
+        class="toolbar-action-btn toolbar-dict-btn"
+        aria-label="英文查词"
+        title="查询离线词典与英美发音"
+        @click="triggerDictionaryLookup"
+      >
+        <AppIcon name="dictionary" :size="13" />
+        <span>查词</span>
+      </button>
       <template v-if="selectionOverlappingNotes.length">
         <span class="toolbar-divider" aria-hidden="true" />
         <button
@@ -1348,5 +1410,14 @@ defineExpose({ scrollToNote, scrollToHeading })
       </div>
       <div ref="previewBodyEl" class="link-preview-body snapshot" />
     </div>
+
+    <DictionaryCard
+      v-if="dictionaryCard"
+      :query="dictionaryCard.query"
+      :anchor-rect="dictionaryCard.anchorRect"
+      :preferred-accent="dictionaryConfig.accent"
+      @close="dictionaryCard = null"
+      @append-to-note="emit('append-to-note', $event)"
+    />
   </div>
 </template>

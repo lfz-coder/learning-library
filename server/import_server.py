@@ -24,6 +24,7 @@ from .asset_upload import (
 from .chapters import ChapterConflict, Chapters
 from .convert_formats import MAX_UPLOAD_BYTES, capabilities, formats_payload
 from .convert_jobs import ConvertJobError, ConvertJobService
+from .dictionary import DictionaryService
 from .exporter import (
     export_chapter_markdown,
     export_source_markdown,
@@ -74,6 +75,7 @@ IMPORTS = ImportQueue(STORE, ROOT, workers=IMPORT_WORKERS, manual_login=True)
 FILE_IMPORTS = FileImportService(STORE, ROOT, IMPORTS)
 CONVERT_JOBS = ConvertJobService()
 TRASH_CLEANER = TrashCleaner(STORE, CHAPTERS, IMPORTS)
+DICTIONARY = DictionaryService(DATA)
 METRICS = {"requests": 0}
 # A 50 MB file is ~67 MB of base64, so the JSON envelope gets a little headroom.
 MAX_JSON_BYTES = int(MAX_UPLOAD_BYTES * 4 / 3) + 1024 * 1024
@@ -663,11 +665,50 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass  # The reader navigated away before the preview completed.
 
+    def handle_dictionary(self, method: str) -> bool:
+        path_only, _, query = self.path.partition("?")
+        if not path_only.startswith("/api/dictionary/"):
+            return False
+        if method != "GET":
+            self.send_json(405, {"error": "Method Not Allowed"})
+            return True
+        params = dict(parse_qsl(query))
+        if path_only == "/api/dictionary/status":
+            self.send_json(200, DICTIONARY.status())
+            return True
+        if path_only == "/api/dictionary/lookup":
+            q = params.get("q") or params.get("word") or ""
+            try:
+                result = DICTIONARY.lookup(q)
+                self.send_json(200, result)
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc)})
+            return True
+        if path_only == "/api/dictionary/audio":
+            word = params.get("word") or params.get("q") or ""
+            accent = params.get("accent") or "us"
+            audio = DICTIONARY.get_audio(word, accent)
+            if audio is None:
+                self.send_json(404, {"error": "audio unavailable", "fallback": "speechSynthesis"})
+                return True
+            data, content_type, cached = audio
+            self.send_response(200)
+            self.send_header("content-type", content_type)
+            self.send_header("cache-control", "public, max-age=86400")
+            self.send_header("x-audio-cache", "hit" if cached else "miss")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return True
+        return False
+
     def do_GET(self) -> None:
         METRICS["requests"] += 1
         if self.handle_mcp_endpoint("GET"):
             return
         if self.handle_mcp_admin("GET"):
+            return
+        if self.handle_dictionary("GET"):
             return
         if self.handle_import("GET"):
             return

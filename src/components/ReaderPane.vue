@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { ContentPage, ImportTask, NoteColor, NoteStyle, SelectionNote, SourceConfig } from '../types/library'
-import type { ObjectAnnotateSettings } from '../composables/useTheme'
+import type { DictionarySettings, ObjectAnnotateSettings } from '../composables/useTheme'
 import { useLivePreview } from '../composables/useLivePreview'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
 import type { Passage } from '../lib/selectionAnchor'
@@ -25,6 +25,7 @@ const props = defineProps<{
   notes: SelectionNote[]
   activeNoteId?: string | null
   objectAnnotate?: ObjectAnnotateSettings
+  dictionary?: DictionarySettings
   importingChapter?: boolean
   chapterImportStatus?: string
   followLink: (url: URL, body: HTMLElement) => boolean
@@ -37,6 +38,7 @@ const emit = defineEmits<{
   'delete-note': [note: SelectionNote]
   'clear-notes': [notes: SelectionNote[]]
   'quote-to-note': [markdown: string]
+  'append-to-note': [markdown: string]
   'open-note': [note: SelectionNote]
   'toc-change': [items: TocItem[]]
   'snapshot-ready': [pageId: string, body: HTMLElement]
@@ -277,6 +279,7 @@ defineExpose({ scrollToNote, scrollToHeading })
         :notes="notes"
         :active-note-id="activeNoteId"
         :object-annotate="objectAnnotate"
+        :dictionary="dictionary"
         :self-test-mode="selfTestMode"
         :revealed-cloze-ids="revealedClozeIds"
         :follow-link="followLink"
@@ -287,6 +290,7 @@ defineExpose({ scrollToNote, scrollToHeading })
         @delete-note="emit('delete-note', $event)"
         @clear-notes="emit('clear-notes', $event)"
         @quote-to-note="emit('quote-to-note', $event)"
+        @append-to-note="emit('append-to-note', $event)"
         @open-note="emit('open-note', $event)"
         @toggle-cloze-reveal="toggleClozeReveal"
         @toc-change="emit('toc-change', $event)"

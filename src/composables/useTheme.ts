@@ -17,6 +17,17 @@ export type FontFamilyMode = 'serif' | 'sans' | 'wenkai' | 'fangsong'
 export type CodeFontMode = 'jetbrains' | 'fira' | 'system'
 export type LineHeightMode = 'compact' | 'normal' | 'relaxed'
 export type ObjectAnnotateType = 'image' | 'formula' | 'media'
+export type DictionaryAccent = 'us' | 'uk'
+
+export interface DictionarySettings {
+  enabled: boolean
+  accent: DictionaryAccent
+}
+
+export const DEFAULT_DICTIONARY_SETTINGS: Readonly<DictionarySettings> = {
+  enabled: true,
+  accent: 'us',
+}
 
 export interface ObjectAnnotateSettings {
   enabled: boolean
@@ -58,6 +69,7 @@ const CODE_FONT_KEY = 'learning-library:code-font'
 const LEADING_KEY = 'learning-library:line-height'
 const CODE_WRAP_KEY = 'learning-library:code-wrap'
 const OBJECT_ANNOTATE_KEY = 'learning-library:object-annotate'
+const DICTIONARY_KEY = 'learning-library:dictionary'
 
 function readValid<T extends string>(key: string, valid: ReadonlySet<string>, fallback: T): T {
   const stored = localStorage.getItem(key)
@@ -81,6 +93,21 @@ function readObjectAnnotate(): ObjectAnnotateSettings {
   }
 }
 
+function readDictionarySettings(): DictionarySettings {
+  try {
+    const raw = localStorage.getItem(DICTIONARY_KEY)
+    if (!raw) return { ...DEFAULT_DICTIONARY_SETTINGS }
+    const parsed = JSON.parse(raw) as Partial<DictionarySettings>
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_DICTIONARY_SETTINGS }
+    return {
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_DICTIONARY_SETTINGS.enabled,
+      accent: parsed.accent === 'uk' ? 'uk' : 'us',
+    }
+  } catch {
+    return { ...DEFAULT_DICTIONARY_SETTINGS }
+  }
+}
+
 export function useTheme() {
   const theme = ref<ThemeMode>(readValid(THEME_KEY, VALID_THEMES, 'paper'))
   const textSize = ref(localStorage.getItem(SIZE_KEY) || '标准')
@@ -90,6 +117,7 @@ export function useTheme() {
   const lineHeight = ref<LineHeightMode>(readValid(LEADING_KEY, VALID_LEADINGS, 'normal'))
   const codeWrap = ref(localStorage.getItem(CODE_WRAP_KEY) === '1')
   const objectAnnotate = ref<ObjectAnnotateSettings>(readObjectAnnotate())
+  const dictionary = ref<DictionarySettings>(readDictionarySettings())
 
   watch(
     theme,
@@ -114,6 +142,15 @@ export function useTheme() {
     },
     { deep: true },
   )
+  watch(
+    dictionary,
+    value => {
+      try {
+        localStorage.setItem(DICTIONARY_KEY, JSON.stringify(value))
+      } catch { /* ignore */ }
+    },
+    { deep: true },
+  )
 
   function resetAppearance() {
     theme.value = 'paper'
@@ -124,7 +161,8 @@ export function useTheme() {
     lineHeight.value = 'normal'
     codeWrap.value = false
     objectAnnotate.value = { ...DEFAULT_OBJECT_ANNOTATE }
+    dictionary.value = { ...DEFAULT_DICTIONARY_SETTINGS }
   }
 
-  return { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, resetAppearance }
+  return { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, resetAppearance }
 }

@@ -8,7 +8,7 @@ export type IconName =
   | 'rotate-ccw' | 'alert' | 'eye' | 'list-ordered' | 'maximize' | 'minimize' | 'more' | 'convert' | 'locate'
   | 'tag' | 'underline' | 'wavy' | 'bookmark' | 'flag' | 'eye-off' | 'eraser'
   | 'undo' | 'redo' | 'strikethrough' | 'link' | 'check-square' | 'minus'
-  | 'table' | 'image' | 'video' | 'music' | 'terminal'
+  | 'table' | 'image' | 'video' | 'music' | 'terminal' | 'volume' | 'dictionary'
 
 withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
 </script>
@@ -235,6 +235,17 @@ withDefaults(defineProps<{ name: IconName; size?: number }>(), { size: 16 })
       <rect x="3" y="4" width="18" height="16" rx="2" />
       <polyline points="7 15 10 12 7 9" />
       <line x1="12" y1="15" x2="17" y2="15" />
+    </template>
+    <template v-else-if="name === 'volume'">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+      <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+    </template>
+    <template v-else-if="name === 'dictionary'">
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+      <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+      <path d="m9.5 13 2.5-6 2.5 6" />
+      <path d="M10.4 11.2h3.2" />
     </template>
   </svg>
 </template>

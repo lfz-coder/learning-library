@@ -13,7 +13,29 @@ project = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(project))
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
-    os.environ.update(LEARNING_DATA_DIR=str(root / "db"), LEARNING_CONTENT_DIR=str(root / "content"))
+    os.environ.update(
+        LEARNING_DATA_DIR=str(root / "db"),
+        LEARNING_CONTENT_DIR=str(root / "content"),
+        LEARNING_DICT_AUDIO_OFFLINE="1",
+    )
+    from scripts.setup_ecdict import build_sqlite_from_csv
+    sample_dict_csv = root / "test_ecdict.csv"
+    sample_dict_csv.write_text(
+        "\n".join([
+            "word,phonetic,definition,translation,pos,collins,oxford,tag,bnc,frq,exchange,detail,audio",
+            'gradient,\'greidiәnt,a graded change,"n. 倾斜度, 梯度, 坡度, 斜率\\nadj. 渐升的, 步行的",n:80/j:20,1,0,cet6 toefl gre,1200,1500,s:gradients,,',
+            'transformer,træns\'fɒ:mә,an electrical device,"n. 变压器, 变换器, 转换器",n:100,1,0,cet6 toefl,5000,4000,s:transformers,,',
+            'Transformers,,movie franchise,"n. 变形金刚（电影名）",n:100,0,0,,0,0,0:transformer/1:s,,',
+            'running,\'rʌniŋ,act of running,"n. 运转, 赛跑, 流动\\nadj. 流动的, 跑着的, 连续的",n:50/j:50,4,1,gk cet4,300,350,0:run/1:i,,',
+            'run,rʌn,move fast,"v. 跑, 奔跑, 运行\\nn. 奔跑, 路程",v:70/n:30,5,1,zk gk cet4 ky,100,120,p:ran/d:run/i:running/3:runs,,',
+            'attention,ә\'tenʃәn,notice taken of someone or something,"n. 注意, 注意力, 关心, 立正",n:100,5,1,zk gk cet4 ky,400,450,,,',
+            'applied,ә\'plaid,put to practical use,"adj. 应用的, 实用的",j:100,2,0,ielts,800,900,0:apply/1:pd,,',
+            'apply,ә\'plai,make a request,"vt. 应用, 申请, 涂\\nvi. 申请, 适用",v:100,4,1,zk gk cet4 cet6 ky ielts,200,220,p:applied/d:applied/i:applying/3:applies,,',
+            'machine learning,,field of AI,"[计] 机器学习",,0,0,,0,0,,,',
+        ]),
+        encoding="utf-8",
+    )
+    build_sqlite_from_csv(sample_dict_csv, root / "db" / "ecdict.db")
     from server import fetching
     from server.import_server import Handler, IMPORTS, STORE
     from server.models import ImportProgress
