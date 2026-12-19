@@ -110,7 +110,8 @@ export function renderMarkdownToHtml(source: string): string {
   const formatInline = (raw: string): string => {
     let text = escapeHtml(raw)
     // Images & links
-    text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string, url: string) => `<img src="${url}" alt="${alt}" />`)
+    text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)(?:\{#([\p{L}\p{N}_.:-]+)\})?/gu,
+      (_m, alt: string, url: string, id?: string) => `<img src="${url}" alt="${alt}"${id ? ` id="${id}"` : ''} />`)
     text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`)
     // Bold / Italic / Strikethrough (require boundary for __bold__ so Python __init__ is preserved)
     text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
@@ -217,7 +218,10 @@ export function renderMarkdownToHtml(source: string): string {
       const heading = line.match(/^(#{1,4})\s+(.+)$/)
       if (heading) {
         const level = Math.min(4, Math.max(2, heading[1].length === 1 ? 2 : heading[1].length))
-        blocks.push(`<h${level}>${formatInline(heading[2].trim())}</h${level}>`)
+        const title = heading[2].trim()
+        const anchor = title.match(/\s+\{#([\p{L}\p{N}_.:-]+)\}$/u)
+        const attr = anchor ? ` id="${anchor[1]}"` : ''
+        blocks.push(`<h${level}${attr}>${formatInline(title.slice(0, anchor?.index))}</h${level}>`)
         i++
         continue
       }

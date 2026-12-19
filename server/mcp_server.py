@@ -295,8 +295,8 @@ def render_markdown_to_html(source: str) -> str:
     def format_inline(raw: str) -> str:
         text = _esc_html(raw)
         text = re.sub(
-            r"!\[([^\]]*)\]\(([^)\s]+)\)",
-            lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}" />',
+            r"!\[([^\]]*)\]\(([^)\s]+)\)(?:\{#([\w.:-]+)\})?",
+            lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}"' + (f' id="{m.group(3)}"' if m.group(3) else "") + " />",
             text,
         )
         text = re.sub(
@@ -379,7 +379,12 @@ def render_markdown_to_html(source: str) -> str:
             heading = re.match(r"^(#{1,4})\s+(.+)$", line)
             if heading:
                 level = min(4, max(2, 2 if len(heading.group(1)) == 1 else len(heading.group(1))))
-                blocks.append(f"<h{level}>{format_inline(heading.group(2).strip())}</h{level}>")
+                title = heading.group(2).strip()
+                anchor = re.search(r"\s+\{#([\w.:-]+)\}$", title)
+                attr = f' id="{anchor.group(1)}"' if anchor else ""
+                if anchor:
+                    title = title[:anchor.start()]
+                blocks.append(f"<h{level}{attr}>{format_inline(title)}</h{level}>")
                 i += 1
                 continue
 

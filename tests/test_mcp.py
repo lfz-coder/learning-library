@@ -13,9 +13,17 @@ from pathlib import Path
 from server import import_server
 from server.chapters import Chapters
 from server.import_queue import ImportQueue
-from server.mcp_server import TOOL_SPECS
+from server.mcp_server import TOOL_SPECS, render_markdown_to_html
 from server.task_store import TaskStore
 from server.trash import TrashCleaner
+
+
+class MarkdownAnchorTests(unittest.TestCase):
+    def test_heading_and_image_ids(self):
+        html = render_markdown_to_html("#### 设置 {#settings}\n\n![截图](/image.png){#图-2}")
+        self.assertIn('<h4 id="settings">设置</h4>', html)
+        self.assertIn('<img src="/image.png" alt="截图" id="图-2" />', html)
+        self.assertNotIn("{#", html)
 
 
 class McpServerTests(unittest.TestCase):

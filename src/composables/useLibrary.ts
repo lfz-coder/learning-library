@@ -1,4 +1,4 @@
-import { computed, nextTick, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
 import { editedSnapshot, fetchCatalog, fetchSnapshot } from '../lib/catalog'
 import type { ContentPage } from '../types/library'
 
@@ -33,6 +33,8 @@ export function useLibrary() {
   const query = ref('')
   const loading = ref(true)
   const error = ref('')
+  let navigation: { controller: AbortController; pageId: string; hash: string; align?: () => void } | undefined
+  onScopeDispose(() => navigation?.controller.abort())
   let generation = 0
   let request: AbortController | undefined
   let refreshing = false
@@ -56,6 +58,7 @@ export function useLibrary() {
 
   async function load(sourceId = 'd2l-zh', preferredId?: string) {
     const revision = ++generation
+    navigation?.controller.abort()
     request?.abort()
     loading.value = true
     refreshing = false
@@ -87,6 +90,7 @@ export function useLibrary() {
   }
 
   async function select(page: ContentPage) {
+    navigation?.controller.abort()
     request?.abort()
     const controller = new AbortController()
     request = controller
@@ -105,23 +109,62 @@ export function useLibrary() {
     } finally { if(!controller.signal.aborted) reading.value=false }
   }
 
-  function followLink(link: URL) {
+  function followLink(link: URL, body: HTMLElement) {
     const hash = link.hash
     const url = new URL(link)
     url.hash = ''
-    const page = pages.value.find(item => item.originalUrl === url.href)
+    const page = hash && !selected.value?.originalUrl && url.href === location.href.split('#')[0]
+      ? selected.value
+      : pages.value.find(item => item.originalUrl === url.href)
     if (!page) return false
-    void (async () => {
-      if (selected.value?.id !== page.id) await select(page)
-      await nextTick()
-      if (selected.value?.id !== page.id) return
-      let id = hash.slice(1)
-      try { id = decodeURIComponent(id) } catch { /* Preserve literal fragment. */ }
-      const target = id && document.querySelector('.snapshot #' + CSS.escape(id))
-      const destination = target || document.querySelector('.reader')
-      destination?.scrollIntoView({block:'start'})
-    })()
+    const samePage = selected.value?.id === page.id
+    if (!samePage) void select(page)
+    navigation?.controller.abort()
+    const controller = new AbortController()
+    navigation = { controller, pageId: page.id, hash }
+    const { signal } = controller
+    const cancel = () => controller.abort()
+    signal.addEventListener('abort', () => { navigation = undefined }, { once: true })
+    for (const type of ['wheel', 'touchmove', 'pointerdown'] as const) {
+      window.addEventListener(type, cancel, { capture: true, passive: true, signal })
+    }
+    window.addEventListener('keydown', event => {
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) cancel()
+    }, { capture: true, signal })
+
+    if (samePage) snapshotReady(page.id, body)
     return true
+  }
+
+  // The outgoing chapter remains mounted during the out-in transition. Only
+  // resolve IDs against the new snapshot after it has generated its outline.
+  function snapshotReady(pageId: string, snapshot: HTMLElement) {
+    if (!navigation || navigation.pageId !== pageId || navigation.align) return
+    const { controller, hash } = navigation
+    let id = hash.slice(1)
+    try { id = decodeURIComponent(id) } catch { /* Preserve literal fragment. */ }
+    const target = id && snapshot.querySelector('#' + CSS.escape(id))
+    const reader = snapshot.closest('.reader')
+    if (!target || !reader) {
+      reader?.scrollIntoView({ block: 'start' })
+      controller.abort()
+      return
+    }
+
+    // Fonts and images can reflow content long after the first paint.
+    const align = () => {
+      if (!controller.signal.aborted && target.isConnected) target.scrollIntoView({ block: 'start', behavior: 'instant' })
+    }
+    navigation.align = align
+    const observer = new ResizeObserver(align)
+    observer.observe(reader)
+    controller.signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+    align()
+  }
+
+  function onReaderEntered() {
+    // The enter transition translates the reader without changing its size.
+    navigation?.align?.()
   }
 
   async function refreshCatalog(sourceId: string) {
@@ -162,5 +205,5 @@ export function useLibrary() {
     }
   }
 
-  return { pages, trash, reading, selected, localHtml, query, loading, error, filtered, load, refreshCatalog, select, followLink }
+  return { pages, trash, reading, selected, localHtml, query, loading, error, filtered, load, refreshCatalog, select, followLink, snapshotReady, onReaderEntered }
 }

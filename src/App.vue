@@ -1174,7 +1174,7 @@ watch(tasks, (next, previous) => {
 
       <!-- Center Stage: Authoring OR Reading -->
       <main ref="centerStage" class="center-stage" @scroll.passive="onCenterScroll">
-        <Transition name="stage-fade" mode="out-in">
+        <Transition name="stage-fade" mode="out-in" @after-enter="library.onReaderEntered">
           <ChapterEditor
             v-if="authoring && activeId"
             ref="chapterEditorRef"
@@ -1211,6 +1211,7 @@ watch(tasks, (next, previous) => {
               :importing-chapter="importingChapters"
               :chapter-import-status="chapterImportStatus"
               :follow-link="library.followLink"
+              @snapshot-ready="library.snapshotReady"
               @annotate="handleAnnotate"
               @quick-highlight="handleQuickHighlight"
               @update-note="handleUpdateNote"

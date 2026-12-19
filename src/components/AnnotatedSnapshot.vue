@@ -26,7 +26,7 @@ const props = defineProps<{
   objectAnnotate?: ObjectAnnotateSettings
   selfTestMode?: boolean
   revealedClozeIds?: Set<string>
-  followLink: (url: URL) => boolean
+  followLink: (url: URL, body: HTMLElement) => boolean
 }>()
 
 const emit = defineEmits<{
@@ -39,6 +39,7 @@ const emit = defineEmits<{
   'open-note': [note: SelectionNote]
   'toggle-cloze-reveal': [noteId: string]
   'toc-change': [items: TocItem[]]
+  'snapshot-ready': [pageId: string, body: HTMLElement]
   'variant-change': [payload: { active: string; options: string[]; noteVariants: Record<string, string> }]
 }>()
 
@@ -350,6 +351,7 @@ function prepare() {
   hoveredObject.value = null
   previewCard.value = null
   emit('toc-change', extractToc(body.value))
+  if (props.page) emit('snapshot-ready', props.page.id, body.value)
   layout()
 }
 
@@ -929,7 +931,7 @@ function follow(event: MouseEvent) {
   const anchor = event.target.closest('a[href]')
   if (anchor instanceof HTMLAnchorElement) {
     previewCard.value = null
-    if (props.followLink(new URL(anchor.href))) event.preventDefault()
+    if (body.value && props.followLink(new URL(anchor.href), body.value)) event.preventDefault()
     return
   }
   const sel = window.getSelection()

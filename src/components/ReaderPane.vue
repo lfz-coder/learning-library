@@ -27,7 +27,7 @@ const props = defineProps<{
   objectAnnotate?: ObjectAnnotateSettings
   importingChapter?: boolean
   chapterImportStatus?: string
-  followLink: (url: URL) => boolean
+  followLink: (url: URL, body: HTMLElement) => boolean
 }>()
 
 const emit = defineEmits<{
@@ -39,6 +39,7 @@ const emit = defineEmits<{
   'quote-to-note': [markdown: string]
   'open-note': [note: SelectionNote]
   'toc-change': [items: TocItem[]]
+  'snapshot-ready': [pageId: string, body: HTMLElement]
   'variant-change': [payload: { active: string; options: string[]; noteVariants: Record<string, string> }]
   'select-page': [page: ContentPage]
   'toggle-bookmark': []
@@ -279,6 +280,7 @@ defineExpose({ scrollToNote, scrollToHeading })
         :self-test-mode="selfTestMode"
         :revealed-cloze-ids="revealedClozeIds"
         :follow-link="followLink"
+        @snapshot-ready="(id, body) => emit('snapshot-ready', id, body)"
         @annotate="emit('annotate', $event)"
         @quick-highlight="handleQuickHighlight"
         @update-note="handleUpdateNote"
