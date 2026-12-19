@@ -26,8 +26,13 @@ export function useImportMonitor(
     timer = window.setTimeout(refreshMonitor, document.hidden ? Math.max(delay, 10_000) : delay)
   }
 
-  async function refreshDiagnostics() {
-    if (stopped || !diagnosticsVisible.value || diagnosticsRequest) return
+  async function refreshDiagnostics(force = false) {
+    if (stopped || !diagnosticsVisible.value) return
+    if (diagnosticsRequest) {
+      if (!force) return
+      diagnosticsRequest.abort()
+      diagnosticsRequest = undefined
+    }
     const request = new AbortController()
     diagnosticsRequest = request
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)])
@@ -93,5 +98,5 @@ export function useImportMonitor(
     document.removeEventListener('visibilitychange', visibilityChanged)
     window.clearTimeout(timer)
   })
-  return { metrics, diagnostics, monitorError, diagnosticsError, onDiagnosticsVisible, refreshMonitor }
+  return { metrics, diagnostics, monitorError, diagnosticsError, onDiagnosticsVisible, refreshMonitor, refreshDiagnostics }
 }

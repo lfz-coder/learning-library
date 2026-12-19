@@ -5,6 +5,7 @@ import type { Passage } from './lib/selectionAnchor'
 import { formatBlockquote } from './lib/selectionMarkdown'
 import type { TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
+import { clearDiagnostics as clearDiagnosticsApi } from './lib/importApi'
 import { catalogUpdate } from './lib/importStatus'
 import { chapterUrl } from './lib/catalog'
 import { purgeChapter as purgeChapterApi } from './lib/sourceStorage'
@@ -61,6 +62,7 @@ const {
   purge: purgeSource,
   clearTrash,
   removeTask,
+  clearFinishedTasks,
   runImport,
   uploadFiles,
   cancel: cancelImport,
@@ -127,10 +129,43 @@ function toggleReviewFlag() {
   showToast(next ? '已加入待复习清单' : '已移出待复习清单', next ? 'success' : 'info')
 }
 
-const { metrics, diagnostics, monitorError, diagnosticsError, onDiagnosticsVisible, refreshMonitor } =
+const { metrics, diagnostics, monitorError, diagnosticsError, onDiagnosticsVisible, refreshMonitor, refreshDiagnostics } =
   useImportMonitor(hasRunningImport, refreshTasks, () => {
     if (stateError.value) retryState()
   })
+
+const clearingTasks = ref(false)
+const clearingDiagnostics = ref(false)
+
+async function handleClearTasks() {
+  if (clearingTasks.value) return
+  clearingTasks.value = true
+  try {
+    const result = await clearFinishedTasks()
+    await refreshDiagnostics(true)
+    if (!result) {
+      if (importError.value) showToast(importError.value, 'error')
+      return
+    }
+    showToast(result.cleared ? `已清除 ${result.cleared} 条已结束任务` : '没有可清除的已结束任务', 'success')
+  } finally {
+    clearingTasks.value = false
+  }
+}
+
+async function handleClearDiagnostics() {
+  if (clearingDiagnostics.value) return
+  clearingDiagnostics.value = true
+  try {
+    const result = await clearDiagnosticsApi()
+    await refreshDiagnostics(true)
+    showToast(result.cleared ? `已清空 ${result.cleared} 条诊断记录` : '诊断记录已清空', 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '清空诊断记录失败', 'error')
+  } finally {
+    clearingDiagnostics.value = false
+  }
+}
 
 // Workbench pane visibility
 function readBool(key: string, fallback: boolean) {
@@ -1315,6 +1350,8 @@ watch(tasks, (next, previous) => {
       :save-source="saveSource"
       :convert-sources="convertSources"
       :upload-files="uploadFiles"
+      :clearing-tasks="clearingTasks"
+      :clearing-diagnostics="clearingDiagnostics"
       @select="switchSource"
       @remove-source="removeSource($event)"
       @restore-source="restoreSource($event)"
@@ -1328,6 +1365,8 @@ watch(tasks, (next, previous) => {
       @confirm-login="confirmImportLogin($event)"
       @skip-page="skipImportPage($event)"
       @remove-task="removeTask($event)"
+      @clear-tasks="handleClearTasks"
+      @clear-diagnostics="handleClearDiagnostics"
       @diagnostics-visible="onDiagnosticsVisible"
       @restored="onBackupRestored"
       @uploaded="onUploaded"

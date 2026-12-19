@@ -581,3 +581,121 @@ test('source cards keep uniform fixed height, progressive fade mask only on over
     expect(themeHeights, `theme ${theme}`).toEqual([themeHeights[0], themeHeights[0], themeHeights[0]])
   }
 })
+
+test('diagnostics manual clear uses inline confirmation, updates top status to healthy green, hides clear buttons, and stays synced with tasks tab', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  let tasks = [
+    { id: 'done-1', sourceId: 'd2l-zh', status: 'succeeded', progress: 100, message: '导入完成', updatedAt: '2026-12-18T10:00:00Z' },
+    { id: 'fail-1', sourceId: 'failed-src', status: 'failed', progress: 25, message: '导入失败', error: 'HTTP 502', updatedAt: '2026-12-18T11:00:00Z' },
+  ]
+  let entries = [
+    { id: 101, level: 'error', code: 'import_failed', message: 'HTTP 502', created_at: '2026-12-18T11:00:00Z' },
+    { id: 102, level: 'warning', code: 'fetch_retry', message: 'timeout', created_at: '2026-12-18T10:30:00Z' },
+  ]
+
+  await page.route('**/api/import', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: tasks })
+    return route.continue()
+  })
+  await page.route('**/api/import/history', route => {
+    if (route.request().method() === 'DELETE') {
+      const removedIds = tasks.filter(t => !['queued', 'running', 'waiting_login', 'cancelling'].includes(t.status)).map(t => t.id)
+      tasks = tasks.filter(t => ['queued', 'running', 'waiting_login', 'cancelling'].includes(t.status))
+      return route.fulfill({ json: { cleared: removedIds.length, removedIds, remaining: tasks.length } })
+    }
+    return route.continue()
+  })
+  await page.route('**/api/diagnostics*', route => {
+    if (route.request().method() === 'DELETE') {
+      const cleared = entries.length
+      entries = []
+      return route.fulfill({ json: { cleared } })
+    }
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: entries })
+    }
+    return route.continue()
+  })
+  await page.route('**/api/metrics', route =>
+    route.fulfill({
+      json: {
+        queueDepth: 0,
+        workers: 2,
+        errors: entries.filter(e => e.level === 'error').length,
+        warnings: entries.filter(e => e.level === 'warning').length,
+        tasks: tasks.length,
+        retentionDays: 7,
+      },
+    }),
+  )
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料管理' }).click()
+  const dialog = page.getByRole('dialog', { name: '资料管理' })
+  await dialog.getByRole('tab', { name: /运行诊断/ }).click()
+
+  const panel = dialog.locator('.admin-panel')
+  await expect(panel.locator('.overview')).toContainText('1 项导入待处理')
+  await expect(panel.locator('.task-item')).toHaveCount(2)
+  await expect(panel.locator('.diag-entry')).toHaveCount(2)
+  await expect(dialog.getByRole('tab', { name: /导入任务/ }).locator('.dialog-tab-badge')).toHaveText('2')
+
+  // Card headers remain single-line and uncluttered
+  const headerHeights = await panel.evaluate(el =>
+    Array.from(el.querySelectorAll<HTMLElement>('.diag-card-head')).map(h => Math.round(h.getBoundingClientRect().height)),
+  )
+  expect(headerHeights[0]).toBeLessThanOrEqual(56)
+  expect(headerHeights[1]).toBeLessThanOrEqual(56)
+
+  // Inline confirmation for clearing finished tasks: cancel keeps items intact, no alertdialog
+  await panel.getByRole('button', { name: '清除已完成' }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '确认清除' })).toBeVisible()
+  await panel.getByRole('button', { name: '取消' }).click()
+  await expect(panel.locator('.task-item')).toHaveCount(2)
+
+  // Confirm clearing finished tasks
+  await panel.getByRole('button', { name: '清除已完成' }).click()
+  await panel.getByRole('button', { name: '确认清除' }).click()
+  await expect(panel.locator('.task-item')).toHaveCount(0)
+  await expect(panel).toContainText('暂无最近任务')
+  await expect(panel).toContainText('7 天后自动清理')
+  await expect(panel.getByRole('button', { name: '清除已完成' })).toHaveCount(0)
+  // Tasks tab badge immediately reflects 0 with no ghost count
+  await expect(dialog.getByRole('tab', { name: /导入任务/ }).locator('.dialog-tab-badge')).toHaveText('0')
+  // Still warning because diagnostics errors remain
+  await expect(panel.locator('.overview')).toContainText('有历史错误')
+
+  // Inline confirmation for clearing diagnostics: cancel keeps entries intact
+  await panel.getByRole('button', { name: '清空记录' }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '确认清空' })).toBeVisible()
+  await panel.getByRole('button', { name: '取消' }).click()
+  await expect(panel.locator('.diag-entry')).toHaveCount(2)
+
+  // Confirm clearing diagnostics -> top status immediately turns soft green '运行正常'
+  await panel.getByRole('button', { name: '清空记录' }).click()
+  await panel.getByRole('button', { name: '确认清空' }).click()
+  await expect(panel.locator('.diag-entry')).toHaveCount(0)
+  await expect(panel).toContainText('暂无诊断记录')
+  await expect(panel.getByRole('button', { name: '清空记录' })).toHaveCount(0)
+  await expect(panel.locator('.overview .soft-dot.is-overview')).toHaveAttribute('data-level', 'success')
+  await expect(panel.locator('.overview')).toContainText('运行正常')
+  await expect(panel.locator('.overview')).toContainText('当前无需处理')
+  const metricValues = await panel.locator('.overview-metric-value').allTextContents()
+  expect(metricValues).toEqual(['0', '2', '0', '0'])
+
+  // Switching to Import Tasks tab shows consistent empty state
+  await dialog.getByRole('tab', { name: /导入任务/ }).click()
+  await expect(dialog).toContainText('暂无导入任务记录')
+
+  // Verify 0px jump across all 5 tabs after clearing
+  const tabPatterns = [/资料源/, /导入任务/, /回收站/, /运行诊断/, /MCP 服务/]
+  const tops: number[] = []
+  for (const pattern of tabPatterns) {
+    await dialog.getByRole('tab', { name: pattern }).click()
+    const top = await dialog.evaluate(el => Math.round(el.getBoundingClientRect().top * 100) / 100)
+    tops.push(top)
+  }
+  for (const top of tops) expect(top).toBe(tops[0])
+})

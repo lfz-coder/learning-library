@@ -7,6 +7,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 from .adapters import adapter_for
@@ -39,12 +40,54 @@ class ImportQueue:
     def recover(self) -> None:
         """Run after binding the server port, before starting workers."""
         with self.lock:
+            self.prune_expired()
             recovered = self.store.recover()
             for task in reversed(recovered):
                 self._history.remember(task)
             for task in recovered:
                 if task.status in ACTIVE_IMPORT_STATUSES:
                     self._recover(task)
+
+    def _protected_task_ids(self) -> set[str]:
+        return {job.task.task_id for job in self._active.values()}
+
+    def prune_expired(
+        self,
+        *,
+        retention_days: int | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, int]:
+        """Auto-expire finished import tasks and diagnostics older than retention_days."""
+        with self.lock:
+            protected = self._protected_task_ids()
+            expired_tasks = self.store.prune_expired_tasks(
+                retention_days=retention_days,
+                now=now,
+                protected_ids=protected,
+            )
+            for task_id in expired_tasks:
+                self._history.discard(task_id)
+            expired_diagnostics = self.store.prune_expired_diagnostics(
+                retention_days=retention_days,
+                now=now,
+            )
+            return {
+                "prunedTasks": len(expired_tasks),
+                "prunedDiagnostics": expired_diagnostics,
+            }
+
+    def clear_finished_history(self) -> dict[str, object]:
+        """Manually clear finished import task history while preserving active tasks."""
+        with self.lock:
+            protected = self._protected_task_ids()
+            removed_ids = self.store.clear_finished_tasks(protected_ids=protected)
+            for task_id in removed_ids:
+                self._history.discard(task_id)
+            return {
+                "cleared": len(removed_ids),
+                "removedIds": removed_ids,
+                "remaining": len(self._history),
+            }
 
     def _remember(self, task: ImportProgress) -> None:
         self._history.remember(task)
@@ -57,6 +100,7 @@ class ImportQueue:
 
     def snapshot(self, etag: str | None = None, *, delta=False) -> tuple[str, list[dict] | dict | None]:
         with self.lock:
+            self.prune_expired()
             return self._history.snapshot(etag, delta=delta)
 
     def get(self, task_id: str) -> dict:
@@ -74,6 +118,7 @@ class ImportQueue:
 
     def metrics(self) -> dict:
         with self.lock:
+            self.prune_expired()
             queued = sum(job.task.status == "queued" for job in self._active.values())
             return {"queueDepth": queued, "tasks": len(self._history)}
 

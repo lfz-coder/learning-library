@@ -30,3 +30,7 @@ export const fetchMetrics = (signal = AbortSignal.timeout(10_000)) =>
 export const fetchDiagnostics = (id?: string, signal = AbortSignal.timeout(10_000)) => api<Array<Record<string, unknown>>>(
   '/api/diagnostics' + (id ? '?taskId=' + encodeURIComponent(id) : ''), 'GET', undefined, signal,
 )
+export const clearImportHistory = () =>
+  api<{ cleared: number; removedIds: string[]; remaining: number }>('/api/import/history', 'DELETE')
+export const clearDiagnostics = (id?: string) =>
+  api<{ cleared: number }>('/api/diagnostics' + (id ? '?taskId=' + encodeURIComponent(id) : ''), 'DELETE')

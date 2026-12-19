@@ -253,6 +253,8 @@ class TrashCleaner:
             if not force and self._last_run and (now_mono - self._last_run) < min_interval:
                 return None
             result = purge_expired_trash(self.store, self.chapters, self.imports)
+            if hasattr(self.imports, "prune_expired"):
+                self.imports.prune_expired()
             self._last_run = time.monotonic()
             return result
         except Exception:

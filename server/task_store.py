@@ -1,19 +1,51 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
 from .content_schema import initialize_content_tables
-from .models import ImportProgress, SourceConfig
+from .models import ACTIVE_IMPORT_STATUSES, ImportProgress, SourceConfig
+
+
+DIAGNOSTICS_RETENTION_DAYS = 7
+IMPORT_HISTORY_RETENTION_DAYS = 7
+
+
+def get_history_retention_days() -> int:
+    raw = os.environ.get("LEARNING_HISTORY_RETENTION_DAYS") or os.environ.get("LEARNING_DIAGNOSTICS_RETENTION_DAYS")
+    if raw is None:
+        return DIAGNOSTICS_RETENTION_DAYS
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DIAGNOSTICS_RETENTION_DAYS
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts or not isinstance(ts, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _chunked(items: list[Any], size: int = 400) -> Iterator[list[Any]]:
+    for idx in range(0, len(items), size):
+        yield items[idx:idx + size]
 
 
 class NoteConflict(Exception):
@@ -288,15 +320,98 @@ class TaskStore:
         with self.lock, self.db() as conn:
             conn.execute("INSERT INTO diagnostics(task_id,level,code,message,context,created_at) VALUES(?,?,?,?,?,?)", (task_id, level, code, message, json.dumps(context or {}, ensure_ascii=False), utc_now()))
 
+    def prune_expired_diagnostics(
+        self,
+        *,
+        retention_days: int | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        days = get_history_retention_days() if retention_days is None else max(1, int(retention_days))
+        current = now or datetime.now(timezone.utc)
+        cutoff = current - timedelta(days=days)
+        with self.lock, self.db() as conn:
+            rows = conn.execute("SELECT id, created_at FROM diagnostics").fetchall()
+            expired_ids = [
+                row["id"]
+                for row in rows
+                if (ts := _parse_iso(row["created_at"])) is not None and ts < cutoff
+            ]
+            for batch in _chunked(expired_ids):
+                placeholders = ",".join("?" * len(batch))
+                conn.execute(f"DELETE FROM diagnostics WHERE id IN ({placeholders})", batch)
+            return len(expired_ids)
+
+    def prune_expired_tasks(
+        self,
+        *,
+        retention_days: int | None = None,
+        now: datetime | None = None,
+        protected_ids: set[str] | frozenset[str] = frozenset(),
+    ) -> list[str]:
+        """Delete finished import tasks older than retention_days. Active tasks and learning data are never touched."""
+        days = get_history_retention_days() if retention_days is None else max(1, int(retention_days))
+        current = now or datetime.now(timezone.utc)
+        cutoff = current - timedelta(days=days)
+        with self.lock, self.db() as conn:
+            rows = conn.execute("SELECT id, status, payload, updated_at, created_at FROM import_tasks").fetchall()
+            expired_ids: list[str] = []
+            for row in rows:
+                task_id = row["id"]
+                if task_id in protected_ids or row["status"] in ACTIVE_IMPORT_STATUSES:
+                    continue
+                payload_ts = None
+                try:
+                    data = json.loads(row["payload"]) if row["payload"] else {}
+                    if isinstance(data, dict):
+                        payload_ts = data.get("finishedAt") or data.get("finished_at") or data.get("updatedAt") or data.get("updated_at") or data.get("createdAt") or data.get("created_at")
+                except ValueError:
+                    payload_ts = None
+                ts = _parse_iso(payload_ts) or _parse_iso(row["updated_at"]) or _parse_iso(row["created_at"])
+                if ts is not None and ts < cutoff:
+                    expired_ids.append(task_id)
+            for batch in _chunked(expired_ids):
+                placeholders = ",".join("?" * len(batch))
+                conn.execute(f"DELETE FROM import_tasks WHERE id IN ({placeholders})", batch)
+            return expired_ids
+
+    def clear_diagnostics(self, task_id: str | None = None) -> int:
+        with self.lock, self.db() as conn:
+            if task_id:
+                cur = conn.execute("DELETE FROM diagnostics WHERE task_id=?", (task_id,))
+            else:
+                cur = conn.execute("DELETE FROM diagnostics")
+            return int(cur.rowcount or 0)
+
+    def clear_finished_tasks(
+        self,
+        *,
+        protected_ids: set[str] | frozenset[str] = frozenset(),
+    ) -> list[str]:
+        """Delete all finished import task records while preserving queued/running/active tasks and all learning data."""
+        with self.lock, self.db() as conn:
+            rows = conn.execute("SELECT id, status FROM import_tasks").fetchall()
+            removable = [
+                row["id"]
+                for row in rows
+                if row["id"] not in protected_ids and row["status"] not in ACTIVE_IMPORT_STATUSES
+            ]
+            for batch in _chunked(removable):
+                placeholders = ",".join("?" * len(batch))
+                conn.execute(f"DELETE FROM import_tasks WHERE id IN ({placeholders})", batch)
+            return removable
+
     def content_counts(self) -> dict[str, int]:
+        self.prune_expired_diagnostics()
         with self.db() as conn:
             row = conn.execute("""SELECT
                 (SELECT count(*) FROM imported_pages WHERE status='succeeded') AS pages,
                 (SELECT count(*) FROM imported_assets) AS assets,
-                (SELECT count(*) FROM diagnostics WHERE level='error') AS errors""").fetchone()
+                (SELECT count(*) FROM diagnostics WHERE level='error') AS errors,
+                (SELECT count(*) FROM diagnostics WHERE level IN ('warning', 'warn')) AS warnings""").fetchone()
             return dict(row)
 
     def list_diagnostics(self, task_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        self.prune_expired_diagnostics()
         with self.db() as conn:
             query = "SELECT * FROM diagnostics WHERE task_id=? ORDER BY id DESC LIMIT ?" if task_id else "SELECT * FROM diagnostics ORDER BY id DESC LIMIT ?"
             rows = conn.execute(query, (task_id, limit) if task_id else (limit,)).fetchall()

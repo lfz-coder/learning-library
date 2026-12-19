@@ -23,6 +23,8 @@ const props = defineProps<{
   saveSource: (input: SourceInput, source?: SourceConfig) => Promise<void>
   convertSources?: string[]
   uploadFiles?: (files: File[], target: 'html' | 'md' | ((file: File) => 'html' | 'md')) => Promise<ImportTask[]>
+  clearingTasks?: boolean
+  clearingDiagnostics?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -39,6 +41,8 @@ const emit = defineEmits<{
   'confirm-login': [taskId: string]
   'skip-page': [taskId: string]
   'remove-task': [taskId: string]
+  'clear-tasks': []
+  'clear-diagnostics': []
   restored: []
   uploaded: [sourceId: string]
   'diagnostics-visible': [visible: boolean]
@@ -430,7 +434,18 @@ defineExpose({ open, close })
         </section>
 
         <!-- Tab 4: Diagnostics -->
-        <AdminPanel v-else-if="tab === 'diagnostics'" :source-names="sourceNameMap" :error="error" :metrics="metrics" :diagnostics="diagnostics" :tasks="tasks" />
+        <AdminPanel
+          v-else-if="tab === 'diagnostics'"
+          :source-names="sourceNameMap"
+          :error="error"
+          :metrics="metrics"
+          :diagnostics="diagnostics"
+          :tasks="tasks"
+          :clearing-tasks="clearingTasks"
+          :clearing-diagnostics="clearingDiagnostics"
+          @clear-tasks="emit('clear-tasks')"
+          @clear-diagnostics="emit('clear-diagnostics')"
+        />
 
         <!-- Tab 5: MCP Service -->
         <McpSettingsPanel v-else-if="tab === 'mcp'" />

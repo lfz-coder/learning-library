@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { ImportMetrics, ImportTask, ImportTaskStatus } from '../types/library'
 import { isActiveImport, latestImports, statusLabels } from '../lib/importStatus'
 import { describeEntry, formatTime, taskDate } from '../lib/diagnostics'
@@ -10,14 +10,54 @@ const props = defineProps<{
   tasks: ImportTask[]
   sourceNames: Map<string, string>
   error: string
+  clearingTasks?: boolean
+  clearingDiagnostics?: boolean
+}>()
+
+const emit = defineEmits<{
+  'clear-tasks': []
+  'clear-diagnostics': []
 }>()
 
 const issuesOnly = ref(false)
+const confirmingTasks = ref(false)
+const confirmingDiagnostics = ref(false)
 const entries = computed(() => props.diagnostics.map(describeEntry).sort((a, b) => b.timestamp - a.timestamp))
 const issues = computed(() => entries.value.filter(e => e.level === 'warning' || e.level === 'error'))
 const visible = computed(() => issuesOnly.value ? issues.value : entries.value)
 const recent = computed(() => [...props.tasks].sort((a, b) =>
   (Date.parse(taskDate(b)) || 0) - (Date.parse(taskDate(a)) || 0)).slice(0, 8))
+const hasClearableTasks = computed(() => props.tasks.some(t => !isActiveImport(t)))
+const hasDiagnostics = computed(() => entries.value.length > 0)
+const retentionDays = computed(() => props.metrics.retentionDays || 7)
+
+watch(hasClearableTasks, has => {
+  if (!has) confirmingTasks.value = false
+})
+
+watch(hasDiagnostics, has => {
+  if (!has) confirmingDiagnostics.value = false
+})
+
+function startConfirmTasks() {
+  confirmingDiagnostics.value = false
+  confirmingTasks.value = true
+}
+
+function confirmClearTasks() {
+  confirmingTasks.value = false
+  emit('clear-tasks')
+}
+
+function startConfirmDiagnostics() {
+  confirmingTasks.value = false
+  confirmingDiagnostics.value = true
+}
+
+function confirmClearDiagnostics() {
+  confirmingDiagnostics.value = false
+  emit('clear-diagnostics')
+}
 
 const overview = computed(() => {
   if (props.error) return ['warning', '请查看上方提示', '当前数据可能不完整']
@@ -74,10 +114,46 @@ function taskLevel(status: ImportTaskStatus) {
       <section class="diag-card">
         <header class="diag-card-head">
           <h3>最近任务</h3>
-          <small class="diag-card-sub">按更新时间</small>
+          <div class="diag-head-actions">
+            <template v-if="hasClearableTasks">
+              <span v-if="confirmingTasks" class="diag-inline-confirm" role="group" aria-label="确认清除已完成任务">
+                <button
+                  type="button"
+                  class="diag-action-link is-danger"
+                  :disabled="clearingTasks"
+                  @click="confirmClearTasks"
+                >
+                  确认清除
+                </button>
+                <button
+                  type="button"
+                  class="diag-action-link"
+                  :disabled="clearingTasks"
+                  @click="confirmingTasks = false"
+                >
+                  取消
+                </button>
+              </span>
+              <button
+                v-else
+                type="button"
+                class="diag-action-link"
+                :disabled="clearingTasks"
+                @click="startConfirmTasks"
+              >
+                清除已完成
+              </button>
+            </template>
+            <small v-else class="diag-card-sub">
+              {{ tasks.length ? '仅含进行中任务' : `保留近 ${retentionDays} 天` }}
+            </small>
+          </div>
         </header>
         <div class="diag-scroll">
-          <p v-if="!tasks.length" class="diag-empty">暂无任务</p>
+          <div v-if="!tasks.length" class="diag-empty">
+            <p class="diag-empty-title">暂无最近任务</p>
+            <p class="diag-empty-sub">已结束的任务记录将在 {{ retentionDays }} 天后自动清理</p>
+          </div>
           <article
             v-for="task in recent"
             :key="task.id"
@@ -126,15 +202,47 @@ function taskLevel(status: ImportTaskStatus) {
       <section class="diag-card">
         <header class="diag-card-head">
           <h3>诊断记录</h3>
-          <div class="filters" role="group" aria-label="筛选诊断记录">
-            <button type="button" :aria-pressed="!issuesOnly" @click="issuesOnly = false">全部 {{ entries.length }}</button>
-            <button type="button" :aria-pressed="issuesOnly" @click="issuesOnly = true">仅告警与错误 {{ issues.length }}</button>
+          <div class="diag-head-actions">
+            <div class="filters" role="group" aria-label="筛选诊断记录">
+              <button type="button" :aria-pressed="!issuesOnly" @click="issuesOnly = false">全部 {{ entries.length }}</button>
+              <button type="button" :aria-pressed="issuesOnly" @click="issuesOnly = true">仅告警与错误 {{ issues.length }}</button>
+            </div>
+            <template v-if="hasDiagnostics">
+              <span v-if="confirmingDiagnostics" class="diag-inline-confirm" role="group" aria-label="确认清空诊断记录">
+                <button
+                  type="button"
+                  class="diag-action-link is-danger"
+                  :disabled="clearingDiagnostics"
+                  @click="confirmClearDiagnostics"
+                >
+                  确认清空
+                </button>
+                <button
+                  type="button"
+                  class="diag-action-link"
+                  :disabled="clearingDiagnostics"
+                  @click="confirmingDiagnostics = false"
+                >
+                  取消
+                </button>
+              </span>
+              <button
+                v-else
+                type="button"
+                class="diag-action-link"
+                :disabled="clearingDiagnostics"
+                @click="startConfirmDiagnostics"
+              >
+                清空记录
+              </button>
+            </template>
           </div>
         </header>
         <div class="diag-scroll">
-          <p v-if="!visible.length" class="diag-empty">
-            {{ issuesOnly ? '最近记录中没有告警或错误' : '暂无诊断记录' }}
-          </p>
+          <div v-if="!visible.length" class="diag-empty">
+            <p class="diag-empty-title">{{ issuesOnly ? '最近记录中没有告警或错误' : '暂无诊断记录' }}</p>
+            <p v-if="!issuesOnly" class="diag-empty-sub">系统诊断日志将在 {{ retentionDays }} 天后自动清理</p>
+          </div>
           <article
             v-for="item in visible"
             :key="item.id"
@@ -308,8 +416,8 @@ function taskLevel(status: ImportTaskStatus) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 8px;
+  flex-wrap: nowrap;
   padding: 14px 16px 10px;
   min-height: 48px;
 }
@@ -320,11 +428,67 @@ function taskLevel(status: ImportTaskStatus) {
   font-weight: 600;
   color: var(--ink-strong);
   letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.diag-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.diag-inline-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.diag-action-link {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  min-height: 26px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
+}
+
+.diag-action-link:hover:not(:disabled) {
+  color: var(--ink-strong);
+  background: color-mix(in srgb, var(--surface-hover) 72%, transparent);
+}
+
+.diag-action-link.is-danger {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger-soft) 72%, transparent);
+  font-weight: 600;
+}
+
+.diag-action-link.is-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+.diag-action-link:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .diag-card-sub {
   font-size: 11.5px;
   color: var(--subtle);
+  white-space: nowrap;
 }
 
 .diag-scroll {
@@ -339,11 +503,26 @@ function taskLevel(status: ImportTaskStatus) {
 }
 
 .diag-empty {
-  margin: 0;
-  padding: 24px 12px;
+  margin: auto 0;
+  padding: 32px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   text-align: center;
-  color: var(--subtle);
+}
+
+.diag-empty-title {
+  margin: 0;
+  color: var(--muted);
   font-size: 12.5px;
+  font-weight: 500;
+}
+
+.diag-empty-sub {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 11.5px;
 }
 
 /* Recent Tasks Items */

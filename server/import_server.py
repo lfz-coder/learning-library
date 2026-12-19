@@ -57,6 +57,7 @@ from .models import SourceConfig
 from .task_store import (
     NoteConflict,
     TaskStore,
+    get_history_retention_days,
     normalize_note_color,
     normalize_note_style,
     normalize_note_tags,
@@ -382,6 +383,8 @@ class Handler(BaseHTTPRequestHandler):
                 source = SourceConfig.from_dict(data["source"])
                 invalidate_source_frameworks_cache(source.id)
                 self.send_json(202, IMPORTS.start(source, data.get("taskId")))
+            elif method == "DELETE" and parts == ["history"]:
+                self.send_json(200, IMPORTS.clear_finished_history())
             elif method == "DELETE" and len(parts) == 1:
                 self.send_json(202, IMPORTS.cancel(parts[0]))
             elif method == "DELETE" and len(parts) == 2 and parts[1] == "history":
@@ -736,7 +739,14 @@ class Handler(BaseHTTPRequestHandler):
         if manage(self, "GET", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
         if self.path == "/api/metrics":
-            payload = {**METRICS, **STORE.content_counts(), "workers": IMPORT_WORKERS, **IMPORTS.metrics()}
+            IMPORTS.prune_expired()
+            payload = {
+                **METRICS,
+                **STORE.content_counts(),
+                "workers": IMPORT_WORKERS,
+                **IMPORTS.metrics(),
+                "retentionDays": get_history_retention_days(),
+            }
             self.send_json(200, payload)
             return
         if self.path.startswith("/api/diagnostics"):
@@ -787,6 +797,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if manage(self, "DELETE", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
+        if self.path == "/api/diagnostics" or self.path.startswith("/api/diagnostics?"):
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            params = dict(parse_qsl(query))
+            cleared = STORE.clear_diagnostics(params.get("taskId"))
+            self.send_json(200, {"cleared": cleared})
+            return
         if self.path.startswith("/api/notes/"):
             STORE.delete_note(unquote(self.path.removeprefix("/api/notes/")))
             self.send_json(204, {})
@@ -799,6 +815,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.handle_import("PUT"):
             return
         if manage(self, "PUT", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
+            return
+        if self.path == "/api/diagnostics" or self.path.startswith("/api/diagnostics?"):
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            params = dict(parse_qsl(query))
+            cleared = STORE.clear_diagnostics(params.get("taskId"))
+            self.send_json(200, {"cleared": cleared})
             return
         if self.path.startswith("/api/notes/"):
             note_id = unquote(self.path.removeprefix("/api/notes/").partition("?")[0])
