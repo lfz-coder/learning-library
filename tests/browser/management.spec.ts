@@ -448,3 +448,136 @@ test('diagnostics prioritize the latest task for each source over past failures'
   tasks[0].status = 'succeeded'
   await check('有历史错误')
 })
+
+test('source cards keep uniform fixed height, progressive fade mask only on overflow, and fixed toolbar over scrolling grid', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const longTitle = 'PixCake-AllQT 客户端架构全景指南（渲染管线与插件系统详解）'
+  const longDesc =
+    '全面梳理 PixCake-AllQT 桌面客户端的整体分层架构、跨平台 Qt/QML 渲染管线、AI 修图算子调度队列、多进程 IPC 通信协议、内存与显存生命周期管理，以及离线缓存、插件热加载与崩溃诊断体系的工程实践总结。'
+  const mockSources = [
+    {
+      id: 'd2l-zh',
+      name: '动手学深度学习',
+      kind: 'book',
+      description: '交互式深度学习教材与代码实践。',
+      homepage: 'https://zh.d2l.ai/',
+      imported: true,
+    },
+    {
+      id: 'pixcake-long',
+      name: longTitle,
+      kind: 'book',
+      description: longDesc,
+      homepage: 'https://docs.example.com/pixcake-allqt/architecture/overview',
+      imported: true,
+    },
+    {
+      id: 'short-card',
+      name: 'Rust 速查手册',
+      kind: 'website',
+      description: '',
+      homepage: 'https://cheats.rs/',
+      imported: false,
+    },
+    ...Array.from({ length: 9 }, (_, i) => ({
+      id: `extra-src-${i}`,
+      name: `扩展资料源 ${i + 1}`,
+      kind: i % 2 === 0 ? 'course' : 'file',
+      description: i % 3 === 0 ? longDesc : '简短说明文本。',
+      homepage: `https://example.org/extra/${i + 1}`,
+      imported: i % 2 === 0,
+    })),
+  ]
+
+  await page.route('**/api/sources', route =>
+    route.request().method() === 'GET' ? route.fulfill({ json: mockSources }) : route.continue(),
+  )
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料管理' }).click()
+  const dialog = page.getByRole('dialog', { name: '资料管理' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.source-card')).toHaveCount(mockSources.length)
+
+  // Verify uniform fixed height and aligned footers across cards in the first row
+  const metrics = await dialog.evaluate(el => {
+    const cards = Array.from(el.querySelectorAll<HTMLElement>('.source-card'))
+    return cards.slice(0, 3).map(card => {
+      const rect = card.getBoundingClientRect()
+      const content = card.querySelector<HTMLElement>('.source-card-content')!
+      const head = card.querySelector<HTMLElement>('.source-card-head')!
+      const title = card.querySelector<HTMLElement>('.source-card-title')!
+      const desc = card.querySelector<HTMLElement>('.source-card-desc')
+      const badges = card.querySelector<HTMLElement>('.source-card-badges')!
+      const footer = card.querySelector<HTMLElement>('.source-card-footer')!
+      const contentStyle = getComputedStyle(content)
+      const mask = contentStyle.maskImage !== 'none' ? contentStyle.maskImage : contentStyle.webkitMaskImage
+      return {
+        height: Math.round(rect.height * 100) / 100,
+        top: Math.round(rect.top * 100) / 100,
+        footerBottom: Math.round(footer.getBoundingClientRect().bottom * 100) / 100,
+        overflowing: content.classList.contains('is-overflowing'),
+        mask,
+        titleAttr: title.getAttribute('title'),
+        descAttr: desc?.getAttribute('title') ?? null,
+        badgesRight: Math.round(badges.getBoundingClientRect().right * 100) / 100,
+        headRight: Math.round(head.getBoundingClientRect().right * 100) / 100,
+        badgesLeft: Math.round(badges.getBoundingClientRect().left * 100) / 100,
+        titleRight: Math.round(title.getBoundingClientRect().right * 100) / 100,
+        badgesWidth: Math.round(badges.getBoundingClientRect().width * 100) / 100,
+      }
+    })
+  })
+
+  // All three cards in row 1 have identical height and aligned footers
+  expect(metrics[0].height).toBeGreaterThanOrEqual(190)
+  expect(metrics[0].height).toBeLessThanOrEqual(220)
+  expect(metrics[1].height).toBe(metrics[0].height)
+  expect(metrics[2].height).toBe(metrics[0].height)
+  expect(metrics[1].top).toBe(metrics[0].top)
+  expect(metrics[2].top).toBe(metrics[0].top)
+  expect(metrics[1].footerBottom).toBe(metrics[0].footerBottom)
+  expect(metrics[2].footerBottom).toBe(metrics[0].footerBottom)
+
+  // Long card gets progressive transparent fade mask; short cards stay crisp without mask
+  expect(metrics[1].overflowing).toBe(true)
+  expect(metrics[1].mask).toContain('linear-gradient')
+  expect(metrics[0].overflowing).toBe(false)
+  expect(metrics[0].mask).toBe('none')
+  expect(metrics[2].overflowing).toBe(false)
+  expect(metrics[2].mask).toBe('none')
+
+  // Long title & description preserve full title attributes and badges are never squished
+  expect(metrics[1].titleAttr).toBe(longTitle)
+  expect(metrics[1].descAttr).toBe(longDesc)
+  expect(metrics[1].badgesWidth).toBeGreaterThan(80)
+  expect(metrics[1].badgesLeft).toBeGreaterThanOrEqual(metrics[1].titleRight - 1)
+  expect(metrics[1].badgesRight).toBeLessThanOrEqual(metrics[1].headRight + 1)
+
+  // Toolbar stays fixed while the card grid scrolls independently
+  const scrollCheck = await dialog.evaluate(el => {
+    const toolbar = el.querySelector<HTMLElement>('.source-toolbar')!
+    const scroller = el.querySelector<HTMLElement>('.source-scroll')!
+    const firstCard = el.querySelector<HTMLElement>('.source-card')!
+    const toolbarTopBefore = Math.round(toolbar.getBoundingClientRect().top * 100) / 100
+    const cardTopBefore = Math.round(firstCard.getBoundingClientRect().top * 100) / 100
+    const canScroll = scroller.scrollHeight > scroller.clientHeight
+    scroller.scrollTo({ top: 180, behavior: 'instant' })
+    const toolbarTopAfter = Math.round(toolbar.getBoundingClientRect().top * 100) / 100
+    const cardTopAfter = Math.round(firstCard.getBoundingClientRect().top * 100) / 100
+    return { canScroll, toolbarTopBefore, toolbarTopAfter, cardTopBefore, cardTopAfter }
+  })
+  expect(scrollCheck.canScroll).toBe(true)
+  expect(scrollCheck.toolbarTopAfter).toBe(scrollCheck.toolbarTopBefore)
+  expect(scrollCheck.cardTopAfter).toBeLessThan(scrollCheck.cardTopBefore - 100)
+
+  // Verify uniform height and mask across all 12 themes
+  const themes = ['light', 'eink', 'paper', 'mist', 'sage', 'rose', 'sepia', 'forest', 'dark', 'mocha', 'midnight', 'dusk']
+  for (const theme of themes) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t }, theme)
+    const themeHeights = await dialog.evaluate(el =>
+      Array.from(el.querySelectorAll<HTMLElement>('.source-card')).slice(0, 3).map(c => Math.round(c.getBoundingClientRect().height)),
+    )
+    expect(themeHeights, `theme ${theme}`).toEqual([themeHeights[0], themeHeights[0], themeHeights[0]])
+  }
+})

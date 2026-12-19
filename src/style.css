@@ -4763,29 +4763,116 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   overflow: hidden;
   padding: 18px 22px 20px;
 }
+.dialog-body.is-sources {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 16px 22px 0;
+  gap: 12px;
+}
+.dialog-body.is-sources > [role="alert"] {
+  flex-shrink: 0;
+  margin: 0;
+}
 
 /* Source Manager Cards */
-.source-manager { display: grid; gap: 14px; }
-.source-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.source-manager {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.source-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
 .source-toolbar > button,
 .source-toolbar .manage-actions > button,
 .source-toolbar .manage-actions > .action-menu > button { height: 34px; }
-.source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.source-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: -2px -4px 0;
+  padding: 2px 4px 20px;
+}
+.source-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
 .source-card {
+  height: 204px;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 14px;
   background: var(--bg);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   transition: border-color 0.15s;
 }
 .source-card.active { border-color: var(--accent); background: var(--accent-soft); }
-.source-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.source-card-title { font-weight: 600; font-size: 14.5px; color: var(--ink-strong); }
-.source-card-desc { font-size: 12.5px; color: var(--muted); margin: 0; line-height: 1.5; }
-.source-card-url { font-size: 12px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-card-content {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.source-card-content > * {
+  flex-shrink: 0;
+}
+.source-card-content.is-overflowing {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+}
+.source-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.source-card-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 14.5px;
+  line-height: 1.4;
+  color: var(--ink-strong);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.source-card-desc {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.source-card-url {
+  font-size: 12px;
+  color: var(--subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-import-live { flex-shrink: 0; }
 .source-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line); }
 
 .source-form {
@@ -5601,8 +5688,10 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   align-items: center;
   gap: 6px;
   flex: none;
+  white-space: nowrap;
 }
 .source-card-footer {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -5767,6 +5856,7 @@ button:active:not(:disabled) {
   .editor-meta, .editor-split.with-preview, .source-form-grid, .chapter-pager { grid-template-columns: 1fr; }
   .admin-columns { grid-template-columns: 1fr; flex: none; }
   .dialog-body.is-diagnostics { overflow-y: auto; padding: 16px; }
+  .dialog-body.is-sources { padding: 14px 16px 0; }
   .snapshot { font-size: calc(var(--text-size) - 0.5px); line-height: 1.8; }
   .snapshot .d2l-hero { display: block; }
   .snapshot .d2l-hero-cover { max-width: 176px; margin: 16px auto; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import SourceForm from './SourceForm.vue'
 import AppIcon from './AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './AppActionMenu.vue'
@@ -192,6 +192,99 @@ const matches = computed(() =>
   ),
 )
 
+const contentEls = new Map<string, HTMLElement>()
+const overflowingIds = ref<Set<string>>(new Set())
+let resizeObserver: ResizeObserver | null = null
+
+function isContentOverflowing(el: HTMLElement): boolean {
+  return el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1
+}
+
+function updateOverflow(id: string, el: HTMLElement) {
+  const overflowing = isContentOverflowing(el)
+  const had = overflowingIds.value.has(id)
+  if (overflowing === had) return
+  const next = new Set(overflowingIds.value)
+  if (overflowing) next.add(id)
+  else next.delete(id)
+  overflowingIds.value = next
+}
+
+function measureAllOverflows() {
+  let changed = false
+  const next = new Set(overflowingIds.value)
+  for (const [id, el] of contentEls) {
+    const overflowing = isContentOverflowing(el)
+    if (overflowing !== next.has(id)) {
+      changed = true
+      if (overflowing) next.add(id)
+      else next.delete(id)
+    }
+  }
+  for (const id of Array.from(next)) {
+    if (!contentEls.has(id)) {
+      next.delete(id)
+      changed = true
+    }
+  }
+  if (changed) overflowingIds.value = next
+}
+
+function setContentRef(id: string, el: Element | ComponentPublicInstance | null) {
+  const prev = contentEls.get(id)
+  if (prev && prev !== el) {
+    resizeObserver?.unobserve(prev)
+    contentEls.delete(id)
+  }
+  if (el instanceof HTMLElement) {
+    contentEls.set(id, el)
+    resizeObserver?.observe(el)
+    updateOverflow(id, el)
+  } else if (prev && overflowingIds.value.has(id)) {
+    const next = new Set(overflowingIds.value)
+    next.delete(id)
+    overflowingIds.value = next
+  }
+}
+
+onMounted(() => {
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement
+        const id = el.dataset.sourceId
+        if (id) updateOverflow(id, el)
+      }
+    })
+    for (const el of contentEls.values()) {
+      resizeObserver.observe(el)
+    }
+  }
+  measureAllOverflows()
+  if (typeof document !== 'undefined' && 'fonts' in document) {
+    void (document as Document & { fonts: FontFaceSet }).fonts.ready.then(() => {
+      measureAllOverflows()
+    })
+  }
+})
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  contentEls.clear()
+})
+
+watch(
+  () =>
+    matches.value
+      .map(s => `${s.id}\0${s.name}\0${s.description ?? ''}\0${s.homepage ?? ''}\0${props.isBusy(s.id) ? 1 : 0}`)
+      .join('\n'),
+  () => {
+    measureAllOverflows()
+  },
+  { flush: 'post' },
+)
+
 async function archive(source: SourceConfig) {
   const ok = await confirm({
     title: '移入回收站',
@@ -373,107 +466,116 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       </div>
     </div>
 
-    <SourceForm
-      v-if="form"
-      :key="form.mode + ':' + (form.source?.id || 'new')"
-      :source="form.mode === 'edit' ? form.source : undefined"
-      :clone-from="form.mode === 'clone' ? form.source : undefined"
-      :locked-import="form.mode === 'edit' && !!form.source && isImported(form.source)"
-      :importing="form.mode === 'edit' && !!form.source && isBusy(form.source.id)"
-      :save="saveSource"
-      @close="form = null"
-    />
+    <div class="source-scroll">
+      <SourceForm
+        v-if="form"
+        :key="form.mode + ':' + (form.source?.id || 'new')"
+        :source="form.mode === 'edit' ? form.source : undefined"
+        :clone-from="form.mode === 'clone' ? form.source : undefined"
+        :locked-import="form.mode === 'edit' && !!form.source && isImported(form.source)"
+        :importing="form.mode === 'edit' && !!form.source && isBusy(form.source.id)"
+        :save="saveSource"
+        @close="form = null"
+      />
 
-    <div class="source-grid">
-      <article
-        v-for="s in matches"
-        :key="s.id"
-        class="source-card source"
-        :class="{ active: s.id === activeId }"
-      >
-        <div class="source-card-head">
-          <strong class="source-card-title">{{ s.name }}</strong>
-          <div class="source-card-badges">
-            <span
-              v-if="isImported(s) && !isBusy(s.id)"
-              class="status-pill"
-              data-status="succeeded"
-              title="已存为独立本地副本，防止重复导入覆盖笔记与便利贴"
-            >
-              ✓ 本地副本
-            </span>
-            <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
-          </div>
-        </div>
-        <p v-if="s.description" class="source-card-desc">{{ s.description }}</p>
-        <div v-if="s.homepage" class="source-card-url" :title="s.homepage">{{ s.homepage }}</div>
-
-        <div v-if="isBusy(s.id)" class="source-import-live" aria-live="polite">
-          <div class="source-import-head">
-            <span class="manage-actions" style="gap: 6px">
-              <span class="spinner" aria-hidden="true" />
-              <strong>{{ statusLabels[activeTasks.get(s.id)?.status ?? 'queued'] }}</strong>
-            </span>
-            <b>{{ activeTasks.get(s.id)?.progress ?? 0 }}%</b>
-          </div>
-          <div class="progress-track">
-            <div
-              class="progress-bar-inner animated"
-              :style="{ width: Math.max(8, Math.min(100, activeTasks.get(s.id)?.progress ?? 8)) + '%' }"
-            />
-          </div>
-          <small v-if="activeTasks.get(s.id)?.message" class="source-import-msg">{{ activeTasks.get(s.id)?.message }}</small>
-        </div>
-
-        <div class="source-card-footer">
-          <div class="source-card-primary">
-            <button
-              type="button"
-              class="btn-sm"
-              :class="s.id === activeId ? 'btn-primary' : ''"
-              @click="form = null; emit('select', s.id)"
-            >
-              {{ s.id === activeId ? '当前阅读中' : '切换阅读' }}
-            </button>
-            <button
-              v-if="isBusy(s.id)"
-              type="button"
-              class="btn-sm"
-              :disabled="!activeTasks.has(s.id) || activeTasks.get(s.id)?.status === 'cancelling'"
-              @click="emit('cancel', s.id)"
-            >
-              取消导入
-            </button>
-            <button
-              v-else-if="!isImported(s) && s.homepage"
-              type="button"
-              class="btn-sm"
-              @click="importSource(s.id)"
-            >
-              {{ resumeTaskId(s.id) ? '继续导入' : '开始在线导入' }}
-            </button>
+      <div class="source-grid">
+        <article
+          v-for="s in matches"
+          :key="s.id"
+          class="source-card source"
+          :class="{ active: s.id === activeId }"
+        >
+          <div
+            :ref="el => setContentRef(s.id, el)"
+            :data-source-id="s.id"
+            class="source-card-content"
+            :class="{ 'is-overflowing': overflowingIds.has(s.id) }"
+          >
+            <div class="source-card-head">
+              <strong class="source-card-title" :title="s.name">{{ s.name }}</strong>
+              <div class="source-card-badges">
+                <span
+                  v-if="isImported(s) && !isBusy(s.id)"
+                  class="status-pill"
+                  data-status="succeeded"
+                  title="已存为独立本地副本，防止重复导入覆盖笔记与便利贴"
+                >
+                  ✓ 本地副本
+                </span>
+                <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
+              </div>
+            </div>
+            <p v-if="s.description" class="source-card-desc" :title="s.description">{{ s.description }}</p>
+            <div v-if="s.homepage" class="source-card-url" :title="s.homepage">{{ s.homepage }}</div>
           </div>
 
-          <div class="source-card-secondary">
-            <AppActionMenu
-              :items="exportMenuItems(s)"
-              icon="download"
-              aria-label="导出资料源"
-              title="导出资料源（ZIP / 合集 MD）"
-              variant="icon"
-              align="right"
-            />
-            <AppActionMenu
-              :items="moreMenuItems(s)"
-              icon="more"
-              aria-label="更多操作"
-              title="编辑、另存为新副本或删除"
-              variant="icon"
-              align="right"
-            />
+          <div v-if="isBusy(s.id)" class="source-import-live" aria-live="polite">
+            <div class="source-import-head">
+              <span class="manage-actions" style="gap: 6px">
+                <span class="spinner" aria-hidden="true" />
+                <strong>{{ statusLabels[activeTasks.get(s.id)?.status ?? 'queued'] }}</strong>
+              </span>
+              <b>{{ activeTasks.get(s.id)?.progress ?? 0 }}%</b>
+            </div>
+            <div class="progress-track">
+              <div
+                class="progress-bar-inner animated"
+                :style="{ width: Math.max(8, Math.min(100, activeTasks.get(s.id)?.progress ?? 8)) + '%' }"
+              />
+            </div>
+            <small v-if="activeTasks.get(s.id)?.message" class="source-import-msg">{{ activeTasks.get(s.id)?.message }}</small>
           </div>
-        </div>
-      </article>
+
+          <div class="source-card-footer">
+            <div class="source-card-primary">
+              <button
+                type="button"
+                class="btn-sm"
+                :class="s.id === activeId ? 'btn-primary' : ''"
+                @click="form = null; emit('select', s.id)"
+              >
+                {{ s.id === activeId ? '当前阅读中' : '切换阅读' }}
+              </button>
+              <button
+                v-if="isBusy(s.id)"
+                type="button"
+                class="btn-sm"
+                :disabled="!activeTasks.has(s.id) || activeTasks.get(s.id)?.status === 'cancelling'"
+                @click="emit('cancel', s.id)"
+              >
+                取消导入
+              </button>
+              <button
+                v-else-if="!isImported(s) && s.homepage"
+                type="button"
+                class="btn-sm"
+                @click="importSource(s.id)"
+              >
+                {{ resumeTaskId(s.id) ? '继续导入' : '开始在线导入' }}
+              </button>
+            </div>
+
+            <div class="source-card-secondary">
+              <AppActionMenu
+                :items="exportMenuItems(s)"
+                icon="download"
+                aria-label="导出资料源"
+                title="导出资料源（ZIP / 合集 MD）"
+                variant="icon"
+                align="right"
+              />
+              <AppActionMenu
+                :items="moreMenuItems(s)"
+                icon="more"
+                aria-label="更多操作"
+                title="编辑、另存为新副本或删除"
+                variant="icon"
+                align="right"
+              />
+            </div>
+          </div>
+        </article>
+      </div>
     </div>
 
     <div v-if="frameworkPrompt" class="modal-backdrop" role="presentation" @click.self="frameworkPrompt = null">
