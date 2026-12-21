@@ -20,7 +20,7 @@ import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { serializeRangeToMarkdown } from '../lib/selectionMarkdown'
 import { enhanceSnapshotTables, wrapSnapshotTables, type SnapshotTableController } from '../lib/snapshotTables'
 import { typesetSnapshot } from '../lib/math'
-import { highlightCodeBlocks } from '../lib/codeHighlight'
+import { copyCodeFromButton, highlightCodeBlocks } from '../lib/codeHighlight'
 import { observeThemeChange, renderMermaidBlocks } from '../lib/mermaid'
 import { resolveLinkPreview, type LinkPreviewData } from '../lib/linkPreview'
 import { SnapshotTabs } from '../lib/snapshotTabs'
@@ -1051,17 +1051,11 @@ function follow(event: MouseEvent) {
   }
   const copy = event.target.closest<HTMLButtonElement>('.code-copy-button')
   if (copy) {
-    const code = copy.parentElement?.querySelector('pre code')
-    if (code) {
-      void navigator.clipboard.writeText(code.textContent || '').then(
-        () => {
-          copy.dataset.feedback = '已复制'
-          showToast('代码已复制', 'success')
-          window.setTimeout(() => { delete copy.dataset.feedback }, 1800)
-        },
-        () => { copy.dataset.feedback = '复制失败' },
-      )
-    }
+    event.preventDefault()
+    event.stopPropagation()
+    void copyCodeFromButton(copy).then(ok => {
+      if (ok) showToast('代码已复制', 'success')
+    })
     return
   }
   const anchor = event.target.closest('a[href]')

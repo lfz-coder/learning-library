@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch, watchEffect } from 'vu
 import { renderMarkdownToHtml } from '../lib/markdown'
 import { wrapSnapshotTables } from '../lib/snapshotTables'
 import { typesetSnapshot } from '../lib/math'
-import { highlightCodeBlocks } from '../lib/codeHighlight'
+import { copyCodeFromButton, highlightCodeBlocks } from '../lib/codeHighlight'
 import { type LatexSnippet } from '../lib/editorCompletions'
 import { useConfirm } from '../composables/useConfirm'
 import FloatingPaperSheet from './FloatingPaperSheet.vue'
@@ -60,7 +60,17 @@ function setViewMode(mode: PageNoteViewMode, focusEditor = false) {
   }
 }
 
-function handlePreviewDblClick() {
+function handlePreviewClick(event: MouseEvent) {
+  if (!(event.target instanceof Element)) return
+  const btn = event.target.closest<HTMLButtonElement>('.code-copy-button')
+  if (!btn) return
+  event.preventDefault()
+  event.stopPropagation()
+  void copyCodeFromButton(btn)
+}
+
+function handlePreviewDblClick(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest('.code-copy-button')) return
   if (viewMode.value !== 'preview') return
   setViewMode('edit', true)
 }
@@ -315,6 +325,7 @@ onBeforeUnmount(() => {
           class="page-note-preview-pane"
           :class="{ 'is-full-preview': viewMode === 'preview' }"
           aria-label="笔记实时预览"
+          @click="handlePreviewClick"
           @dblclick="handlePreviewDblClick"
         >
           <div ref="previewEl" class="page-note-preview-content snapshot" />

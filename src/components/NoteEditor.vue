@@ -177,6 +177,11 @@ function enterEdit() {
   void nextTick(() => inputRef.value?.focus())
 }
 
+function handleNoteViewDblClick(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest('.code-copy-button')) return
+  enterEdit()
+}
+
 async function confirmDiscardIfDirty(): Promise<boolean> {
   if (!isDirty.value) return true
   return confirm({
@@ -499,7 +504,7 @@ defineExpose({
           />
         </div>
       </div>
-      <div class="passage-note-view" title="双击进入编辑" @dblclick="enterEdit">
+      <div class="passage-note-view" title="双击进入编辑" @dblclick="handleNoteViewDblClick">
         <NoteBody :content="draft" />
       </div>
       <footer v-if="!embedded" class="passage-view-footer">

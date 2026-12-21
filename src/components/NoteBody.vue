@@ -2,12 +2,21 @@
 import { ref, watchPostEffect } from 'vue'
 import { renderMarkdownToHtml } from '../lib/markdown'
 import { typesetSnapshot } from '../lib/math'
-import { highlightCodeBlocks } from '../lib/codeHighlight'
+import { copyCodeFromButton, highlightCodeBlocks } from '../lib/codeHighlight'
 import { useImageLightbox } from '../composables/useImageLightbox'
 
 const props = defineProps<{ content: string; compact?: boolean }>()
 const root = ref<HTMLElement>()
 const { openFromDoubleClick } = useImageLightbox()
+
+function handleClick(event: MouseEvent) {
+  if (!(event.target instanceof Element)) return
+  const btn = event.target.closest<HTMLButtonElement>('.code-copy-button')
+  if (!btn) return
+  event.preventDefault()
+  event.stopPropagation()
+  void copyCodeFromButton(btn)
+}
 
 watchPostEffect(() => {
   const el = root.value
@@ -44,5 +53,5 @@ watchPostEffect(() => {
 })
 </script>
 <template>
-  <div ref="root" class="note-content" :class="{ 'note-content-compact': compact }" @dblclick="openFromDoubleClick" />
+  <div ref="root" class="note-content" :class="{ 'note-content-compact': compact }" @click="handleClick" @dblclick="openFromDoubleClick" />
 </template>

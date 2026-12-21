@@ -165,6 +165,73 @@ export function extractPreText(pre: HTMLElement): string {
   return parts.join('').replace(/\r\n?/g, '\n').replace(/\n$/, '')
 }
 
+const AUTO_DETECT_LANGUAGES = [
+  'python',
+  'cpp',
+  'c',
+  'glsl',
+  'javascript',
+  'typescript',
+  'rust',
+  'go',
+  'java',
+  'bash',
+  'json',
+  'yaml',
+  'sql',
+  'html',
+  'css',
+]
+
+const copyFeedbackTimers = new WeakMap<HTMLButtonElement, number>()
+
+async function writeClipboardText(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Fallback to execCommand below when clipboard API is blocked or unavailable
+    }
+  }
+  if (typeof document === 'undefined') return false
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.left = '-9999px'
+  textarea.style.top = '0'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  try {
+    textarea.select()
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+  }
+}
+
+export async function copyCodeFromButton(buttonEl: HTMLButtonElement): Promise<boolean> {
+  const scaffold = buttonEl.closest<HTMLElement>('.code-copy-outer-scaffold') ?? buttonEl.parentElement
+  const codeEl = scaffold?.querySelector<HTMLElement>('pre code')
+  const preEl = scaffold?.querySelector<HTMLElement>('pre')
+  const text = codeEl ? (codeEl.textContent ?? '') : (preEl ? extractPreText(preEl) : null)
+  if (text === null) return false
+
+  const ok = await writeClipboardText(text)
+  const prevTimer = copyFeedbackTimers.get(buttonEl)
+  if (prevTimer !== undefined) window.clearTimeout(prevTimer)
+  buttonEl.dataset.feedback = ok ? '已复制' : '复制失败'
+  const timer = window.setTimeout(() => {
+    delete buttonEl.dataset.feedback
+    copyFeedbackTimers.delete(buttonEl)
+  }, 1600)
+  copyFeedbackTimers.set(buttonEl, timer)
+  return ok
+}
+
 /**
  * Enhances all <pre><code> blocks inside a rendered snapshot or preview using highlight.js.
  * Consolidates stray contenteditable sibling nodes inside <pre> into one clean <code> so
@@ -185,7 +252,7 @@ export function highlightCodeBlocks(root: HTMLElement): void {
     if (rawLang && rawLang !== 'plaintext' && hljs.getLanguage(rawLang)) {
       html = hljs.highlight(text, { language: rawLang, ignoreIllegals: true }).value
     } else if (!rawLang && text.length >= 12) {
-      const auto = hljs.highlightAuto(text, ['python', 'cpp', 'glsl', 'javascript', 'bash', 'json', 'sql'])
+      const auto = hljs.highlightAuto(text, AUTO_DETECT_LANGUAGES)
       if (auto.relevance >= 3 && auto.language) {
         html = auto.value
         resolvedLang = auto.language

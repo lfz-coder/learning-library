@@ -2019,22 +2019,22 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 
 /* Pandoc / Quarto / highlight.js Syntax Token Colors */
 .snapshot .sourceCode .kw, .snapshot .sourceCode .cf, .snapshot .sourceCode .im,
-.snapshot .hljs-keyword, .snapshot .hljs-selector-tag, .snapshot .hljs-meta-keyword { color: var(--syn-kw); font-weight: 600; }
+:is(.snapshot, .note-content) .hljs-keyword, :is(.snapshot, .note-content) .hljs-selector-tag, :is(.snapshot, .note-content) .hljs-meta-keyword { color: var(--syn-kw); font-weight: 600; }
 .snapshot .sourceCode .st, .snapshot .sourceCode .ss, .snapshot .sourceCode .sc, .snapshot .sourceCode .ch, .snapshot .sourceCode .vs,
-.snapshot .hljs-string, .snapshot .hljs-regexp, .snapshot .hljs-addition, .snapshot .hljs-template-tag { color: var(--syn-st); }
+:is(.snapshot, .note-content) .hljs-string, :is(.snapshot, .note-content) .hljs-regexp, :is(.snapshot, .note-content) .hljs-addition, :is(.snapshot, .note-content) .hljs-template-tag { color: var(--syn-st); }
 .snapshot .sourceCode .dv, .snapshot .sourceCode .fl, .snapshot .sourceCode .bn, .snapshot .sourceCode .cn,
-.snapshot .hljs-number, .snapshot .hljs-literal, .snapshot .hljs-symbol { color: var(--syn-num); }
+:is(.snapshot, .note-content) .hljs-number, :is(.snapshot, .note-content) .hljs-literal, :is(.snapshot, .note-content) .hljs-symbol { color: var(--syn-num); }
 .snapshot .sourceCode .fu,
-.snapshot .hljs-title, .snapshot .hljs-title\.function_, .snapshot .hljs-section { color: var(--syn-fn); font-weight: 500; }
+:is(.snapshot, .note-content) .hljs-title, :is(.snapshot, .note-content) .hljs-title\.function_, :is(.snapshot, .note-content) .hljs-section { color: var(--syn-fn); font-weight: 500; }
 .snapshot .sourceCode .bu, .snapshot .sourceCode .dt,
-.snapshot .hljs-built_in, .snapshot .hljs-type, .snapshot .hljs-title\.class_ { color: var(--syn-bu); }
+:is(.snapshot, .note-content) .hljs-built_in, :is(.snapshot, .note-content) .hljs-type, :is(.snapshot, .note-content) .hljs-title\.class_ { color: var(--syn-bu); }
 .snapshot .sourceCode .co, .snapshot .sourceCode .do, .snapshot .sourceCode .an,
-.snapshot .hljs-comment, .snapshot .hljs-quote, .snapshot .hljs-doctag { color: var(--syn-co); font-style: italic; }
+:is(.snapshot, .note-content) .hljs-comment, :is(.snapshot, .note-content) .hljs-quote, :is(.snapshot, .note-content) .hljs-doctag { color: var(--syn-co); font-style: italic; }
 .snapshot .sourceCode .at, .snapshot .sourceCode .pp,
-.snapshot .hljs-attr, .snapshot .hljs-attribute, .snapshot .hljs-meta, .snapshot .hljs-variable\.language_ { color: var(--syn-at); }
-.snapshot .sourceCode .op, .snapshot .hljs-operator, .snapshot .hljs-punctuation { color: var(--syn-op); }
-.snapshot .hljs-params { color: var(--ink); }
-.snapshot .sourceCode .er, .snapshot .sourceCode .al, .snapshot .hljs-deletion { color: var(--danger); font-weight: 600; }
+:is(.snapshot, .note-content) .hljs-attr, :is(.snapshot, .note-content) .hljs-attribute, :is(.snapshot, .note-content) .hljs-meta, :is(.snapshot, .note-content) .hljs-variable\.language_ { color: var(--syn-at); }
+.snapshot .sourceCode .op, :is(.snapshot, .note-content) .hljs-operator, :is(.snapshot, .note-content) .hljs-punctuation { color: var(--syn-op); }
+:is(.snapshot, .note-content) .hljs-params { color: var(--ink); }
+.snapshot .sourceCode .er, .snapshot .sourceCode .al, :is(.snapshot, .note-content) .hljs-deletion { color: var(--danger); font-weight: 600; }
 
 /* Jupyter / D2L Code Cells & Output Modules */
 .snapshot .cell { margin: 20px 0; }
@@ -3517,6 +3517,7 @@ body.is-table-resizing-row * {
   border-radius: 4px;
 }
 .note-content pre {
+  position: relative;
   margin: 8px 0;
   padding: 10px 12px;
   max-width: 100%;
@@ -3528,10 +3529,60 @@ body.is-table-resizing-row * {
   border: 1px solid var(--code-border);
   border-left: 3px solid var(--code-accent);
   border-radius: 7px;
+  color: var(--ink-strong);
 }
 .note-content .code-copy-outer-scaffold { max-width: 100%; min-width: 0; }
+.note-content:not(.note-content-compact) .code-copy-outer-scaffold {
+  position: relative;
+  margin: 8px 0;
+}
+.note-content:not(.note-content-compact) pre[data-lang],
+.note-content:not(.note-content-compact) .code-copy-outer-scaffold pre {
+  padding-top: 32px;
+}
+.note-content:not(.note-content-compact) .code-copy-outer-scaffold pre {
+  margin: 0;
+}
+.note-content:not(.note-content-compact) pre[data-lang]::before,
+.note-content:not(.note-content-compact) .code-copy-outer-scaffold[data-lang]::before {
+  content: attr(data-lang);
+  position: absolute;
+  left: 12px;
+  top: 8px;
+  font: 600 10.5px/1 var(--sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--subtle);
+  pointer-events: none;
+  z-index: 2;
+}
+.note-content:not(.note-content-compact) .code-copy-outer-scaffold[data-lang] pre[data-lang]::before {
+  content: none;
+}
+.note-content:not(.note-content-compact) .code-copy-button {
+  position: absolute;
+  right: 7px;
+  top: 5px;
+  padding: 2px 8px;
+  font: 500 11px/1.4 var(--sans);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  cursor: pointer;
+  z-index: 2;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.note-content:not(.note-content-compact) .code-copy-button:hover,
+.note-content:not(.note-content-compact) .code-copy-button[data-feedback="已复制"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+.note-content:not(.note-content-compact) .code-copy-button::after { content: "复制代码"; }
+.note-content:not(.note-content-compact) .code-copy-button[data-feedback]::after { content: attr(data-feedback); }
 .note-content pre code { background: transparent; border: 0; padding: 0; display: block; white-space: pre; }
-.note-content .code-copy-button { display: none; }
+.note-content-compact .code-copy-button { display: none; }
 .note-image { max-width: 100%; max-height: 260px; border-radius: 6px; margin-top: 6px; display: block; }
 
 /* Inline Annotation Editor & List */
