@@ -46,6 +46,7 @@ type ShelfFilter = 'all' | 'pinned' | 'ungrouped' | string
 const selectedShelf = ref<ShelfFilter>('all')
 const creatingShelf = ref(false)
 const newShelfName = ref('')
+const createShelfFormRef = ref<HTMLFormElement>()
 const newShelfInput = ref<HTMLInputElement>()
 const savingShelf = ref(false)
 
@@ -54,7 +55,14 @@ const renameShelfName = ref('')
 const renameShelfInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
 
 const deletingShelfId = ref<string | null>(null)
+const deleteShelfConfirmRef = ref<HTMLElement | HTMLElement[] | null>(null)
 const busyPinId = ref<string | null>(null)
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false
+}
 
 const groupMap = computed(() => new Map(props.groups.map(g => [g.id, g])))
 
@@ -102,7 +110,13 @@ async function openCreateShelf() {
   creatingShelf.value = true
   newShelfName.value = ''
   await nextTick()
-  newShelfInput.value?.focus()
+  const reduced = prefersReducedMotion()
+  createShelfFormRef.value?.scrollIntoView({
+    block: 'nearest',
+    inline: 'nearest',
+    behavior: reduced ? 'auto' : 'smooth',
+  })
+  newShelfInput.value?.focus({ preventScroll: true })
 }
 
 function cancelCreateShelf() {
@@ -171,10 +185,22 @@ async function submitRenameShelf(group: SourceGroup) {
   }
 }
 
-function startDeleteShelf(group: SourceGroup) {
+async function startDeleteShelf(group: SourceGroup) {
   creatingShelf.value = false
   renamingShelfId.value = null
-  deletingShelfId.value = deletingShelfId.value === group.id ? null : group.id
+  const nextId = deletingShelfId.value === group.id ? null : group.id
+  deletingShelfId.value = nextId
+  if (!nextId) return
+  await nextTick()
+  const confirmEl = Array.isArray(deleteShelfConfirmRef.value)
+    ? deleteShelfConfirmRef.value[0]
+    : deleteShelfConfirmRef.value
+  const reduced = prefersReducedMotion()
+  confirmEl?.scrollIntoView({
+    block: 'nearest',
+    inline: 'nearest',
+    behavior: reduced ? 'auto' : 'smooth',
+  })
 }
 
 async function confirmDeleteShelf(group: SourceGroup) {
@@ -329,10 +355,21 @@ async function onUploadPicked(event: Event) {
 }
 
 const { confirm } = useConfirm()
-const form = ref<{ mode: 'new' | 'edit' | 'clone'; source?: SourceConfig } | null>(null)
+type SourceFormState = { mode: 'new' | 'edit' | 'clone'; source?: SourceConfig }
+const form = ref<SourceFormState | null>(null)
+const sourceScrollRef = ref<HTMLElement>()
+const sourceFormRef = ref<InstanceType<typeof SourceForm>>()
 const search = ref('')
 const backupInput = ref<HTMLInputElement>()
 const restoring = ref(false)
+
+async function openSourceForm(next: SourceFormState) {
+  form.value = next
+  await nextTick()
+  const reduced = prefersReducedMotion()
+  sourceScrollRef.value?.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' })
+  sourceFormRef.value?.focusName()
+}
 
 async function onBackupFilePicked(event: Event) {
   const input = event.target as HTMLInputElement
@@ -588,7 +625,7 @@ const addMenuItems = computed<ActionMenuItem[]>(() => [
     label: '新建在线 / 空白资料源',
     description: '输入在线网址抓取，或创建本地空白资料源',
     icon: 'book',
-    onSelect: () => { form.value = { mode: 'new' } },
+    onSelect: () => { void openSourceForm({ mode: 'new' }) },
   },
   {
     id: 'upload-local',
@@ -628,7 +665,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       label: '编辑资料源',
       description: isImported(s) ? '修改名称、类型与简介' : '修改名称、地址与抓取参数',
       icon: 'edit',
-      onSelect: () => { form.value = { mode: 'edit', source: s } },
+      onSelect: () => { void openSourceForm({ mode: 'edit', source: s }) },
     },
   ]
   if (isImported(s)) {
@@ -637,7 +674,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       label: '另存为新副本',
       description: '基于原配置新建独立副本，不覆盖当前笔记',
       icon: 'copy',
-      onSelect: () => { form.value = { mode: 'clone', source: s } },
+      onSelect: () => { void openSourceForm({ mode: 'clone', source: s }) },
     })
   } else if (s.homepage && !props.isBusy(s.id) && resumeTaskId(s.id)) {
     items.push({
@@ -772,7 +809,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
         </button>
       </div>
 
-      <form v-if="creatingShelf" class="shelf-inline-form" @submit.prevent="submitCreateShelf">
+      <form v-if="creatingShelf" ref="createShelfFormRef" class="shelf-inline-form" @submit.prevent="submitCreateShelf">
         <input
           ref="newShelfInput"
           v-model="newShelfName"
@@ -859,7 +896,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
               </div>
             </div>
 
-            <div v-if="deletingShelfId === g.id" class="shelf-delete-confirm">
+            <div v-if="deletingShelfId === g.id" ref="deleteShelfConfirmRef" class="shelf-delete-confirm">
               <span class="shelf-delete-hint">仅移除书架，书籍归回未分组</span>
               <div class="shelf-inline-actions">
                 <button
@@ -925,7 +962,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
             v-else
             type="button"
             class="btn-primary add-source"
-            @click="form = { mode: 'new' }"
+            @click="openSourceForm({ mode: 'new' })"
           >
             <AppIcon name="plus" :size="14" />
             <span>添加资料</span>
@@ -942,9 +979,10 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
         </div>
       </div>
 
-      <div class="source-scroll">
+      <div ref="sourceScrollRef" class="source-scroll">
         <SourceForm
           v-if="form"
+          ref="sourceFormRef"
           :key="form.mode + ':' + (form.source?.id || 'new')"
           :source="form.mode === 'edit' ? form.source : undefined"
           :clone-from="form.mode === 'clone' ? form.source : undefined"

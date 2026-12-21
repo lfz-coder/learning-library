@@ -192,10 +192,12 @@ async function confirmEmptyTrash() {
 
 const TAB_ORDER: ManagerTab[] = ['sources', 'tasks', 'trash', 'diagnostics', 'mcp']
 const tabListRef = ref<HTMLElement>()
+const dialogBodyRef = ref<HTMLElement>()
 
 function selectTab(next: ManagerTab) {
   tab.value = next
   emit('diagnostics-visible', next === 'diagnostics')
+  dialogBodyRef.value?.scrollTo({ top: 0, behavior: 'auto' })
 }
 
 function onTabKeydown(event: KeyboardEvent) {
@@ -328,7 +330,7 @@ defineExpose({ open, close })
         </button>
       </div>
 
-      <div class="dialog-body" :class="{ 'is-diagnostics': tab === 'diagnostics', 'is-sources': tab === 'sources' }">
+      <div ref="dialogBodyRef" class="dialog-body" :class="{ 'is-diagnostics': tab === 'diagnostics', 'is-sources': tab === 'sources' }">
         <p v-if="error" role="alert">{{ error }}</p>
 
         <!-- Tab 1: Sources -->

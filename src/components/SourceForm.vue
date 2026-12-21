@@ -41,6 +41,13 @@ const form = reactive({
 
 const saving = ref(false)
 const error = ref('')
+const nameInput = ref<HTMLInputElement>()
+
+function focusName() {
+  nameInput.value?.focus({ preventScroll: true })
+}
+
+defineExpose({ focusName })
 
 async function submit() {
   if (saving.value) return
@@ -96,7 +103,7 @@ async function submit() {
     </p>
 
     <div class="source-form-grid">
-      <label>资料源名称<input v-model="form.name" required placeholder="例如：动手学深度学习 / 个人笔记本" /></label>
+      <label>资料源名称<input ref="nameInput" v-model="form.name" required placeholder="例如：动手学深度学习 / 个人笔记本" /></label>
       <label>
         类型
         <AppSelect v-model="form.kind" aria-label="类型" :options="kindOptions" />
