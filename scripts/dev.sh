@@ -70,6 +70,29 @@ wait_http() {
   return 1
 }
 
+spawn_detached() {
+  local pid_file="$1"
+  local log_file="$2"
+  shift 2
+  python3 - "${ROOT_DIR}" "${pid_file}" "${log_file}" "$@" <<'PY'
+import os, subprocess, sys
+
+cwd, pid_file, log_file, *cmd = sys.argv[1:]
+with open(os.devnull, "rb") as devnull, open(log_file, "ab") as log:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdin=devnull,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        close_fds=True,
+    )
+with open(pid_file, "w", encoding="utf-8") as fh:
+    fh.write(f"{proc.pid}\n")
+PY
+}
+
 stop_service() {
   local name="$1"
   local pid_file="$2"
@@ -137,11 +160,8 @@ start_backend() {
   fi
 
   echo "[backend] 启动中 (端口 ${BACKEND_PORT})..."
-  (
-    cd "${ROOT_DIR}"
-    LEARNING_PORT="${BACKEND_PORT}" nohup python3 -m server.import_server >> "${BACKEND_LOG}" 2>&1 &
-    echo $! > "${BACKEND_PID_FILE}"
-  )
+  LEARNING_PORT="${BACKEND_PORT}" spawn_detached "${BACKEND_PID_FILE}" "${BACKEND_LOG}" \
+    python3 -m server.import_server
 
   local new_pid
   new_pid="$(read_pid "${BACKEND_PID_FILE}")"
@@ -175,15 +195,13 @@ start_frontend() {
   fi
 
   echo "[frontend] 启动中 (端口 ${FRONTEND_PORT})..."
-  (
-    cd "${ROOT_DIR}"
-    if [[ -x "${ROOT_DIR}/node_modules/.bin/vite" ]]; then
-      nohup "${ROOT_DIR}/node_modules/.bin/vite" --port "${FRONTEND_PORT}" >> "${FRONTEND_LOG}" 2>&1 &
-    else
-      nohup npx vite --port "${FRONTEND_PORT}" >> "${FRONTEND_LOG}" 2>&1 &
-    fi
-    echo $! > "${FRONTEND_PID_FILE}"
-  )
+  if [[ -x "${ROOT_DIR}/node_modules/.bin/vite" ]]; then
+    spawn_detached "${FRONTEND_PID_FILE}" "${FRONTEND_LOG}" \
+      "${ROOT_DIR}/node_modules/.bin/vite" --port "${FRONTEND_PORT}"
+  else
+    spawn_detached "${FRONTEND_PID_FILE}" "${FRONTEND_LOG}" \
+      npx vite --port "${FRONTEND_PORT}"
+  fi
 
   local new_pid
   new_pid="$(read_pid "${FRONTEND_PID_FILE}")"

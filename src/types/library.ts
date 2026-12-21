@@ -15,7 +15,29 @@ export interface ImportTask { id:string; sourceId:string; status:ImportTaskStatu
 export interface ContentPage { readonly edited?:boolean; readonly revision?:number; readonly historyCount?:number; readonly explicitParent?:boolean; readonly snapshotFolder?:string; readonly deletedAt?:string; readonly id:string; readonly sourceId:string; readonly parentId:string|null; readonly title:string; readonly slug:string; readonly order:number; readonly pageType:PageType; readonly originalUrl:string; readonly localPath?:string }
 export type NoteColor = 'amber' | 'sage' | 'sky' | 'rose';
 export type NoteStyle = 'highlight' | 'underline' | 'wavy';
-export interface PageState { pageId:string; progress:number; favorite:boolean; note:string; bookmarked?:boolean; review_flag?:boolean; updatedAt:string }
+export type PlanPriority = 'core' | 'important' | 'optional';
+export interface LearningPlanItem {
+  id: string
+  title: string
+  priority: PlanPriority
+  done: boolean
+}
+export interface PlanPriorityBreakdown {
+  total: number
+  done: number
+}
+export interface LearningPlanSummary {
+  total: number
+  done: number
+  totalWeight: number
+  doneWeight: number
+  byPriority: {
+    core: PlanPriorityBreakdown
+    important: PlanPriorityBreakdown
+    optional: PlanPriorityBreakdown
+  }
+}
+export interface PageState { pageId:string; progress:number; favorite:boolean; note:string; bookmarked?:boolean; review_flag?:boolean; plan?:LearningPlanItem[]; planSummary?:LearningPlanSummary; updatedAt:string }
 export interface SelectionNote { synced?:boolean; anchor?:SelectionAnchor; id:string; sourceId:string; pageId:string; pageTitle:string; quote:string; content:string; color:NoteColor; style:NoteStyle; tags:string[]; cloze?:boolean; createdAt:string; updatedAt:string }
 export interface Manifest { sourceId:string; sourceUrl:string; importedAt:string; pages:ContentPage[] }
 

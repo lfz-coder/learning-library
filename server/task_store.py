@@ -59,6 +59,99 @@ class NoteConflict(ValueError):
 VALID_NOTE_COLORS = frozenset({"amber", "sage", "sky", "rose"})
 VALID_NOTE_STYLES = frozenset({"highlight", "underline", "wavy"})
 
+PRIORITY_WEIGHTS: dict[str, int] = {
+    "core": 3,
+    "important": 2,
+    "optional": 1,
+}
+MAX_PLAN_ITEMS = 50
+
+
+def normalize_plan_items(raw: Any) -> list[dict[str, Any]]:
+    """Validate and normalize weighted learning plan items."""
+    if raw is None:
+        return []
+    data = raw
+    if isinstance(data, str):
+        stripped = data.strip()
+        if not stripped:
+            return []
+        try:
+            data = json.loads(stripped)
+        except ValueError as exc:
+            raise ValueError("学习计划格式无效") from exc
+    if not isinstance(data, list):
+        raise ValueError("学习计划应为列表")
+    cleaned: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in data:
+        if len(cleaned) >= MAX_PLAN_ITEMS:
+            break
+        if not isinstance(item, dict):
+            continue
+        raw_title = item.get("title")
+        if not isinstance(raw_title, str):
+            continue
+        title = raw_title.strip()
+        if not title:
+            continue
+        raw_priority = item.get("priority")
+        priority = (
+            raw_priority.strip().lower()
+            if isinstance(raw_priority, str) and raw_priority.strip().lower() in PRIORITY_WEIGHTS
+            else "important"
+        )
+        raw_id = item.get("id")
+        item_id = raw_id.strip()[:80] if isinstance(raw_id, str) and raw_id.strip() else ""
+        if not item_id or item_id in seen_ids:
+            item_id = f"plan-{uuid.uuid4().hex[:12]}"
+            while item_id in seen_ids:
+                item_id = f"plan-{uuid.uuid4().hex[:12]}"
+        seen_ids.add(item_id)
+        cleaned.append({
+            "id": item_id,
+            "title": title[:200],
+            "priority": priority,
+            "done": bool(item.get("done", False)),
+        })
+    return cleaned
+
+
+def compute_plan_progress(items: list[dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+    """Compute weighted progress percentage (0-100) and breakdown summary."""
+    by_priority: dict[str, dict[str, int]] = {
+        "core": {"total": 0, "done": 0},
+        "important": {"total": 0, "done": 0},
+        "optional": {"total": 0, "done": 0},
+    }
+    total = 0
+    done = 0
+    total_weight = 0
+    done_weight = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw_p = item.get("priority")
+        priority = raw_p if isinstance(raw_p, str) and raw_p in PRIORITY_WEIGHTS else "important"
+        weight = PRIORITY_WEIGHTS[priority]
+        is_done = bool(item.get("done", False))
+        total += 1
+        total_weight += weight
+        by_priority[priority]["total"] += 1
+        if is_done:
+            done += 1
+            done_weight += weight
+            by_priority[priority]["done"] += 1
+    progress = round(done_weight / total_weight * 100) if total_weight > 0 else 0
+    summary = {
+        "total": total,
+        "done": done,
+        "totalWeight": total_weight,
+        "doneWeight": done_weight,
+        "byPriority": by_priority,
+    }
+    return progress, summary
+
 
 def normalize_note_color(value: Any, default: str = "amber") -> str:
     if value is None or value == "":
@@ -189,12 +282,15 @@ class TaskStore:
             conn.execute("""CREATE TABLE IF NOT EXISTS reading_states(
                 source_id TEXT NOT NULL,page_id TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',
                 progress INTEGER NOT NULL DEFAULT 0,bookmarked INTEGER NOT NULL DEFAULT 0,
-                review_flag INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source_id,page_id))""")
+                review_flag INTEGER NOT NULL DEFAULT 0,plan_json TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY(source_id,page_id))""")
             state_columns = {row[1] for row in conn.execute("PRAGMA table_info(reading_states)")}
             if "bookmarked" not in state_columns:
                 conn.execute("ALTER TABLE reading_states ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0")
             if "review_flag" not in state_columns:
                 conn.execute("ALTER TABLE reading_states ADD COLUMN review_flag INTEGER NOT NULL DEFAULT 0")
+            if "plan_json" not in state_columns:
+                conn.execute("ALTER TABLE reading_states ADD COLUMN plan_json TEXT NOT NULL DEFAULT '[]'")
             note_columns = {row[1] for row in conn.execute("PRAGMA table_info(notes)")}
             if "anchor" not in note_columns:
                 conn.execute("ALTER TABLE notes ADD COLUMN anchor TEXT")

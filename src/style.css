@@ -2663,8 +2663,403 @@ body.is-table-resizing-row * {
 }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .card-head h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ink-strong); }
-.progress-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
-.progress-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+
+/* Learning Progress Card (4-Stage Pills & Weighted Plan) */
+.progress-card { gap: 8px; }
+.progress-card-head .progress-pct {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.progress-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface);
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+.progress-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.stage-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.stage-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 6px 2px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-align: center;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.stage-pill:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--bg-elevated) 65%, transparent);
+}
+.stage-pill.active {
+  background: var(--bg-elevated);
+  color: var(--accent);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  box-shadow: var(--shadow-sm);
+}
+.plan-open-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.plan-open-btn:hover {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+}
+
+/* Weighted Plan Mode */
+.plan-summary-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.3;
+  margin-top: -4px;
+  font-variant-numeric: tabular-nums;
+}
+.weighted-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.weighted-seg {
+  flex-basis: 0;
+  min-width: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-hover) 85%, var(--line));
+  transition: background-color 0.2s ease, opacity 0.2s ease;
+}
+.weighted-seg.done {
+  background: var(--accent);
+}
+.weighted-seg.done[data-priority="core"] {
+  background: var(--accent);
+}
+.weighted-seg.done[data-priority="important"] {
+  background: color-mix(in srgb, var(--accent) 82%, var(--bg-elevated));
+}
+.weighted-seg.done[data-priority="optional"] {
+  background: color-mix(in srgb, var(--accent) 60%, var(--bg-elevated));
+}
+.plan-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 2px;
+}
+.plan-collapse-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: 5px;
+}
+.plan-collapse-btn:hover {
+  color: var(--accent);
+}
+.plan-clear-btn {
+  padding: 2px 6px !important;
+  font-size: 11.5px !important;
+  color: var(--muted);
+}
+.plan-clear-btn:hover {
+  color: var(--danger);
+}
+.plan-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 224px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.plan-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 5px;
+  border-radius: 7px;
+  min-width: 0;
+  transition: background-color 0.14s ease;
+}
+.plan-item:hover,
+.plan-item:focus-within {
+  background: var(--surface);
+}
+.plan-check {
+  appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--bg-elevated);
+  color: var(--accent-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.plan-check:hover {
+  border-color: var(--accent);
+}
+.plan-item.is-done .plan-check {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.plan-item-title {
+  appearance: none;
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 1px 2px;
+  text-align: left;
+  justify-content: flex-start;
+  font-size: 12.5px;
+  line-height: 1.38;
+  color: var(--ink);
+  cursor: text;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-item.is-done .plan-item-title {
+  color: var(--subtle);
+  text-decoration: line-through;
+}
+.plan-item-edit {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 2px 6px;
+  font-size: 12.5px;
+  border-radius: 5px;
+  border: 1px solid var(--accent);
+  background: var(--bg-elevated);
+  color: var(--ink-strong);
+  outline: none;
+}
+.plan-priority-badge {
+  appearance: none;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, opacity 0.15s ease, background-color 0.15s ease;
+}
+.plan-priority-badge:hover {
+  transform: translateY(-0.5px);
+}
+.plan-priority-badge[data-priority="core"],
+.plan-picker-pill[data-priority="core"].active {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+}
+.plan-priority-badge[data-priority="important"],
+.plan-picker-pill[data-priority="important"].active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.plan-priority-badge[data-priority="optional"],
+.plan-picker-pill[data-priority="optional"].active {
+  background: var(--surface);
+  color: var(--muted);
+  border-color: var(--line);
+}
+.plan-item.is-done .plan-priority-badge {
+  opacity: 0.65;
+}
+.plan-item-delete {
+  appearance: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+.plan-item:hover .plan-item-delete,
+.plan-item:focus-within .plan-item-delete {
+  opacity: 1;
+}
+.plan-item-delete:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+@media (hover: none) {
+  .plan-item-delete { opacity: 0.85; }
+}
+.plan-add-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.plan-add-box-inline {
+  padding-top: 8px;
+}
+.plan-add-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.plan-add-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.plan-add-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+.plan-add-submit {
+  flex: none;
+  height: 28px;
+  padding: 0 10px !important;
+  font-size: 12px !important;
+  white-space: nowrap;
+}
+.plan-priority-picker {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.plan-picker-label {
+  font-size: 11px;
+  color: var(--subtle);
+  margin-right: 2px;
+  white-space: nowrap;
+}
+.plan-picker-pill {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.plan-picker-pill:hover {
+  color: var(--ink);
+  background: var(--surface);
+}
+.plan-picker-pill.active {
+  font-weight: 600;
+}
+.plan-cancel-btn {
+  margin-left: auto;
+  padding: 1px 6px !important;
+  font-size: 11px !important;
+  color: var(--muted);
+}
+
+/* Dark & E-ink theme refinements for Learning Plan */
+:root[data-theme="dark"] .weighted-seg:not(.done),
+:root[data-theme="midnight"] .weighted-seg:not(.done),
+:root[data-theme="forest"] .weighted-seg:not(.done),
+:root[data-theme="mocha"] .weighted-seg:not(.done),
+:root[data-theme="dusk"] .weighted-seg:not(.done) {
+  background: color-mix(in srgb, var(--surface-hover) 95%, transparent);
+}
+:root[data-theme="eink"] .stage-pill.active {
+  border-color: var(--ink-strong);
+  box-shadow: none;
+}
+:root[data-theme="eink"] .plan-priority-badge[data-priority="core"],
+:root[data-theme="eink"] .plan-picker-pill[data-priority="core"].active {
+  background: var(--ink-strong);
+  color: var(--bg);
+  border-color: var(--ink-strong);
+}
 .note-label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--muted); min-width: 0; }
 .note-label textarea { width: 100%; min-height: 120px; font-weight: 400; font-size: 13.5px; line-height: 1.6; }
 .note-preview-box {

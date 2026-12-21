@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import snapshot_files
-from .task_store import TaskStore, utc_now
+from .task_store import TaskStore, compute_plan_progress, normalize_plan_items, utc_now
 
 _ASSET_REF_RE = re.compile(r"(?:\.\./|\./|/)?(assets/[^\s\"'<>()#?]+)")
 
@@ -108,12 +108,21 @@ class Chapters:
             if row and row[0]:
                 raise ChapterConflict("章节已删除，请先恢复章节")
 
+    @staticmethod
+    def _decode_plan_json(raw: str | None) -> list[dict]:
+        if not raw:
+            return []
+        try:
+            return normalize_plan_items(raw)
+        except ValueError:
+            return []
+
     def reading_state(self, source_id, page_id, changes=None):
         note_changed = changes is not None and "note" in changes
         with self.store.lock, self.store.db() as conn:
             if changes is not None:
                 self.require_visible(source_id, page_id)
-                if not changes or changes.keys() - {"note", "progress", "bookmarked", "review_flag"}:
+                if not changes or changes.keys() - {"note", "progress", "bookmarked", "review_flag", "plan"}:
                     raise ValueError("无效的阅读记录")
                 if "note" in changes and not isinstance(changes["note"], str):
                     raise ValueError("笔记应为文本")
@@ -122,31 +131,67 @@ class Chapters:
                 for flag_key in ("bookmarked", "review_flag"):
                     if flag_key in changes and not isinstance(changes[flag_key], (bool, int)):
                         raise ValueError(f"{flag_key} 应为布尔值")
+                normalized_plan: list[dict] | None = None
+                if "plan" in changes:
+                    normalized_plan = normalize_plan_items(changes["plan"])
+
                 conn.execute("INSERT OR IGNORE INTO reading_states(source_id,page_id) VALUES(?,?)", (source_id, page_id))
+
+                if normalized_plan is not None:
+                    effective_plan = normalized_plan
+                    conn.execute(
+                        "UPDATE reading_states SET plan_json=? WHERE source_id=? AND page_id=?",
+                        (json.dumps(normalized_plan, ensure_ascii=False), source_id, page_id),
+                    )
+                else:
+                    existing_plan_row = conn.execute(
+                        "SELECT plan_json FROM reading_states WHERE source_id=? AND page_id=?",
+                        (source_id, page_id),
+                    ).fetchone()
+                    effective_plan = self._decode_plan_json(existing_plan_row["plan_json"] if existing_plan_row else None)
+
                 for key, value in changes.items():
+                    if key in ("plan", "progress"):
+                        continue
                     db_val = int(bool(value)) if key in ("bookmarked", "review_flag") else value
                     conn.execute(f"UPDATE reading_states SET {key}=? WHERE source_id=? AND page_id=?", (db_val, source_id, page_id))
+
+                if effective_plan:
+                    computed_progress, _ = compute_plan_progress(effective_plan)
+                    conn.execute(
+                        "UPDATE reading_states SET progress=? WHERE source_id=? AND page_id=?",
+                        (computed_progress, source_id, page_id),
+                    )
+                elif "progress" in changes:
+                    conn.execute(
+                        "UPDATE reading_states SET progress=? WHERE source_id=? AND page_id=?",
+                        (changes["progress"], source_id, page_id),
+                    )
+
                 if "review_flag" in changes and not bool(changes["review_flag"]):
                     conn.execute(
                         "DELETE FROM review_schedules WHERE item_type='chapter' AND item_id=?",
                         (f"{source_id}:{page_id}",),
                     )
             row = conn.execute(
-                "SELECT note,progress,bookmarked,review_flag FROM reading_states WHERE source_id=? AND page_id=?",
+                "SELECT note,progress,bookmarked,review_flag,plan_json FROM reading_states WHERE source_id=? AND page_id=?",
                 (source_id, page_id),
             ).fetchone()
-            result = (
-                {"state": None}
-                if not row
-                else {
+            if not row:
+                result = {"state": None}
+            else:
+                plan_items = self._decode_plan_json(row["plan_json"])
+                _, plan_summary = compute_plan_progress(plan_items)
+                result = {
                     "state": {
                         "note": row["note"],
                         "progress": row["progress"],
                         "bookmarked": bool(row["bookmarked"]),
                         "review_flag": bool(row["review_flag"]),
+                        "plan": plan_items,
+                        "planSummary": plan_summary,
                     }
                 }
-            )
         if note_changed:
             self.store._notify_search("sync_page_note", source_id, page_id)
         return result
@@ -154,21 +199,25 @@ class Chapters:
     def list_reading_states(self, source_id):
         with self.store.db() as conn:
             rows = conn.execute(
-                "SELECT page_id, note, progress, bookmarked, review_flag FROM reading_states WHERE source_id=?",
+                "SELECT page_id, note, progress, bookmarked, review_flag, plan_json FROM reading_states WHERE source_id=?",
                 (source_id,),
             ).fetchall()
-        return {
-            "states": [
+        states = []
+        for row in rows:
+            plan_items = self._decode_plan_json(row["plan_json"])
+            _, plan_summary = compute_plan_progress(plan_items)
+            states.append(
                 {
                     "pageId": row["page_id"],
                     "note": row["note"],
                     "progress": row["progress"],
                     "bookmarked": bool(row["bookmarked"]),
                     "review_flag": bool(row["review_flag"]),
+                    "plan": plan_items,
+                    "planSummary": plan_summary,
                 }
-                for row in rows
-            ]
-        }
+            )
+        return {"states": states}
 
     def body(self, source_id, page_id):
         with self.store.db() as conn:

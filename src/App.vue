@@ -2095,6 +2095,7 @@ watch(tasks, (next, previous) => {
         @update:annotation-kind="handleUpdateAnnotationKind"
         @jump-heading="jumpHeading"
         @progress="updateState({ progress: $event })"
+        @plan="updateState({ plan: $event })"
         @note="updateState({ note: $event })"
         @toggle-note-expand="noteExpanded = !noteExpanded"
         @retry-state="retryState"

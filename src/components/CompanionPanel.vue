@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import type { ContentPage, NoteColor, PageState, SelectionNote } from '../types/library'
+import type { ContentPage, LearningPlanItem, NoteColor, PageState, SelectionNote } from '../types/library'
 import type { TocItem } from '../lib/chapterTree'
 import type { AnchorStatus } from '../lib/selectionAnchor'
 import { NOTE_COLORS, noteStyleLabel } from '../lib/noteMeta'
 import { useConfirm } from '../composables/useConfirm'
 import FormulaTools from './FormulaTools.vue'
+import LearningPlanCard from './LearningPlanCard.vue'
 import NoteBody from './NoteBody.vue'
 import QuoteText from './QuoteText.vue'
 import SmartTextarea from './SmartTextarea.vue'
@@ -52,6 +53,7 @@ const emit = defineEmits<{
   'update:filterCurrentVariant': [value: boolean]
   'jump-heading': [id: string]
   progress: [value: number]
+  plan: [items: LearningPlanItem[]]
   note: [value: string]
   'toggle-note-expand': []
   'retry-state': []
@@ -185,29 +187,14 @@ async function clearNote() {
 
       <!-- Tab 2: Page Notes & Progress -->
       <template v-else-if="activeTab === 'note'">
-        <section class="companion-card">
-          <div class="card-head">
-            <h3>学习进度</h3>
-            <strong>{{ state?.progress || 0 }}%</strong>
-          </div>
-          <div class="progress-row">
-            <input
-              type="range"
-              aria-label="学习进度"
-              min="0"
-              max="100"
-              :value="state?.progress || 0"
-              @input="emit('progress', Number(($event.target as HTMLInputElement).value))"
-            />
-            <button
-              type="button"
-              class="btn-sm"
-              @click="emit('progress', (state?.progress || 0) >= 100 ? 0 : 100)"
-            >
-              {{ (state?.progress || 0) >= 100 ? '重置' : '已完成' }}
-            </button>
-          </div>
-        </section>
+        <LearningPlanCard
+          :progress="state?.progress"
+          :plan="state?.plan"
+          :plan-summary="state?.planSummary"
+          :page-key="page ? `${page.sourceId}/${page.id}` : ''"
+          @progress="emit('progress', $event)"
+          @plan="emit('plan', $event)"
+        />
 
         <section class="companion-card">
           <div class="card-head">

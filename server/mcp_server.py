@@ -195,7 +195,7 @@ $$
 1. 可选先调用 `create_source_group` 创建书架分组（或通过 `list_source_groups` 获取已有 `groupId`）
 2. `create_source` 创建资料源（如 `id: "llm-notes"`, `kind: "book"`，可选直接传 `group_id` 归入书架、`pinned: true` 置顶常读；后续也可用 `set_source_group` / `set_source_pinned` 调整）
 3. `batch_create_chapters` 一次性提交树状或带 `key` / `parent_key` 的有序章节列表
-4. `update_reading_state` 写入章节导读笔记、书签与待复习标记
+4. `update_reading_state` 写入章节导读笔记、加权学习计划（核心×3 / 重要×2 / 了解×1）、书签与待复习标记
 5. `create_annotation` 添加关键概念高亮、标签或挖空复习卡片
 """
 
@@ -1182,11 +1182,11 @@ def _tool_update_reading_state(rt: McpRuntime, args: dict[str, Any]) -> dict[str
     _require_active_source(rt, source_id)
     changes = {
         k: args[k]
-        for k in ("note", "progress", "bookmarked", "review_flag")
+        for k in ("note", "progress", "bookmarked", "review_flag", "plan")
         if k in args and args[k] is not None
     }
     if not changes:
-        raise ValueError("请至少提供 note、progress、bookmarked 或 review_flag 中的一项")
+        raise ValueError("请至少提供 note、progress、bookmarked、review_flag 或 plan 中的一项")
     return rt.chapters.reading_state(source_id, page_id, changes)
 
 
@@ -1869,7 +1869,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="get_reading_state",
         category="annotations",
-        description="获取单章或整本资料源的阅读进度、章节笔记、书签与待复习状态。",
+        description="获取单章或整本资料源的阅读进度、加权学习计划（plan / planSummary）、章节笔记、书签与待复习状态。",
         input_schema={
             "type": "object",
             "required": ["source_id"],
@@ -1883,7 +1883,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="update_reading_state",
         category="annotations",
-        description="更新章节学习进度（0-100）、章节笔记、书签（bookmarked）与待复习标记（review_flag）。",
+        description="更新章节学习进度（0-100）、加权学习计划（plan：核心×3 / 重要×2 / 了解×1，非空时自动按权重重算 progress；传空数组 [] 清空计划恢复手动进度）、章节笔记、书签（bookmarked）与待复习标记（review_flag）。",
         input_schema={
             "type": "object",
             "required": ["source_id", "page_id"],
@@ -1894,6 +1894,24 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "progress": {"type": "integer", "minimum": 0, "maximum": 100},
                 "bookmarked": {"type": "boolean"},
                 "review_flag": {"type": "boolean"},
+                "plan": {
+                    "type": "array",
+                    "description": "可选：章节加权学习计划列表（上限 50 项）。传入非空列表时自动按核心(3)/重要(2)/了解(1)权重重算 progress；传 [] 可清空计划。",
+                    "items": {
+                        "type": "object",
+                        "required": ["title"],
+                        "properties": {
+                            "id": {"type": "string", "description": "可选：计划项 ID，省略时自动生成"},
+                            "title": {"type": "string", "description": "学习目标标题"},
+                            "priority": {
+                                "type": "string",
+                                "enum": ["core", "important", "optional"],
+                                "description": "权重等级：core(核心×3)、important(重要×2，默认)、optional(了解×1)",
+                            },
+                            "done": {"type": "boolean", "description": "是否已完成，默认 false"},
+                        },
+                    },
+                },
             },
         },
         handler=_tool_update_reading_state,

@@ -198,9 +198,27 @@ class AnnotationBackendTests(unittest.TestCase):
             {"note": "> 引用内容", "progress": 50, "bookmarked": True, "review_flag": True},
         )
         self.assertEqual(status, 200)
+        empty_plan_summary = {
+            "total": 0,
+            "done": 0,
+            "totalWeight": 0,
+            "doneWeight": 0,
+            "byPriority": {
+                "core": {"total": 0, "done": 0},
+                "important": {"total": 0, "done": 0},
+                "optional": {"total": 0, "done": 0},
+            },
+        }
         self.assertEqual(
             state_res["state"],
-            {"note": "> 引用内容", "progress": 50, "bookmarked": True, "review_flag": True},
+            {
+                "note": "> 引用内容",
+                "progress": 50,
+                "bookmarked": True,
+                "review_flag": True,
+                "plan": [],
+                "planSummary": empty_plan_summary,
+            },
         )
 
         # Create rich note
@@ -269,7 +287,17 @@ class AnnotationBackendTests(unittest.TestCase):
         self.assertEqual(legacy_notes[0]["tags"], [])
         self.assertIs(legacy_notes[0]["cloze"], False)
         legacy_state = self.chapters.reading_state("book-1", self.ch2)["state"]
-        self.assertEqual(legacy_state, {"note": "旧学习笔记", "progress": 25, "bookmarked": False, "review_flag": False})
+        self.assertEqual(
+            legacy_state,
+            {
+                "note": "旧学习笔记",
+                "progress": 25,
+                "bookmarked": False,
+                "review_flag": False,
+                "plan": [],
+                "planSummary": empty_plan_summary,
+            },
+        )
 
     def test_list_source_reading_states_endpoint(self):
         # Initially empty
@@ -294,13 +322,40 @@ class AnnotationBackendTests(unittest.TestCase):
         status, res = self.request_json("GET", "/api/sources/book-1/states")
         self.assertEqual(status, 200)
         by_page = {item["pageId"]: item for item in res["states"]}
+        empty_plan_summary = {
+            "total": 0,
+            "done": 0,
+            "totalWeight": 0,
+            "doneWeight": 0,
+            "byPriority": {
+                "core": {"total": 0, "done": 0},
+                "important": {"total": 0, "done": 0},
+                "optional": {"total": 0, "done": 0},
+            },
+        }
         self.assertEqual(
             by_page[self.ch1],
-            {"pageId": self.ch1, "note": "", "progress": 0, "bookmarked": True, "review_flag": False},
+            {
+                "pageId": self.ch1,
+                "note": "",
+                "progress": 0,
+                "bookmarked": True,
+                "review_flag": False,
+                "plan": [],
+                "planSummary": empty_plan_summary,
+            },
         )
         self.assertEqual(
             by_page[self.ch2],
-            {"pageId": self.ch2, "note": "", "progress": 60, "bookmarked": False, "review_flag": True},
+            {
+                "pageId": self.ch2,
+                "note": "",
+                "progress": 60,
+                "bookmarked": False,
+                "review_flag": True,
+                "plan": [],
+                "planSummary": empty_plan_summary,
+            },
         )
 
         # Unknown source returns 404

@@ -17,6 +17,7 @@ from .task_store import (
     normalize_note_color,
     normalize_note_style,
     normalize_note_tags,
+    normalize_plan_items,
     utc_now,
 )
 from .trash import validate_safe_id
@@ -384,12 +385,18 @@ def restore_backup_json(store: TaskStore, data: Any) -> dict[str, int]:
                 continue
             bookmarked = int(bool(st.get("bookmarked", 0)))
             review_flag = int(bool(st.get("review_flag", 0)))
+            raw_plan = st.get("plan_json") if "plan_json" in st else st.get("plan")
+            try:
+                plan_json = json.dumps(normalize_plan_items(raw_plan), ensure_ascii=False)
+            except ValueError:
+                plan_json = "[]"
             conn.execute(
-                """INSERT INTO reading_states(source_id,page_id,note,progress,bookmarked,review_flag)
-                   VALUES(?,?,?,?,?,?)
+                """INSERT INTO reading_states(source_id,page_id,note,progress,bookmarked,review_flag,plan_json)
+                   VALUES(?,?,?,?,?,?,?)
                    ON CONFLICT(source_id,page_id) DO UPDATE SET
                      note=excluded.note,progress=excluded.progress,
-                     bookmarked=excluded.bookmarked,review_flag=excluded.review_flag""",
+                     bookmarked=excluded.bookmarked,review_flag=excluded.review_flag,
+                     plan_json=excluded.plan_json""",
                 (
                     st["source_id"],
                     st["page_id"],
@@ -397,6 +404,7 @@ def restore_backup_json(store: TaskStore, data: Any) -> dict[str, int]:
                     int(st.get("progress") or 0),
                     bookmarked,
                     review_flag,
+                    plan_json,
                 ),
             )
             counts["states"] += 1

@@ -1,10 +1,11 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
-import type { ContentPage, PageState } from '../types/library'
+import type { ContentPage, LearningPlanItem, PageState } from '../types/library'
 import { loadPageStates, savePageState } from '../lib/storage'
 import { chapterUrl } from '../lib/catalog'
+import { computePlanProgress } from '../lib/learningPlan'
 import { api } from '../lib/request'
 
-type Fields = Pick<PageState, 'note' | 'progress' | 'bookmarked' | 'review_flag'>
+type Fields = Pick<PageState, 'note' | 'progress' | 'bookmarked' | 'review_flag' | 'plan' | 'planSummary'>
 type StateResponse = { state: Fields | null }
 type SourceStateItem = Fields & { pageId: string }
 type SourceStatesResponse = { states: SourceStateItem[] }
@@ -60,14 +61,24 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
   function cacheEntry(sourceId: string, pageId: string, change: Partial<Fields>) {
     const id = keyFor(sourceId, pageId)
     const old = states.value[id] ?? states.value[pageId]
+    const nextPlan: LearningPlanItem[] = Array.isArray(change.plan)
+      ? change.plan
+      : (Array.isArray(old?.plan) ? old.plan : [])
+    const computedFromPlan = computePlanProgress(nextPlan)
+    const nextProgress =
+      nextPlan.length > 0
+        ? computedFromPlan.progress
+        : (typeof change.progress === 'number' ? change.progress : (old?.progress ?? 0))
     const value: PageState = {
       pageId: id,
-      progress: old?.progress ?? 0,
       note: old?.note ?? '',
       favorite: old?.favorite ?? false,
       bookmarked: old?.bookmarked ?? false,
       review_flag: old?.review_flag ?? false,
       ...change,
+      progress: nextProgress,
+      plan: nextPlan,
+      planSummary: change.planSummary ?? computedFromPlan.summary,
       updatedAt: new Date().toISOString(),
     }
     states.value[id] = value
@@ -132,8 +143,10 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
     if (!page) return
     const id = key(page)
     revisions.set(id, (revisions.get(id) ?? 0) + 1)
+    const payload: Partial<Fields> = { ...change }
+    delete payload.planSummary
     cache(page, change)
-    drafts[id] = { ...drafts[id], ...change }
+    drafts[id] = { ...drafts[id], ...payload }
     persistDrafts()
     void flush(page)
   }
@@ -187,6 +200,8 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
           progress: item.progress ?? 0,
           bookmarked: Boolean(item.bookmarked),
           review_flag: Boolean(item.review_flag),
+          plan: Array.isArray(item.plan) ? item.plan : [],
+          planSummary: item.planSummary,
         })
       }
       // Clear stale local bookmark/review flags for pages that no longer exist in backend states
