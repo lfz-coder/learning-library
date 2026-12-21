@@ -54,6 +54,8 @@ function cloneMermaidSvg(svg: SVGSVGElement): { svgHtml: string; width: number; 
   const oldId = clone.getAttribute('id') || ''
   clone.style.removeProperty('max-width')
   clone.style.removeProperty('max-height')
+  clone.style.removeProperty('width')
+  clone.style.removeProperty('height')
   clone.setAttribute('width', String(Math.round(width)))
   clone.setAttribute('height', String(Math.round(height)))
   if (!clone.getAttribute('viewBox')) {

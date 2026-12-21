@@ -9343,8 +9343,11 @@ button:active:not(:disabled) {
   align-items: center;
   justify-content: center;
   transform-origin: center center;
-  will-change: transform;
   cursor: zoom-in;
+}
+
+.image-lightbox-stage.is-svg {
+  flex-shrink: 0;
 }
 
 .image-lightbox-stage.is-zoomed {
@@ -9353,10 +9356,12 @@ button:active:not(:disabled) {
 
 .image-lightbox-stage.is-dragging {
   cursor: grabbing;
+  will-change: transform;
 }
 
 .image-lightbox-stage.is-animating {
   transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
 }
 
 .image-lightbox-img {
@@ -9378,8 +9383,7 @@ button:active:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: center;
-  max-width: 88vw;
-  max-height: 76vh;
+  flex-shrink: 0;
   padding: 20px 26px;
   border-radius: 14px;
   background: color-mix(in srgb, var(--bg-elevated, #fbfaf7) 96%, #ffffff);
@@ -9392,10 +9396,9 @@ button:active:not(:disabled) {
 
 .image-lightbox-svg-card .lightbox-cloned-svg {
   display: block;
-  max-width: calc(88vw - 52px);
-  max-height: calc(76vh - 40px);
-  width: auto;
-  height: auto;
+  flex-shrink: 0;
+  width: var(--lb-svg-w, auto);
+  height: var(--lb-svg-h, auto);
 }
 
 .image-lightbox-footer {
