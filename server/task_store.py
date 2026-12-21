@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import uuid
@@ -10,6 +11,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlsplit
 
 from .content_schema import initialize_content_tables
 from .models import ACTIVE_IMPORT_STATUSES, ImportProgress, SourceConfig
@@ -65,10 +67,91 @@ PRIORITY_WEIGHTS: dict[str, int] = {
     "optional": 1,
 }
 MAX_PLAN_ITEMS = 50
+MAX_PLAN_NOTE_CHARS = 2000
+MAX_PLAN_EVIDENCE = 12
+_PLAN_IMAGE_PATH_RE = re.compile(
+    r"^/content/(?:_media/[^\s\"'<>#?\\]+|[^/\s\"'<>#?\\][^/\s\"'<>#?\\]*/assets/[^\s\"'<>#?\\]+)$"
+)
+
+
+def _normalize_plan_note(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)[:MAX_PLAN_NOTE_CHARS]
+
+
+def _normalize_evidence_url(kind: str, raw_url: Any) -> str | None:
+    if not isinstance(raw_url, str):
+        return None
+    url = raw_url.strip()
+    if not url or any(ord(ch) < 32 for ch in url):
+        return None
+    if kind == "image":
+        if not _PLAN_IMAGE_PATH_RE.match(url):
+            return None
+        if ".." in url.split("/"):
+            return None
+        return url[:1000]
+    if kind == "link":
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return None
+        return url[:2000]
+    return None
+
+
+def _normalize_plan_evidence(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for entry in raw:
+        if len(cleaned) >= MAX_PLAN_EVIDENCE:
+            break
+        if not isinstance(entry, dict):
+            continue
+        raw_kind = entry.get("kind")
+        if not isinstance(raw_kind, str):
+            continue
+        kind = raw_kind.strip().lower()
+        if kind not in ("image", "link"):
+            continue
+        safe_url = _normalize_evidence_url(kind, entry.get("url"))
+        if not safe_url:
+            continue
+        raw_id = entry.get("id")
+        ev_id = raw_id.strip()[:80] if isinstance(raw_id, str) and raw_id.strip() else ""
+        if not ev_id or ev_id in seen_ids:
+            ev_id = f"ev-{uuid.uuid4().hex[:12]}"
+            while ev_id in seen_ids:
+                ev_id = f"ev-{uuid.uuid4().hex[:12]}"
+        seen_ids.add(ev_id)
+        raw_caption = entry.get("caption")
+        caption = raw_caption.strip()[:200] if isinstance(raw_caption, str) else ""
+        raw_created = entry.get("createdAt")
+        created_at = (
+            raw_created.strip()[:64]
+            if isinstance(raw_created, str) and raw_created.strip()
+            else utc_now()
+        )
+        cleaned.append({
+            "id": ev_id,
+            "kind": kind,
+            "url": safe_url,
+            "caption": caption,
+            "createdAt": created_at,
+        })
+    return cleaned
 
 
 def normalize_plan_items(raw: Any) -> list[dict[str, Any]]:
-    """Validate and normalize weighted learning plan items."""
+    """Validate and normalize weighted learning plan items (including optional note, evidence, completedAt)."""
     if raw is None:
         return []
     data = raw
@@ -108,11 +191,21 @@ def normalize_plan_items(raw: Any) -> list[dict[str, Any]]:
             while item_id in seen_ids:
                 item_id = f"plan-{uuid.uuid4().hex[:12]}"
         seen_ids.add(item_id)
+        done = bool(item.get("done", False))
+        raw_completed_at = item.get("completedAt")
+        completed_at: str | None = (
+            raw_completed_at.strip()[:64]
+            if done and isinstance(raw_completed_at, str) and raw_completed_at.strip()
+            else None
+        )
         cleaned.append({
             "id": item_id,
             "title": title[:200],
             "priority": priority,
-            "done": bool(item.get("done", False)),
+            "done": done,
+            "note": _normalize_plan_note(item.get("note")),
+            "evidence": _normalize_plan_evidence(item.get("evidence")),
+            "completedAt": completed_at,
         })
     return cleaned
 
@@ -128,6 +221,7 @@ def compute_plan_progress(items: list[dict[str, Any]]) -> tuple[int, dict[str, A
     done = 0
     total_weight = 0
     done_weight = 0
+    with_evidence_count = 0
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -142,12 +236,17 @@ def compute_plan_progress(items: list[dict[str, Any]]) -> tuple[int, dict[str, A
             done += 1
             done_weight += weight
             by_priority[priority]["done"] += 1
+        has_note = isinstance(item.get("note"), str) and bool(item["note"].strip())
+        has_ev = isinstance(item.get("evidence"), list) and len(item["evidence"]) > 0
+        if has_note or has_ev:
+            with_evidence_count += 1
     progress = round(done_weight / total_weight * 100) if total_weight > 0 else 0
     summary = {
         "total": total,
         "done": done,
         "totalWeight": total_weight,
         "doneWeight": done_weight,
+        "withEvidenceCount": with_evidence_count,
         "byPriority": by_priority,
     }
     return progress, summary

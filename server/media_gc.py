@@ -105,10 +105,14 @@ def _collect_all_references(store: TaskStore, content_root: Path) -> tuple[set[s
             _scan_text_refs(row["quote"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets)
             _scan_text_refs(row["content"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets)
 
-        # 5. reading_states.note
-        for row in conn.execute("SELECT source_id, note FROM reading_states WHERE note != ''"):
+        # 5. reading_states.note & reading_states.plan_json (protects plan item image evidence!)
+        for row in conn.execute(
+            "SELECT source_id, note, plan_json FROM reading_states "
+            "WHERE note != '' OR (plan_json IS NOT NULL AND plan_json != '' AND plan_json != '[]')"
+        ):
             folder = _resolve_folder(content_root, row["source_id"])
             _scan_text_refs(row["note"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets)
+            _scan_text_refs(row["plan_json"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets)
 
     # 6 & 7. Disk HTML snapshots (including versions/) & manifest.json
     if content_root.is_dir():

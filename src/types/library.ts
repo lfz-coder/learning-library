@@ -16,11 +16,22 @@ export interface ContentPage { readonly edited?:boolean; readonly revision?:numb
 export type NoteColor = 'amber' | 'sage' | 'sky' | 'rose';
 export type NoteStyle = 'highlight' | 'underline' | 'wavy';
 export type PlanPriority = 'core' | 'important' | 'optional';
+export type LearningPlanEvidenceKind = 'image' | 'link';
+export interface LearningPlanEvidence {
+  id: string
+  kind: LearningPlanEvidenceKind
+  url: string
+  caption?: string
+  createdAt?: string
+}
 export interface LearningPlanItem {
   id: string
   title: string
   priority: PlanPriority
   done: boolean
+  note?: string
+  evidence?: LearningPlanEvidence[]
+  completedAt?: string | null
 }
 export interface PlanPriorityBreakdown {
   total: number
@@ -31,6 +42,7 @@ export interface LearningPlanSummary {
   done: number
   totalWeight: number
   doneWeight: number
+  withEvidenceCount?: number
   byPriority: {
     core: PlanPriorityBreakdown
     important: PlanPriorityBreakdown

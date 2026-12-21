@@ -1,16 +1,29 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import type { LearningPlanItem, LearningPlanSummary, PlanPriority } from '../types/library'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import type {
+  LearningPlanEvidence,
+  LearningPlanItem,
+  LearningPlanSummary,
+  PlanPriority,
+} from '../types/library'
 import {
+  MAX_PLAN_EVIDENCE,
+  MAX_PLAN_NOTE_CHARS,
   PLAN_STAGES,
   PRIORITY_META,
   PRIORITY_ORDER,
   PRIORITY_WEIGHTS,
   computePlanProgress,
+  createEvidenceId,
   createPlanItemId,
+  formatCompletedAt,
+  formatLinkLabel,
+  hasPlanItemRecord,
+  isValidPlanLinkUrl,
   nearestStageValue,
   nextPriority,
 } from '../lib/learningPlan'
+import { uploadMedia } from '../lib/noteStorage'
 import { useConfirm } from '../composables/useConfirm'
 import AppIcon from './AppIcon.vue'
 
@@ -53,6 +66,10 @@ const prioritySummaryParts = computed(() => {
   return parts
 })
 
+const withEvidenceCount = computed(
+  () => summary.value.withEvidenceCount ?? computedPlan.value.summary.withEvidenceCount ?? 0,
+)
+
 const collapsed = ref(false)
 const composerOpen = ref(false)
 const draftTitle = ref('')
@@ -63,6 +80,21 @@ const editingId = ref<string | null>(null)
 const editingTitle = ref('')
 const cardEl = ref<HTMLElement | null>(null)
 
+// Evidence & note drawer state (accordion: at most one item open at a time)
+const expandedId = ref<string | null>(null)
+const noteDraft = ref('')
+const uploading = ref(false)
+const drawerFeedback = ref('')
+const linkFormOpen = ref(false)
+const linkUrl = ref('')
+const linkCaption = ref('')
+const linkError = ref('')
+const fileInputEl = ref<HTMLInputElement | null>(null)
+const linkUrlInputEl = ref<HTMLInputElement | null>(null)
+
+// Fullscreen image lightbox state
+const lightboxEvidence = ref<LearningPlanEvidence | null>(null)
+
 watch(
   () => props.pageKey,
   () => {
@@ -70,8 +102,52 @@ watch(
     editingId.value = null
     editingTitle.value = ''
     draftTitle.value = ''
+    expandedId.value = null
+    noteDraft.value = ''
+    linkFormOpen.value = false
+    linkUrl.value = ''
+    linkCaption.value = ''
+    linkError.value = ''
+    drawerFeedback.value = ''
+    lightboxEvidence.value = null
   },
 )
+
+watch(
+  () => items.value,
+  nextItems => {
+    if (!expandedId.value) return
+    const current = nextItems.find(i => i.id === expandedId.value)
+    if (!current) {
+      expandedId.value = null
+      noteDraft.value = ''
+      linkFormOpen.value = false
+    }
+  },
+)
+
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && lightboxEvidence.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    lightboxEvidence.value = null
+  }
+}
+
+watch(lightboxEvidence, val => {
+  if (typeof window === 'undefined') return
+  if (val) {
+    window.addEventListener('keydown', onGlobalKeydown, true)
+  } else {
+    window.removeEventListener('keydown', onGlobalKeydown, true)
+  }
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', onGlobalKeydown, true)
+  }
+})
 
 function openComposer() {
   composerOpen.value = true
@@ -96,6 +172,9 @@ function addItem() {
       title: title.slice(0, 200),
       priority: draftPriority.value,
       done: false,
+      note: '',
+      evidence: [],
+      completedAt: null,
     },
   ]
   emit('plan', next)
@@ -108,9 +187,16 @@ function addItem() {
 }
 
 function toggleItem(id: string) {
-  const next = items.value.map(item =>
-    item.id === id ? { ...item, done: !item.done } : item,
-  )
+  const nowIso = new Date().toISOString()
+  const next = items.value.map(item => {
+    if (item.id !== id) return item
+    const nextDone = !item.done
+    return {
+      ...item,
+      done: nextDone,
+      completedAt: nextDone ? nowIso : null,
+    }
+  })
   emit('plan', next)
 }
 
@@ -150,6 +236,11 @@ function cancelEdit() {
 }
 
 function removeItem(id: string) {
+  if (expandedId.value === id) {
+    expandedId.value = null
+    noteDraft.value = ''
+    linkFormOpen.value = false
+  }
   const next = items.value.filter(item => item.id !== id)
   emit('plan', next)
 }
@@ -164,6 +255,9 @@ async function clearPlan() {
   if (ok) {
     editingId.value = null
     composerOpen.value = false
+    expandedId.value = null
+    noteDraft.value = ''
+    linkFormOpen.value = false
     emit('plan', [])
   }
 }
@@ -172,13 +266,258 @@ function segmentTooltip(item: LearningPlanItem): string {
   const meta = PRIORITY_META[item.priority]
   return `${item.title}（${meta.label} ×${meta.weight} · ${item.done ? '已完成' : '未完成'}）`
 }
+
+// --- Evidence & Note Helpers ---
+
+function itemEvidences(item: LearningPlanItem): LearningPlanEvidence[] {
+  return Array.isArray(item.evidence) ? item.evidence : []
+}
+
+function itemImages(item: LearningPlanItem): LearningPlanEvidence[] {
+  return itemEvidences(item).filter(ev => ev.kind === 'image')
+}
+
+function itemLinks(item: LearningPlanItem): LearningPlanEvidence[] {
+  return itemEvidences(item).filter(ev => ev.kind === 'link')
+}
+
+function evidenceCount(item: LearningPlanItem): number {
+  return itemEvidences(item).length
+}
+
+function normalizeNoteValue(raw: string): string {
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n')
+  while (lines.length && !lines[0].trim()) lines.shift()
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
+  return lines.join('\n').slice(0, MAX_PLAN_NOTE_CHARS)
+}
+
+function commitNoteDraft(id: string) {
+  const current = items.value.find(i => i.id === id)
+  if (!current) return
+  const normalized = normalizeNoteValue(noteDraft.value)
+  const existing = normalizeNoteValue(current.note ?? '')
+  noteDraft.value = normalized
+  if (normalized === existing) return
+  const next = items.value.map(item =>
+    item.id === id ? { ...item, note: normalized } : item,
+  )
+  emit('plan', next)
+}
+
+function toggleDrawer(item: LearningPlanItem) {
+  if (expandedId.value === item.id) {
+    commitNoteDraft(item.id)
+    expandedId.value = null
+    linkFormOpen.value = false
+    linkError.value = ''
+    drawerFeedback.value = ''
+    return
+  }
+  if (expandedId.value) {
+    commitNoteDraft(expandedId.value)
+  }
+  expandedId.value = item.id
+  noteDraft.value = item.note ?? ''
+  linkFormOpen.value = false
+  linkUrl.value = ''
+  linkCaption.value = ''
+  linkError.value = ''
+  drawerFeedback.value = ''
+}
+
+function onNoteKeydown(item: LearningPlanItem, event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    event.preventDefault()
+    commitNoteDraft(item.id)
+    ;(event.target as HTMLTextAreaElement | null)?.blur()
+  }
+}
+
+async function uploadImageFiles(item: LearningPlanItem, files: File[]) {
+  const existing = itemEvidences(item)
+  const remaining = MAX_PLAN_EVIDENCE - existing.length
+  if (remaining <= 0) {
+    drawerFeedback.value = `每条计划最多保存 ${MAX_PLAN_EVIDENCE} 条证据`
+    return
+  }
+  const imageFiles = files.filter(f => f.type.startsWith('image/')).slice(0, remaining)
+  if (!imageFiles.length) return
+
+  uploading.value = true
+  drawerFeedback.value = ''
+  const added: LearningPlanEvidence[] = []
+  let failed = 0
+  try {
+    for (const file of imageFiles) {
+      const url = await uploadMedia(file, file.name || 'plan-evidence.png')
+      if (url) {
+        added.push({
+          id: createEvidenceId(),
+          kind: 'image',
+          url,
+          caption: '',
+          createdAt: new Date().toISOString(),
+        })
+      } else {
+        failed += 1
+      }
+    }
+    if (added.length) {
+      const normalizedNote = expandedId.value === item.id ? normalizeNoteValue(noteDraft.value) : (item.note ?? '')
+      const next = items.value.map(entry =>
+        entry.id === item.id
+          ? {
+              ...entry,
+              note: normalizedNote,
+              evidence: [...itemEvidences(entry), ...added].slice(0, MAX_PLAN_EVIDENCE),
+            }
+          : entry,
+      )
+      emit('plan', next)
+    }
+    if (failed > 0) {
+      drawerFeedback.value = '部分图片上传失败，请检查本地服务连接'
+    }
+  } finally {
+    uploading.value = false
+  }
+}
+
+function onNotePaste(item: LearningPlanItem, event: ClipboardEvent) {
+  const clipboardItems = event.clipboardData?.items
+  if (!clipboardItems) return
+  const files: File[] = []
+  for (const clip of Array.from(clipboardItems)) {
+    if (clip.type.startsWith('image/')) {
+      const file = clip.getAsFile()
+      if (file) files.push(file)
+    }
+  }
+  if (!files.length) return
+  event.preventDefault()
+  void uploadImageFiles(item, files)
+}
+
+function triggerImagePicker() {
+  drawerFeedback.value = ''
+  fileInputEl.value?.click()
+}
+
+function onFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = input.files ? Array.from(input.files) : []
+  input.value = ''
+  if (!files.length || !expandedId.value) return
+  const target = items.value.find(i => i.id === expandedId.value)
+  if (!target) return
+  void uploadImageFiles(target, files)
+}
+
+function toggleLinkForm() {
+  linkFormOpen.value = !linkFormOpen.value
+  linkError.value = ''
+  if (linkFormOpen.value) {
+    void nextTick(() => {
+      linkUrlInputEl.value?.focus()
+    })
+  } else {
+    linkUrl.value = ''
+    linkCaption.value = ''
+  }
+}
+
+function addLinkEvidence(item: LearningPlanItem) {
+  const rawUrl = linkUrl.value.trim()
+  if (!isValidPlanLinkUrl(rawUrl)) {
+    linkError.value = '请输入有效的 http:// 或 https:// 链接'
+    return
+  }
+  const existing = itemEvidences(item)
+  if (existing.length >= MAX_PLAN_EVIDENCE) {
+    linkError.value = `每条计划最多保存 ${MAX_PLAN_EVIDENCE} 条证据`
+    return
+  }
+  const newLink: LearningPlanEvidence = {
+    id: createEvidenceId(),
+    kind: 'link',
+    url: rawUrl.slice(0, 2000),
+    caption: linkCaption.value.trim().slice(0, 200),
+    createdAt: new Date().toISOString(),
+  }
+  const normalizedNote = expandedId.value === item.id ? normalizeNoteValue(noteDraft.value) : (item.note ?? '')
+  const next = items.value.map(entry =>
+    entry.id === item.id
+      ? {
+          ...entry,
+          note: normalizedNote,
+          evidence: [...itemEvidences(entry), newLink],
+        }
+      : entry,
+  )
+  emit('plan', next)
+  linkUrl.value = ''
+  linkCaption.value = ''
+  linkError.value = ''
+  linkFormOpen.value = false
+}
+
+function removeEvidence(item: LearningPlanItem, evidenceId: string) {
+  if (lightboxEvidence.value?.id === evidenceId) {
+    lightboxEvidence.value = null
+  }
+  const next = items.value.map(entry =>
+    entry.id === item.id
+      ? {
+          ...entry,
+          evidence: itemEvidences(entry).filter(ev => ev.id !== evidenceId),
+        }
+      : entry,
+  )
+  emit('plan', next)
+}
+
+function clearItemRecord(item: LearningPlanItem) {
+  noteDraft.value = ''
+  drawerFeedback.value = ''
+  linkFormOpen.value = false
+  linkError.value = ''
+  const next = items.value.map(entry =>
+    entry.id === item.id
+      ? {
+          ...entry,
+          note: '',
+          evidence: [],
+        }
+      : entry,
+  )
+  emit('plan', next)
+}
+
+function openLightbox(ev: LearningPlanEvidence) {
+  lightboxEvidence.value = ev
+}
+
+function closeLightbox() {
+  lightboxEvidence.value = null
+}
 </script>
 
 <template>
   <section ref="cardEl" class="companion-card progress-card" aria-label="学习进度">
     <div class="card-head progress-card-head">
       <h3>学习进度</h3>
-      <strong class="progress-pct">{{ displayProgress }}%</strong>
+      <div class="progress-head-right">
+        <span
+          v-if="hasPlan && withEvidenceCount > 0"
+          class="plan-evidence-header-badge"
+          :title="`已有 ${withEvidenceCount} 条计划附带学习记录或证据`"
+        >
+          <AppIcon name="paperclip" :size="11" />
+          <span>{{ withEvidenceCount }}</span>
+        </span>
+        <strong class="progress-pct">{{ displayProgress }}%</strong>
+      </div>
     </div>
 
     <!-- Mode 1: Weighted Learning Plan -->
@@ -226,64 +565,231 @@ function segmentTooltip(item: LearningPlanItem): string {
       </div>
 
       <div v-show="!collapsed" class="plan-body">
-        <ul class="plan-list" aria-label="章节学习计划清单">
+        <input
+          ref="fileInputEl"
+          type="file"
+          accept="image/*"
+          multiple
+          class="sr-only"
+          aria-label="上传证据图片"
+          @change="onFileSelected"
+        />
+
+        <ul
+          class="plan-list"
+          :class="{ 'has-expanded': Boolean(expandedId) }"
+          aria-label="章节学习计划清单"
+        >
           <li
             v-for="item in items"
             :key="item.id"
             class="plan-item"
-            :class="{ 'is-done': item.done }"
+            :class="{
+              'is-done': item.done,
+              'is-expanded': expandedId === item.id,
+              'has-record': hasPlanItemRecord(item),
+            }"
           >
-            <button
-              type="button"
-              role="checkbox"
-              class="plan-check"
-              :aria-checked="item.done"
-              :aria-label="`${item.done ? '取消完成' : '标记完成'}：${item.title}`"
-              @click="toggleItem(item.id)"
-            >
-              <AppIcon v-if="item.done" name="check" :size="11" />
-            </button>
+            <div class="plan-item-row">
+              <button
+                type="button"
+                role="checkbox"
+                class="plan-check"
+                :aria-checked="item.done"
+                :aria-label="`${item.done ? '取消完成' : '标记完成'}：${item.title}`"
+                @click="toggleItem(item.id)"
+              >
+                <AppIcon v-if="item.done" name="check" :size="11" />
+              </button>
 
-            <input
-              v-if="editingId === item.id"
-              v-model="editingTitle"
-              type="text"
-              class="plan-item-edit"
-              aria-label="编辑计划项标题"
-              maxlength="200"
-              @keydown.enter.prevent="commitEdit(item.id)"
-              @keydown.escape.prevent="cancelEdit"
-              @blur="commitEdit(item.id)"
-            />
-            <button
-              v-else
-              type="button"
-              class="plan-item-title"
-              :title="`${item.title}（点击可编辑）`"
-              @click="startEdit(item)"
-            >
-              {{ item.title }}
-            </button>
+              <input
+                v-if="editingId === item.id"
+                v-model="editingTitle"
+                type="text"
+                class="plan-item-edit"
+                aria-label="编辑计划项标题"
+                maxlength="200"
+                @keydown.enter.prevent="commitEdit(item.id)"
+                @keydown.escape.prevent="cancelEdit"
+                @blur="commitEdit(item.id)"
+              />
+              <button
+                v-else
+                type="button"
+                class="plan-item-title"
+                :title="`${item.title}（点击可编辑）`"
+                @click="startEdit(item)"
+              >
+                {{ item.title }}
+              </button>
 
-            <button
-              type="button"
-              class="plan-priority-badge"
-              :data-priority="item.priority"
-              :title="`当前权重：${PRIORITY_META[item.priority].label} ×${PRIORITY_META[item.priority].weight}，点击切换`"
-              @click="cyclePriority(item.id)"
-            >
-              {{ PRIORITY_META[item.priority].label }}
-            </button>
+              <button
+                type="button"
+                class="plan-evidence-toggle"
+                :class="{
+                  'has-content': hasPlanItemRecord(item),
+                  active: expandedId === item.id,
+                }"
+                :aria-expanded="expandedId === item.id"
+                :aria-label="`${expandedId === item.id ? '收起' : '展开'}学习记录与证据：${item.title}`"
+                :title="hasPlanItemRecord(item) ? '查看或编辑学习记录与证据' : '添加文字记录、图片证据或链接'"
+                @click="toggleDrawer(item)"
+              >
+                <AppIcon name="paperclip" :size="11" />
+                <span v-if="evidenceCount(item) > 0" class="plan-ev-count">{{ evidenceCount(item) }}</span>
+                <span v-else-if="hasPlanItemRecord(item)" class="plan-ev-dot" aria-hidden="true" />
+              </button>
 
-            <button
-              type="button"
-              class="plan-item-delete"
-              :aria-label="`删除计划项：${item.title}`"
-              title="删除此项"
-              @click="removeItem(item.id)"
-            >
-              <AppIcon name="close" :size="11" />
-            </button>
+              <button
+                type="button"
+                class="plan-priority-badge"
+                :data-priority="item.priority"
+                :title="`当前权重：${PRIORITY_META[item.priority].label} ×${PRIORITY_META[item.priority].weight}，点击切换`"
+                @click="cyclePriority(item.id)"
+              >
+                {{ PRIORITY_META[item.priority].label }}
+              </button>
+
+              <button
+                type="button"
+                class="plan-item-delete"
+                :aria-label="`删除计划项：${item.title}`"
+                title="删除此项"
+                @click="removeItem(item.id)"
+              >
+                <AppIcon name="close" :size="11" />
+              </button>
+            </div>
+
+            <!-- Collapsible Evidence & Note Drawer -->
+            <div v-if="expandedId === item.id" class="plan-drawer">
+              <textarea
+                v-model="noteDraft"
+                class="plan-note-input"
+                rows="2"
+                :maxlength="MAX_PLAN_NOTE_CHARS"
+                aria-label="计划项学习心得"
+                placeholder="记录结论或踩坑心得，支持 Cmd+V 直接粘贴截图…"
+                @blur="commitNoteDraft(item.id)"
+                @keydown="onNoteKeydown(item, $event)"
+                @paste="onNotePaste(item, $event)"
+              />
+
+              <!-- Image Evidence Grid -->
+              <div v-if="itemImages(item).length" class="plan-evidence-grid" aria-label="图片证据">
+                <div
+                  v-for="img in itemImages(item)"
+                  :key="img.id"
+                  class="plan-thumb-card"
+                >
+                  <button
+                    type="button"
+                    class="plan-thumb-btn"
+                    :aria-label="`放大查看图片证据${img.caption ? '：' + img.caption : ''}`"
+                    @click="openLightbox(img)"
+                  >
+                    <img :src="img.url" :alt="img.caption || '学习证据图片'" loading="lazy" />
+                  </button>
+                  <button
+                    type="button"
+                    class="plan-thumb-remove"
+                    aria-label="删除此图片证据"
+                    title="删除图片"
+                    @click.stop="removeEvidence(item, img.id)"
+                  >
+                    <AppIcon name="close" :size="10" />
+                  </button>
+                </div>
+              </div>
+
+              <!-- Reference Links -->
+              <ul v-if="itemLinks(item).length" class="plan-link-list" aria-label="参考链接">
+                <li v-for="lnk in itemLinks(item)" :key="lnk.id" class="plan-link-pill">
+                  <a
+                    :href="lnk.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="plan-link-anchor"
+                    :title="lnk.url"
+                  >
+                    <AppIcon name="link" :size="11" />
+                    <span class="plan-link-text">{{ formatLinkLabel(lnk.url, lnk.caption) }}</span>
+                  </a>
+                  <button
+                    type="button"
+                    class="plan-link-remove"
+                    :aria-label="`删除参考链接：${formatLinkLabel(lnk.url, lnk.caption)}`"
+                    title="删除链接"
+                    @click="removeEvidence(item, lnk.id)"
+                  >
+                    <AppIcon name="close" :size="10" />
+                  </button>
+                </li>
+              </ul>
+
+              <!-- Inline Add Link Form -->
+              <form v-if="linkFormOpen" class="plan-link-form" @submit.prevent="addLinkEvidence(item)">
+                <input
+                  ref="linkUrlInputEl"
+                  v-model="linkUrl"
+                  type="url"
+                  class="plan-link-input"
+                  aria-label="参考链接地址"
+                  placeholder="https://…"
+                  @keydown.escape.prevent="toggleLinkForm"
+                />
+                <div class="plan-link-form-row">
+                  <input
+                    v-model="linkCaption"
+                    type="text"
+                    class="plan-link-input"
+                    aria-label="参考链接标题（可选）"
+                    placeholder="标题（可选）"
+                    maxlength="200"
+                    @keydown.escape.prevent="toggleLinkForm"
+                  />
+                  <button type="submit" class="btn-sm plan-link-submit">添加</button>
+                </div>
+                <p v-if="linkError" class="plan-drawer-error">{{ linkError }}</p>
+              </form>
+
+              <p v-if="drawerFeedback" class="plan-drawer-error">{{ drawerFeedback }}</p>
+
+              <!-- Compact Action Bar -->
+              <div class="plan-drawer-actions">
+                <button
+                  type="button"
+                  class="plan-drawer-btn"
+                  :disabled="uploading || evidenceCount(item) >= MAX_PLAN_EVIDENCE"
+                  @click="triggerImagePicker"
+                >
+                  <AppIcon name="image" :size="11" />
+                  <span>{{ uploading ? '上传中…' : '+ 传图' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="plan-drawer-btn"
+                  :class="{ active: linkFormOpen }"
+                  :disabled="evidenceCount(item) >= MAX_PLAN_EVIDENCE"
+                  @click="toggleLinkForm"
+                >
+                  <AppIcon name="link" :size="11" />
+                  <span>+ 链接</span>
+                </button>
+                <button
+                  v-if="hasPlanItemRecord(item)"
+                  type="button"
+                  class="plan-drawer-clear"
+                  @click="clearItemRecord(item)"
+                >
+                  清空记录
+                </button>
+              </div>
+
+              <div v-if="item.completedAt" class="plan-completed-at">
+                完成于 {{ formatCompletedAt(item.completedAt) }}
+              </div>
+            </div>
           </li>
         </ul>
 
@@ -408,5 +914,37 @@ function segmentTooltip(item: LearningPlanItem): string {
         <span>拆解学习计划</span>
       </button>
     </template>
+
+    <!-- Fullscreen Image Lightbox -->
+    <Teleport to="body">
+      <div
+        v-if="lightboxEvidence"
+        class="plan-lightbox-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="图片证据预览"
+        @click.self="closeLightbox"
+      >
+        <div class="plan-lightbox-stage">
+          <button
+            type="button"
+            class="plan-lightbox-close"
+            aria-label="关闭预览"
+            title="关闭 (Esc)"
+            @click="closeLightbox"
+          >
+            <AppIcon name="close" :size="16" />
+          </button>
+          <img
+            :src="lightboxEvidence.url"
+            :alt="lightboxEvidence.caption || '学习证据大图'"
+            class="plan-lightbox-img"
+          />
+          <p v-if="lightboxEvidence.caption" class="plan-lightbox-caption">
+            {{ lightboxEvidence.caption }}
+          </p>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>

@@ -137,18 +137,32 @@ class Chapters:
 
                 conn.execute("INSERT OR IGNORE INTO reading_states(source_id,page_id) VALUES(?,?)", (source_id, page_id))
 
+                existing_plan_row = conn.execute(
+                    "SELECT plan_json FROM reading_states WHERE source_id=? AND page_id=?",
+                    (source_id, page_id),
+                ).fetchone()
+                previous_plan = self._decode_plan_json(existing_plan_row["plan_json"] if existing_plan_row else None)
+
                 if normalized_plan is not None:
+                    prev_by_id = {item["id"]: item for item in previous_plan}
+                    now_ts = utc_now()
+                    for item in normalized_plan:
+                        if item["done"]:
+                            if not item.get("completedAt"):
+                                prev = prev_by_id.get(item["id"])
+                                if prev and prev.get("done") and prev.get("completedAt"):
+                                    item["completedAt"] = prev["completedAt"]
+                                else:
+                                    item["completedAt"] = now_ts
+                        else:
+                            item["completedAt"] = None
                     effective_plan = normalized_plan
                     conn.execute(
                         "UPDATE reading_states SET plan_json=? WHERE source_id=? AND page_id=?",
                         (json.dumps(normalized_plan, ensure_ascii=False), source_id, page_id),
                     )
                 else:
-                    existing_plan_row = conn.execute(
-                        "SELECT plan_json FROM reading_states WHERE source_id=? AND page_id=?",
-                        (source_id, page_id),
-                    ).fetchone()
-                    effective_plan = self._decode_plan_json(existing_plan_row["plan_json"] if existing_plan_row else None)
+                    effective_plan = previous_plan
 
                 for key, value in changes.items():
                     if key in ("plan", "progress"):

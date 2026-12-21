@@ -15,7 +15,9 @@ from server.import_queue import ImportQueue
 from server.mcp_server import TOOL_MAP, McpRuntime, handle_mcp_jsonrpc
 from server.models import SourceConfig
 from server.task_store import (
+    MAX_PLAN_EVIDENCE,
     MAX_PLAN_ITEMS,
+    MAX_PLAN_NOTE_CHARS,
     TaskStore,
     compute_plan_progress,
     normalize_plan_items,
@@ -253,6 +255,156 @@ class ReadingPlanUnitTests(unittest.TestCase):
             )
             self.assertEqual(cleared["state"]["plan"], [])
             self.assertEqual(cleared["state"]["progress"], 70)
+
+    def test_evidence_normalization_security_and_completed_at(self):
+        raw = [
+            {
+                "id": "p-ev",
+                "title": "推导注意力梯度",
+                "priority": "core",
+                "done": True,
+                "note": "\n\n  第一行结论\n第二行细节  \n\n",
+                "completedAt": "2026-12-20T15:30:00+00:00",
+                "evidence": [
+                    {"id": "ev-1", "kind": "image", "url": "/content/_media/proof-1.png", "caption": "手推公式"},
+                    {"id": "ev-1", "kind": "image", "url": "/content/book-1/assets/fig.jpg", "caption": "章节配图"},
+                    {"kind": "image", "url": "https://evil.example/img.png", "caption": "外链图应拦截"},
+                    {"kind": "image", "url": "data:image/png;base64,AAAA", "caption": "data URI 应拦截"},
+                    {"kind": "image", "url": "/content/_media/../secret.png", "caption": "路径穿越应拦截"},
+                    {"kind": "link", "url": "https://pytorch.org/docs/stable/", "caption": "PyTorch 官方文档"},
+                    {"kind": "link", "url": "http://localhost:8787/demo", "caption": "本地演示"},
+                    {"kind": "link", "url": "javascript:alert(1)", "caption": "XSS 应拦截"},
+                    {"kind": "link", "url": "data:text/html,<script>alert(1)</script>", "caption": "data 链接应拦截"},
+                    {"kind": "link", "url": "file:///etc/passwd", "caption": "file 协议应拦截"},
+                    {"kind": "unknown", "url": "https://example.com", "caption": "未知类型应拦截"},
+                ],
+            },
+            {
+                "id": "p-undone",
+                "title": "未完成项",
+                "priority": "important",
+                "done": False,
+                "note": "x" * (MAX_PLAN_NOTE_CHARS + 500),
+                "completedAt": "2026-12-20T15:30:00+00:00",
+                "evidence": [
+                    {"kind": "link", "url": f"https://example.com/{i}", "caption": f"Link {i}"}
+                    for i in range(MAX_PLAN_EVIDENCE + 5)
+                ],
+            },
+        ]
+        items = normalize_plan_items(raw)
+        self.assertEqual(len(items), 2)
+
+        first = items[0]
+        self.assertEqual(first["note"], "  第一行结论\n第二行细节  ")
+        self.assertEqual(first["completedAt"], "2026-12-20T15:30:00+00:00")
+        self.assertEqual(len(first["evidence"]), 4)
+        self.assertEqual(first["evidence"][0]["id"], "ev-1")
+        self.assertEqual(first["evidence"][0]["kind"], "image")
+        self.assertEqual(first["evidence"][0]["url"], "/content/_media/proof-1.png")
+        # Duplicate evidence id regenerated
+        self.assertNotEqual(first["evidence"][1]["id"], "ev-1")
+        self.assertTrue(first["evidence"][1]["id"].startswith("ev-"))
+        self.assertEqual(first["evidence"][1]["url"], "/content/book-1/assets/fig.jpg")
+        self.assertEqual([e["url"] for e in first["evidence"][2:]], [
+            "https://pytorch.org/docs/stable/",
+            "http://localhost:8787/demo",
+        ])
+
+        second = items[1]
+        self.assertIsNone(second["completedAt"])
+        self.assertEqual(len(second["note"]), MAX_PLAN_NOTE_CHARS)
+        self.assertEqual(len(second["evidence"]), MAX_PLAN_EVIDENCE)
+
+        _, summary = compute_plan_progress(items)
+        self.assertEqual(summary["withEvidenceCount"], 2)
+
+    def test_completed_at_lifecycle_backup_and_mcp_evidence_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            content_dir = root / "content"
+            (content_dir / "_media").mkdir(parents=True, exist_ok=True)
+            (content_dir / "_media" / "ev-img.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+            store = TaskStore(root / "src.sqlite")
+            chapters = Chapters(store, content_dir)
+            imports = ImportQueue(store, content_dir)
+            rt = McpRuntime(store=store, chapters=chapters, imports=imports, root=content_dir)
+
+            # Verify MCP schema exposes note, evidence, completedAt
+            plan_item_props = TOOL_MAP["update_reading_state"].input_schema["properties"]["plan"]["items"]["properties"]
+            self.assertIn("note", plan_item_props)
+            self.assertIn("evidence", plan_item_props)
+            self.assertIn("completedAt", plan_item_props)
+
+            _rpc(rt, "create_source", {"id": "ev-book", "name": "证据往返测试书"})
+            pid = _rpc(rt, "create_chapter", {"source_id": "ev-book", "title": "证明与实验", "content": "正文"})["id"]
+
+            # Save via MCP with note, image evidence, link, and dangerous link (filtered)
+            saved = _rpc(
+                rt,
+                "update_reading_state",
+                {
+                    "source_id": "ev-book",
+                    "page_id": pid,
+                    "plan": [
+                        {
+                            "id": "p1",
+                            "title": "完成数值实验",
+                            "priority": "core",
+                            "done": True,
+                            "note": "验证梯度误差 < 1e-6",
+                            "evidence": [
+                                {"id": "ev-img-1", "kind": "image", "url": "/content/_media/ev-img.png", "caption": "实验截图"},
+                                {"id": "ev-lnk-1", "kind": "link", "url": "https://arxiv.org/abs/1706.03762", "caption": "Transformer 原论文"},
+                                {"kind": "link", "url": "javascript:alert(9)", "caption": "bad"},
+                            ],
+                        }
+                    ],
+                },
+            )["state"]
+            self.assertEqual(saved["planSummary"]["withEvidenceCount"], 1)
+            self.assertIsNotNone(saved["plan"][0]["completedAt"])
+            self.assertEqual(len(saved["plan"][0]["evidence"]), 2)
+
+            # Uncheck -> completedAt becomes None while preserving note & evidence
+            unchecked = chapters.reading_state(
+                "ev-book",
+                pid,
+                {
+                    "plan": [
+                        {
+                            **saved["plan"][0],
+                            "done": False,
+                        }
+                    ]
+                },
+            )["state"]
+            self.assertIsNone(unchecked["plan"][0]["completedAt"])
+            self.assertEqual(unchecked["plan"][0]["note"], "验证梯度误差 < 1e-6")
+            self.assertEqual(len(unchecked["plan"][0]["evidence"]), 2)
+
+            # Re-check -> completedAt populated again, then test ZIP backup/restore lossless roundtrip
+            rechecked = chapters.reading_state(
+                "ev-book",
+                pid,
+                {"plan": [{**unchecked["plan"][0], "done": True}]},
+            )["state"]
+            self.assertIsNotNone(rechecked["plan"][0]["completedAt"])
+
+            zip_path, _, _ = create_backup_zip(store, content_dir)
+            try:
+                zip_store = TaskStore(root / "zip_dst.sqlite")
+                restore_backup_zip(zip_store, root / "zip_content", zip_path)
+                restored = Chapters(zip_store, root / "zip_content").reading_state("ev-book", pid)["state"]
+                self.assertEqual(restored["plan"][0]["note"], "验证梯度误差 < 1e-6")
+                self.assertEqual(len(restored["plan"][0]["evidence"]), 2)
+                self.assertEqual(restored["plan"][0]["evidence"][0]["url"], "/content/_media/ev-img.png")
+                self.assertEqual(restored["plan"][0]["evidence"][1]["url"], "https://arxiv.org/abs/1706.03762")
+                self.assertEqual(restored["plan"][0]["completedAt"], rechecked["plan"][0]["completedAt"])
+                self.assertTrue((root / "zip_content" / "_media" / "ev-img.png").is_file())
+            finally:
+                zip_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -1896,7 +1896,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "review_flag": {"type": "boolean"},
                 "plan": {
                     "type": "array",
-                    "description": "可选：章节加权学习计划列表（上限 50 项）。传入非空列表时自动按核心(3)/重要(2)/了解(1)权重重算 progress；传 [] 可清空计划。",
+                    "description": "可选：章节加权学习计划列表（上限 50 项）。传入非空列表时自动按核心(3)/重要(2)/了解(1)权重重算 progress；传 [] 可清空计划。每项支持可选文字心得 note、图片/链接证据 evidence 与完成时间 completedAt。",
                     "items": {
                         "type": "object",
                         "required": ["title"],
@@ -1909,6 +1909,30 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                                 "description": "权重等级：core(核心×3)、important(重要×2，默认)、optional(了解×1)",
                             },
                             "done": {"type": "boolean", "description": "是否已完成，默认 false"},
+                            "note": {"type": "string", "description": "可选：学习心得/结论记录（上限 2000 字符）"},
+                            "evidence": {
+                                "type": "array",
+                                "description": "可选：学习证据列表（每项上限 12 条，支持站内图片与 http/https 参考链接）",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["kind", "url"],
+                                    "properties": {
+                                        "id": {"type": "string", "description": "可选：证据 ID，省略时自动生成"},
+                                        "kind": {
+                                            "type": "string",
+                                            "enum": ["image", "link"],
+                                            "description": "证据类型：image（仅允许 /content/_media/... 或 /content/<sourceId>/assets/...）或 link（仅允许 http:// 或 https://）",
+                                        },
+                                        "url": {"type": "string", "description": "站内图片路径或 http/https 链接地址"},
+                                        "caption": {"type": "string", "description": "可选：图片说明或链接标题（上限 200 字符）"},
+                                        "createdAt": {"type": "string", "description": "可选：ISO 创建时间戳"},
+                                    },
+                                },
+                            },
+                            "completedAt": {
+                                "type": ["string", "null"],
+                                "description": "可选：完成时间戳（ISO）；done 为 false 时自动清空为 null",
+                            },
                         },
                     },
                 },

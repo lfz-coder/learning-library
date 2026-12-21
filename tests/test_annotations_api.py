@@ -203,6 +203,7 @@ class AnnotationBackendTests(unittest.TestCase):
             "done": 0,
             "totalWeight": 0,
             "doneWeight": 0,
+            "withEvidenceCount": 0,
             "byPriority": {
                 "core": {"total": 0, "done": 0},
                 "important": {"total": 0, "done": 0},
@@ -327,6 +328,7 @@ class AnnotationBackendTests(unittest.TestCase):
             "done": 0,
             "totalWeight": 0,
             "doneWeight": 0,
+            "withEvidenceCount": 0,
             "byPriority": {
                 "core": {"total": 0, "done": 0},
                 "important": {"total": 0, "done": 0},

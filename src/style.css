@@ -2666,6 +2666,24 @@ body.is-table-resizing-row * {
 
 /* Learning Progress Card (4-Stage Pills & Weighted Plan) */
 .progress-card { gap: 8px; }
+.progress-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.plan-evidence-header-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+}
 .progress-card-head .progress-pct {
   font-size: 13px;
   font-weight: 700;
@@ -2816,6 +2834,17 @@ body.is-table-resizing-row * {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
+.plan-body .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .plan-list {
   list-style: none;
   margin: 0;
@@ -2826,19 +2855,400 @@ body.is-table-resizing-row * {
   max-height: 224px;
   overflow-y: auto;
   overflow-x: hidden;
+  transition: max-height 0.18s ease;
+}
+.plan-list.has-expanded {
+  max-height: 400px;
 }
 .plan-item {
   display: flex;
+  flex-direction: column;
+  border-radius: 7px;
+  min-width: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.plan-item.is-expanded {
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+}
+.plan-item-row {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 4px 5px;
   border-radius: 7px;
   min-width: 0;
   transition: background-color 0.14s ease;
 }
-.plan-item:hover,
-.plan-item:focus-within {
+.plan-item:hover .plan-item-row,
+.plan-item:focus-within .plan-item-row {
   background: var(--surface);
+}
+.plan-evidence-toggle {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--subtle);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+.plan-item:hover .plan-evidence-toggle,
+.plan-item:focus-within .plan-evidence-toggle,
+.plan-evidence-toggle.has-content,
+.plan-evidence-toggle.active {
+  opacity: 1;
+}
+.plan-evidence-toggle.has-content {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface-hover) 65%, transparent);
+  border-color: color-mix(in srgb, var(--line) 80%, transparent);
+}
+.plan-evidence-toggle:hover,
+.plan-evidence-toggle.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.plan-ev-count {
+  font-weight: 600;
+  line-height: 1;
+}
+.plan-ev-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.75;
+}
+@media (hover: none) {
+  .plan-evidence-toggle { opacity: 0.85; }
+}
+
+/* Collapsible Plan Evidence & Note Drawer */
+.plan-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 6px 7px 8px 26px;
+  min-width: 0;
+}
+.plan-note-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  max-height: 128px;
+  resize: vertical;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  font-family: inherit;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  transition: border-color 0.15s ease;
+}
+.plan-note-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.plan-note-input::placeholder {
+  color: var(--subtle);
+}
+.plan-evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.plan-thumb-card {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+}
+.plan-thumb-btn {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}
+.plan-thumb-btn img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.18s ease;
+}
+.plan-thumb-btn:hover img {
+  transform: scale(1.04);
+}
+.plan-thumb-remove {
+  appearance: none;
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+.plan-thumb-card:hover .plan-thumb-remove,
+.plan-thumb-card:focus-within .plan-thumb-remove {
+  opacity: 1;
+}
+.plan-thumb-remove:hover {
+  background: var(--danger);
+}
+@media (hover: none) {
+  .plan-thumb-remove { opacity: 0.9; }
+}
+.plan-link-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.plan-link-pill {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+.plan-link-anchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--accent);
+  text-decoration: none;
+}
+.plan-link-anchor:hover {
+  text-decoration: underline;
+}
+.plan-link-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-link-remove {
+  appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+.plan-link-remove:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.plan-link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+}
+.plan-link-form-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.plan-link-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
+.plan-link-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+.plan-link-submit {
+  flex: none;
+  height: 26px;
+  padding: 0 9px !important;
+  font-size: 11.5px !important;
+}
+.plan-drawer-error {
+  margin: 0;
+  font-size: 11px;
+  color: var(--danger);
+  line-height: 1.35;
+}
+.plan-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.plan-drawer-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+.plan-drawer-btn:hover:not(:disabled),
+.plan-drawer-btn.active {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: var(--accent-soft);
+}
+.plan-drawer-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.plan-drawer-clear {
+  appearance: none;
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 11px;
+  color: var(--subtle);
+  cursor: pointer;
+  border-radius: 4px;
+}
+.plan-drawer-clear:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.plan-completed-at {
+  font-size: 10.5px;
+  color: var(--subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Fullscreen Evidence Lightbox */
+.plan-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: color-mix(in srgb, var(--bg) 25%, rgba(9, 13, 22, 0.78));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.plan-lightbox-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 92vw;
+  max-height: 90vh;
+}
+.plan-lightbox-img {
+  display: block;
+  max-width: 90vw;
+  max-height: 82vh;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--line-strong) 70%, transparent);
+  background: var(--bg-elevated);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.42);
+}
+.plan-lightbox-close {
+  appearance: none;
+  position: absolute;
+  top: -12px;
+  right: -12px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-elevated);
+  color: var(--ink-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-md);
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.14s ease;
+}
+.plan-lightbox-close:hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+  transform: scale(1.05);
+}
+.plan-lightbox-caption {
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 12.5px;
+  max-width: 80vw;
+  text-align: center;
 }
 .plan-check {
   appearance: none;

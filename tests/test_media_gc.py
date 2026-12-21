@@ -139,6 +139,83 @@ class MediaGcTests(unittest.TestCase):
             row = conn.execute("SELECT 1 FROM media WHERE local_path=?", ("_media/media-o3.png",)).fetchone()
             self.assertIsNone(row)
 
+    def test_protects_plan_evidence_images_and_releases_after_removal(self) -> None:
+        ch = self.chapters.change("book-gc", None, "create", {"title": "计划证据章", "body": "<p>正文</p>"})
+        pid = ch["id"]
+
+        ev_media = self._touch("_media/plan-ev-1.png", b"m" * 256)
+        ev_asset = self._touch("book-gc/assets/plan-ev-2.png", b"a" * 384)
+        self.store.save_media({
+            "id": "plan-ev-1",
+            "filename": "plan-ev-1.png",
+            "content_type": "image/png",
+            "local_path": "_media/plan-ev-1.png",
+            "size": 256,
+            "checksum": "111",
+            "created_at": "2026-01-01T00:00:00Z",
+        })
+
+        # Attach both images as learning plan item evidence
+        self.chapters.reading_state(
+            "book-gc",
+            pid,
+            {
+                "plan": [
+                    {
+                        "id": "p1",
+                        "title": "手推公式并截图留档",
+                        "priority": "core",
+                        "done": True,
+                        "note": "公式已验证",
+                        "evidence": [
+                            {"kind": "image", "url": "/content/_media/plan-ev-1.png", "caption": "笔记图"},
+                            {"kind": "image", "url": "/content/book-gc/assets/plan-ev-2.png", "caption": "章节图"},
+                        ],
+                    }
+                ]
+            },
+        )
+
+        # While referenced in plan_json, neither file is flagged as orphan
+        scan_protected = scan_orphan_media(self.store, self.root, grace_seconds=600)
+        found_protected = {f["relPath"] for g in scan_protected["groups"] for f in g["files"]}
+        self.assertNotIn("_media/plan-ev-1.png", found_protected)
+        self.assertNotIn("book-gc/assets/plan-ev-2.png", found_protected)
+
+        # Remove evidence from plan item -> both files immediately become eligible orphans
+        self.chapters.reading_state(
+            "book-gc",
+            pid,
+            {
+                "plan": [
+                    {
+                        "id": "p1",
+                        "title": "手推公式并截图留档",
+                        "priority": "core",
+                        "done": True,
+                        "note": "公式已验证",
+                        "evidence": [],
+                    }
+                ]
+            },
+        )
+
+        scan_released = scan_orphan_media(self.store, self.root, grace_seconds=600)
+        found_released = {f["relPath"] for g in scan_released["groups"] for f in g["files"]}
+        self.assertIn("_media/plan-ev-1.png", found_released)
+        self.assertIn("book-gc/assets/plan-ev-2.png", found_released)
+
+        # Confirm clean removes both
+        res = clean_orphan_media(
+            self.store,
+            self.root,
+            ["_media/plan-ev-1.png", "book-gc/assets/plan-ev-2.png"],
+            grace_seconds=600,
+        )
+        self.assertEqual(res["deletedCount"], 2)
+        self.assertFalse(ev_media.exists())
+        self.assertFalse(ev_asset.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
