@@ -1,4 +1,6 @@
 """Personal edits overlay published manifests so another import preserves the user's work."""
+from __future__ import annotations
+
 import json
 import re
 import shutil
@@ -17,6 +19,8 @@ class ChapterConflict(Exception):
 
 
 class Chapters:
+    HISTORY_LIMIT = 20
+
     def __init__(self, store: TaskStore, root: Path):
         self.store = store
         self.root = root
@@ -49,17 +53,33 @@ class Chapters:
                     localPath=row["local_path"], slug=row["slug"],
                     originalUrl=row["original_url"], pageType=row["page_type"],
                 )
-        for row in conn.execute("""SELECT id,title,parent_id,deleted,deleted_at,revision,sort_order,body IS NOT NULL AS edited
+        for row in conn.execute("""SELECT id,title,parent_id,deleted,deleted_at,revision,sort_order,explicit_parent,body IS NOT NULL AS edited
                                    FROM chapter_edits WHERE source_id=? ORDER BY rowid""", (source_id,)):
             page = pages.setdefault(row["id"], dict(id=row["id"], order=len(pages), sourceId=source_id,
                                                     slug="", originalUrl="", pageType="article"))
-            page.update(revision=row["revision"], title=row["title"], parentId=row["parent_id"], edited=bool(row["edited"]), deleted=bool(row["deleted"]))
+            page.update(
+                revision=row["revision"],
+                title=row["title"],
+                parentId=row["parent_id"],
+                edited=bool(row["edited"]),
+                deleted=bool(row["deleted"]),
+                explicitParent=bool(row["explicit_parent"]),
+            )
             if row["deleted"] and row["deleted_at"]:
                 page["deletedAt"] = row["deleted_at"]
             else:
                 page.pop("deletedAt", None)
             if row["sort_order"] is not None:
                 page["order"] = row["sort_order"]
+        history_counts = {
+            row["page_id"]: int(row["cnt"] or 0)
+            for row in conn.execute(
+                "SELECT page_id, COUNT(*) AS cnt FROM chapter_edit_history WHERE source_id=? GROUP BY page_id",
+                (source_id,),
+            )
+        }
+        for pid, page in pages.items():
+            page["historyCount"] = history_counts.get(pid, 0)
         return pages
 
     def list(self, source_id):
@@ -89,6 +109,7 @@ class Chapters:
                 raise ChapterConflict("章节已删除，请先恢复章节")
 
     def reading_state(self, source_id, page_id, changes=None):
+        note_changed = changes is not None and "note" in changes
         with self.store.lock, self.store.db() as conn:
             if changes is not None:
                 self.require_visible(source_id, page_id)
@@ -105,20 +126,30 @@ class Chapters:
                 for key, value in changes.items():
                     db_val = int(bool(value)) if key in ("bookmarked", "review_flag") else value
                     conn.execute(f"UPDATE reading_states SET {key}=? WHERE source_id=? AND page_id=?", (db_val, source_id, page_id))
+                if "review_flag" in changes and not bool(changes["review_flag"]):
+                    conn.execute(
+                        "DELETE FROM review_schedules WHERE item_type='chapter' AND item_id=?",
+                        (f"{source_id}:{page_id}",),
+                    )
             row = conn.execute(
                 "SELECT note,progress,bookmarked,review_flag FROM reading_states WHERE source_id=? AND page_id=?",
                 (source_id, page_id),
             ).fetchone()
-            if not row:
-                return {"state": None}
-            return {
-                "state": {
-                    "note": row["note"],
-                    "progress": row["progress"],
-                    "bookmarked": bool(row["bookmarked"]),
-                    "review_flag": bool(row["review_flag"]),
+            result = (
+                {"state": None}
+                if not row
+                else {
+                    "state": {
+                        "note": row["note"],
+                        "progress": row["progress"],
+                        "bookmarked": bool(row["bookmarked"]),
+                        "review_flag": bool(row["review_flag"]),
+                    }
                 }
-            }
+            )
+        if note_changed:
+            self.store._notify_search("sync_page_note", source_id, page_id)
+        return result
 
     def list_reading_states(self, source_id):
         with self.store.db() as conn:
@@ -147,7 +178,178 @@ class Chapters:
             raise LookupError("没有个人编辑的正文")
         return {"body":row[0]}
 
-    def change(self, source_id, page_id, action, data):
+    def _read_imported_html(self, source_id: str, page: dict) -> str:
+        local_path = page.get("localPath")
+        if not local_path:
+            return ""
+        folder = page.get("snapshotFolder") or source_id
+        folder_dir = (self.root / folder).resolve()
+        target = (folder_dir / local_path).resolve()
+        if target.is_relative_to(folder_dir) and target.is_file():
+            try:
+                return target.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                return ""
+        return ""
+
+    def _record_history(
+        self,
+        conn,
+        source_id: str,
+        page_id: str,
+        title: str,
+        body: str,
+        *,
+        origin: str = "manual",
+        revision: int = 1,
+        created_at: str | None = None,
+    ) -> int:
+        ts = created_at or utc_now()
+        safe_body = body if isinstance(body, str) else ""
+        safe_title = (title or "").strip() or "未命名章节"
+        cur = conn.execute(
+            """INSERT INTO chapter_edit_history(source_id, page_id, title, body, origin, revision, char_count, created_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (source_id, page_id, safe_title, safe_body, origin or "manual", int(revision), len(safe_body), ts),
+        )
+        history_id = int(cur.lastrowid or 0)
+        conn.execute(
+            """DELETE FROM chapter_edit_history
+               WHERE source_id=? AND page_id=?
+                 AND id NOT IN (
+                   SELECT id FROM chapter_edit_history
+                   WHERE source_id=? AND page_id=?
+                   ORDER BY id DESC
+                   LIMIT ?
+                 )""",
+            (source_id, page_id, source_id, page_id, self.HISTORY_LIMIT),
+        )
+        return history_id
+
+    def list_history(self, source_id: str, page_id: str) -> dict:
+        with self.store.db() as conn:
+            rows = conn.execute(
+                """SELECT id, source_id, page_id, title, origin, revision, char_count, created_at
+                   FROM chapter_edit_history
+                   WHERE source_id=? AND page_id=?
+                   ORDER BY id DESC""",
+                (source_id, page_id),
+            ).fetchall()
+        return {
+            "items": [
+                {
+                    "id": int(r["id"]),
+                    "sourceId": r["source_id"],
+                    "pageId": r["page_id"],
+                    "title": r["title"],
+                    "origin": r["origin"],
+                    "revision": int(r["revision"] or 0),
+                    "charCount": int(r["char_count"] or 0),
+                    "createdAt": r["created_at"],
+                }
+                for r in rows
+            ]
+        }
+
+    def get_history_entry(self, source_id: str, page_id: str, history_id: int) -> dict:
+        with self.store.db() as conn:
+            row = conn.execute(
+                """SELECT id, source_id, page_id, title, body, origin, revision, char_count, created_at
+                   FROM chapter_edit_history
+                   WHERE source_id=? AND page_id=? AND id=?""",
+                (source_id, page_id, int(history_id)),
+            ).fetchone()
+        if not row:
+            raise LookupError("历史版本不存在")
+        return {
+            "id": int(row["id"]),
+            "sourceId": row["source_id"],
+            "pageId": row["page_id"],
+            "title": row["title"],
+            "body": row["body"],
+            "origin": row["origin"],
+            "revision": int(row["revision"] or 0),
+            "charCount": int(row["char_count"] or 0),
+            "createdAt": row["created_at"],
+        }
+
+    def restore_history(
+        self,
+        source_id: str,
+        page_id: str,
+        history_id: int,
+        *,
+        expected_revision: int | None = None,
+    ) -> dict:
+        from .exporter import invalidate_source_frameworks_cache
+
+        with self.store.lock, self.store.db() as conn:
+            pages = self.catalog(source_id, conn)
+            page = pages.get(page_id)
+            if not page or page.get("deleted"):
+                raise LookupError("章节不存在或已删除")
+            if expected_revision is not None and expected_revision != page.get("revision", 0):
+                raise ChapterConflict("章节已在其他窗口修改。请刷新后再恢复历史版本。")
+
+            target = conn.execute(
+                """SELECT id, title, body, origin, revision
+                   FROM chapter_edit_history
+                   WHERE source_id=? AND page_id=? AND id=?""",
+                (source_id, page_id, int(history_id)),
+            ).fetchone()
+            if not target:
+                raise LookupError("历史版本不存在")
+
+            existing = conn.execute(
+                "SELECT title, parent_id, body, revision, sort_order, explicit_parent FROM chapter_edits WHERE source_id=? AND id=?",
+                (source_id, page_id),
+            ).fetchone()
+            cur_title = existing["title"] if existing else page["title"]
+            cur_body = existing["body"] if (existing and existing["body"] is not None) else self._read_imported_html(source_id, page)
+            cur_rev = int(existing["revision"]) if existing else int(page.get("revision", 0))
+
+            # Always snapshot current version before restoring so the rollback itself is undoable.
+            self._record_history(
+                conn,
+                source_id,
+                page_id,
+                cur_title,
+                cur_body,
+                origin="restore_history",
+                revision=cur_rev,
+            )
+
+            next_parent = existing["parent_id"] if existing else page.get("parentId")
+            next_sort = existing["sort_order"] if existing else None
+            next_explicit = int(existing["explicit_parent"]) if existing else 0
+            conn.execute(
+                """INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,deleted_at,sort_order,explicit_parent)
+                   VALUES(?,?,?,?,?,0,NULL,?,?)
+                   ON CONFLICT(source_id,id) DO UPDATE SET
+                     title=excluded.title,
+                     body=excluded.body,
+                     deleted=0,
+                     deleted_at=NULL,
+                     revision=chapter_edits.revision+1""",
+                (source_id, page_id, target["title"], next_parent, target["body"], next_sort, next_explicit),
+            )
+            new_row = conn.execute(
+                "SELECT revision FROM chapter_edits WHERE source_id=? AND id=?",
+                (source_id, page_id),
+            ).fetchone()
+            new_rev = int(new_row["revision"]) if new_row else cur_rev + 1
+
+        invalidate_source_frameworks_cache(source_id)
+        self.store._notify_search("sync_chapter", source_id, page_id)
+        return {
+            "id": page_id,
+            "sourceId": source_id,
+            "historyId": int(history_id),
+            "title": target["title"],
+            "revision": new_rev,
+        }
+
+    def change(self, source_id, page_id, action, data, *, origin: str = "manual"):
         with self.store.lock, self.store.db() as conn:
             pages = self.catalog(source_id, conn)
             if action == "create":
@@ -161,41 +363,173 @@ class Chapters:
                 raise ChapterConflict("章节已在其他窗口修改。请复制草稿，刷新并对照最新版后保存。")
             if action == "restore":
                 conn.execute("UPDATE chapter_edits SET deleted=0,deleted_at=NULL,revision=revision+1 WHERE source_id=? AND id=?", (source_id,page_id))
-                return {"id":page_id}
-            title = data.get("title", page["title"])
-            if not isinstance(title,str) or not title.strip():
-                raise ValueError("请输入章节标题")
-            parent = data.get("parentId", page["parentId"])
-            if "parentId" in data and parent is not None and (parent not in pages or pages[parent].get("deleted")):
+            else:
+                title = data.get("title", page["title"])
+                if not isinstance(title,str) or not title.strip():
+                    raise ValueError("请输入章节标题")
+                parent = data.get("parentId", page["parentId"])
+                if "parentId" in data and parent is not None and (parent not in pages or pages[parent].get("deleted")):
+                    raise ValueError("上级目录不存在")
+                cursor, seen = parent, {page_id}
+                while cursor in pages:
+                    if cursor in seen:
+                        raise ValueError("章节不能移动到自己或自己的子目录")
+                    seen.add(cursor)
+                    cursor = pages[cursor]["parentId"]
+                body = data.get("body", "" if action == "create" else None)
+                if body is not None and not isinstance(body,str):
+                    raise ValueError("章节正文格式无效")
+                if action == "update":
+                    existing_edit = conn.execute(
+                        "SELECT title, body, revision FROM chapter_edits WHERE source_id=? AND id=?",
+                        (source_id, page_id),
+                    ).fetchone()
+                    old_title = existing_edit["title"] if existing_edit else page["title"]
+                    old_body = existing_edit["body"] if existing_edit else None
+                    old_rev = int(existing_edit["revision"]) if existing_edit else 0
+                    clean_title = title.strip()
+                    title_changed = clean_title != old_title
+                    if old_body is None:
+                        baseline_html = self._read_imported_html(source_id, page)
+                        body_changed = body is not None and body != baseline_html
+                        if title_changed or body_changed:
+                            self._record_history(
+                                conn,
+                                source_id,
+                                page_id,
+                                old_title,
+                                baseline_html,
+                                origin="import_baseline",
+                                revision=0,
+                            )
+                    else:
+                        body_changed = body is not None and body != old_body
+                        if title_changed or body_changed:
+                            self._record_history(
+                                conn,
+                                source_id,
+                                page_id,
+                                old_title,
+                                old_body,
+                                origin=origin or "manual",
+                                revision=old_rev,
+                            )
+                sort_order = None
+                after_id = data.get("afterId")
+                if after_id and after_id in pages and after_id != page_id:
+                    anchor_order = float(pages[after_id].get("order", 0))
+                    sibling_orders = sorted(
+                        float(p.get("order", 0))
+                        for p in pages.values()
+                        if not p.get("deleted") and p["id"] != page_id and p.get("parentId") == parent
+                    )
+                    following = [o for o in sibling_orders if o > anchor_order]
+                    sort_order = (anchor_order + following[0]) / 2.0 if following else anchor_order + 0.5
+                deleted_flag = int(action == "delete")
+                deleted_at = utc_now() if deleted_flag else None
+                explicit_parent = 1 if ("parentId" in data and action != "delete") else 0
+                conn.execute("""INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,deleted_at,sort_order,explicit_parent) VALUES(?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(source_id,id) DO UPDATE SET title=excluded.title,parent_id=excluded.parent_id,
+                    body=COALESCE(excluded.body,chapter_edits.body),deleted=excluded.deleted,deleted_at=excluded.deleted_at,
+                    sort_order=COALESCE(excluded.sort_order,chapter_edits.sort_order),
+                    explicit_parent=MAX(chapter_edits.explicit_parent,excluded.explicit_parent),
+                    revision=chapter_edits.revision+1""",
+                    (source_id,page_id,title.strip(),parent,body,deleted_flag,deleted_at,sort_order,explicit_parent))
+        if action == "delete":
+            self.store._notify_search("delete_chapter", source_id, page_id)
+        elif action == "restore":
+            self.store._notify_search("sync_chapter", source_id, page_id, include_children_docs=True)
+        else:
+            self.store._notify_search("sync_chapter", source_id, page_id)
+        return {"id":page_id}
+
+    def reorder(self, source_id: str, page_id: str, parent_id: str | None, sibling_ids: list[str] | None = None) -> dict:
+        if not isinstance(page_id, str) or not page_id.strip():
+            raise ValueError("请提供要移动的章节 ID")
+        page_id = page_id.strip()
+        if parent_id is not None:
+            if not isinstance(parent_id, str):
+                raise ValueError("上级目录 ID 应为文本或空")
+            parent_id = parent_id.strip() or None
+        if sibling_ids is not None and (not isinstance(sibling_ids, list) or not all(isinstance(s, str) for s in sibling_ids)):
+            raise ValueError("siblingIds 应为章节 ID 列表")
+
+        with self.store.lock, self.store.db() as conn:
+            pages = self.catalog(source_id, conn)
+            page = pages.get(page_id)
+            if not page or page.get("deleted"):
+                raise LookupError("章节不存在或已删除")
+            if parent_id is not None and (parent_id not in pages or pages[parent_id].get("deleted")):
                 raise ValueError("上级目录不存在")
-            cursor, seen = parent, {page_id}
-            while cursor in pages:
-                if cursor in seen:
-                    raise ValueError("章节不能移动到自己或自己的子目录")
-                seen.add(cursor)
-                cursor = pages[cursor]["parentId"]
-            body = data.get("body", "" if action == "create" else None)
-            if body is not None and not isinstance(body,str):
-                raise ValueError("章节正文格式无效")
-            sort_order = None
-            after_id = data.get("afterId")
-            if after_id and after_id in pages and after_id != page_id:
-                anchor_order = float(pages[after_id].get("order", 0))
-                sibling_orders = sorted(
-                    float(p.get("order", 0))
-                    for p in pages.values()
-                    if not p.get("deleted") and p["id"] != page_id and p.get("parentId") == parent
+
+            # Cycle check helper: target parent cannot be self or any descendant of node_id.
+            def _assert_no_cycle(node_id: str, target_parent: str | None) -> None:
+                cursor, seen = target_parent, {node_id}
+                while cursor in pages:
+                    if cursor in seen:
+                        raise ValueError("章节不能移动到自己或自己的子目录")
+                    seen.add(cursor)
+                    cursor = pages[cursor]["parentId"]
+
+            _assert_no_cycle(page_id, parent_id)
+
+            # Build normalized ordered sibling list.
+            ordered_siblings: list[str] = []
+            seen_sibs: set[str] = set()
+            if sibling_ids is not None:
+                for sid in sibling_ids:
+                    if sid in pages and not pages[sid].get("deleted") and sid not in seen_sibs:
+                        ordered_siblings.append(sid)
+                        seen_sibs.add(sid)
+            if page_id not in seen_sibs:
+                ordered_siblings.append(page_id)
+                seen_sibs.add(page_id)
+
+            # Append any existing non-deleted siblings under parent_id that weren't in sibling_ids.
+            existing_siblings = sorted(
+                (
+                    p for p in pages.values()
+                    if not p.get("deleted") and p["id"] not in seen_sibs and p.get("parentId") == parent_id
+                ),
+                key=lambda item: (float(item.get("order", 0)), item["id"]),
+            )
+            for p in existing_siblings:
+                ordered_siblings.append(p["id"])
+                seen_sibs.add(p["id"])
+
+            # Single-transaction integer-step rebalance (1000, 2000, 3000, ...) preserving body=NULL for imported pages.
+            updated_parents: list[tuple[str, str]] = []
+            for idx, sid in enumerate(ordered_siblings):
+                item = pages[sid]
+                next_order = float((idx + 1) * 1000)
+                if sid == page_id:
+                    next_parent = parent_id
+                    explicit_flag = 1
+                else:
+                    # Preserve existing parentId unless it's an inferred child being explicitly ordered under parent_id.
+                    if parent_id is not None and item.get("parentId") is None:
+                        _assert_no_cycle(sid, parent_id)
+                        next_parent = parent_id
+                        explicit_flag = 1
+                    else:
+                        next_parent = item.get("parentId")
+                        explicit_flag = 1 if item.get("explicitParent") else 0
+                conn.execute(
+                    """INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,deleted_at,sort_order,explicit_parent)
+                       VALUES(?,?,?,?,NULL,0,NULL,?,?)
+                       ON CONFLICT(source_id,id) DO UPDATE SET
+                         parent_id=excluded.parent_id,
+                         sort_order=excluded.sort_order,
+                         explicit_parent=MAX(chapter_edits.explicit_parent,excluded.explicit_parent),
+                         revision=chapter_edits.revision+1""",
+                    (source_id, sid, item["title"], next_parent, next_order, explicit_flag),
                 )
-                following = [o for o in sibling_orders if o > anchor_order]
-                sort_order = (anchor_order + following[0]) / 2.0 if following else anchor_order + 0.5
-            deleted_flag = int(action == "delete")
-            deleted_at = utc_now() if deleted_flag else None
-            conn.execute("""INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,deleted_at,sort_order) VALUES(?,?,?,?,?,?,?,?)
-                ON CONFLICT(source_id,id) DO UPDATE SET title=excluded.title,parent_id=excluded.parent_id,
-                body=COALESCE(excluded.body,chapter_edits.body),deleted=excluded.deleted,deleted_at=excluded.deleted_at,
-                sort_order=COALESCE(excluded.sort_order,chapter_edits.sort_order),revision=chapter_edits.revision+1""",
-                (source_id,page_id,title.strip(),parent,body,deleted_flag,deleted_at,sort_order))
-            return {"id":page_id}
+                if next_parent != item.get("parentId"):
+                    updated_parents.append((sid, next_parent or ""))
+
+        for sid, new_parent in updated_parents:
+            self.store._notify_search("sync_chapter_parent", source_id, sid, new_parent)
+        return {"id": page_id, "parentId": parent_id, "siblingIds": ordered_siblings}
 
     @staticmethod
     def _extract_asset_refs(text: str | None) -> set[str]:
@@ -299,8 +633,21 @@ class Chapters:
                         except OSError:
                             pass
 
-                # Atomically delete all DB records for this chapter.
+                # Atomically delete all DB records for this chapter (preserving vocabulary with cleared jump refs).
+                conn.execute(
+                    "DELETE FROM review_schedules WHERE item_type='cloze' AND item_id IN (SELECT id FROM notes WHERE source_id=? AND page_id=?)",
+                    (source_id, page_id),
+                )
+                conn.execute(
+                    "DELETE FROM review_schedules WHERE item_type='chapter' AND item_id=?",
+                    (f"{source_id}:{page_id}",),
+                )
+                conn.execute(
+                    "UPDATE vocabulary SET source_id=NULL, page_id=NULL WHERE source_id=? AND page_id=?",
+                    (source_id, page_id),
+                )
                 conn.execute("DELETE FROM chapter_edits WHERE source_id=? AND id=?", (source_id, page_id))
+                conn.execute("DELETE FROM chapter_edit_history WHERE source_id=? AND page_id=?", (source_id, page_id))
                 conn.execute("DELETE FROM notes WHERE source_id=? AND page_id=?", (source_id, page_id))
                 conn.execute("DELETE FROM reading_states WHERE source_id=? AND page_id=?", (source_id, page_id))
                 conn.execute("DELETE FROM imported_pages WHERE source_id=? AND id=?", (source_id, page_id))
@@ -383,4 +730,5 @@ class Chapters:
                             pass
 
             invalidate_source_frameworks_cache(source_id)
+            self.store._notify_search("delete_chapter", source_id, page_id)
             return {"id": page_id, "sourceId": source_id, "freedBytes": freed_bytes}

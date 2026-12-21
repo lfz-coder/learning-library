@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { ContentPage, ImportTask, NoteColor, NoteStyle, SelectionNote } from './types/library'
-import type { Passage } from './lib/selectionAnchor'
+import type { AnchorStatus, Passage } from './lib/selectionAnchor'
+import {
+  captureReaderAnchor,
+  getScrollMetrics,
+  resolveAnchorScrollTop,
+  setScrollTop,
+  stabilizeScrollAnchor,
+  type ViewportAnchor,
+} from './lib/viewportAnchor'
+import { clearReadingPosition, getReadingPosition, saveReadingPosition } from './lib/readingPosition'
 import { formatBlockquote } from './lib/selectionMarkdown'
 import type { TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
@@ -19,16 +28,21 @@ import { useLibrary } from './composables/useLibrary'
 import { useSources } from './composables/useSources'
 import { useSelectionNotes, type NoteSaveOptions } from './composables/useSelectionNotes'
 import { useReadingState } from './composables/useReadingState'
-import { useTheme } from './composables/useTheme'
+import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useConfirm } from './composables/useConfirm'
 import { useToast } from './composables/useToast'
+import type { SearchHit } from './lib/searchApi'
 import TopBar from './components/TopBar.vue'
+import CommandPalette, { type PaletteCommand } from './components/CommandPalette.vue'
 import SourceSwitcher from './components/SourceSwitcher.vue'
 import PageTree from './components/PageTree.vue'
 import ReaderPane from './components/ReaderPane.vue'
 import CompanionPanel, { type AnnotationKind, type AnnotationScope, type CompanionTab } from './components/CompanionPanel.vue'
 import StickyNoteSheet, { type StickyNoteDraft } from './components/StickyNoteSheet.vue'
 import LibraryManagerDialog, { type ManagerTab } from './components/LibraryManagerDialog.vue'
+import ReviewCenterDialog, { type ReviewTab } from './components/ReviewCenterDialog.vue'
+import ChapterHistoryDialog from './components/ChapterHistoryDialog.vue'
+import { fetchReviewSummary } from './lib/reviewApi'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import FileDropCard from './components/FileDropCard.vue'
 import ImageLightbox from './components/ImageLightbox.vue'
@@ -133,6 +147,7 @@ function toggleReviewFlag() {
   const next = !pageState.value?.review_flag
   updateState({ review_flag: next })
   showToast(next ? '已加入待复习清单' : '已移出待复习清单', next ? 'success' : 'info')
+  window.setTimeout(() => { void refreshReviewDueCount() }, 280)
 }
 
 const { metrics, diagnostics, monitorError, diagnosticsError, onDiagnosticsVisible, refreshMonitor, refreshDiagnostics } =
@@ -190,9 +205,27 @@ const centerStage = ref<HTMLElement>()
 const readerRef = ref<InstanceType<typeof ReaderPane>>()
 const chapterEditorRef = ref<InstanceType<typeof ChapterEditor>>()
 const managerRef = ref<InstanceType<typeof LibraryManagerDialog>>()
+const reviewDialogRef = ref<InstanceType<typeof ReviewCenterDialog>>()
+const historyDialogRef = ref<InstanceType<typeof ChapterHistoryDialog>>()
+const reviewDueCount = ref(0)
+
+async function refreshReviewDueCount() {
+  try {
+    const s = await fetchReviewSummary()
+    reviewDueCount.value = s.dueTotal
+  } catch {
+    /* keep previous badge count when offline */
+  }
+}
+
+function openReviewCenter(initialTab: ReviewTab = 'today') {
+  reviewDialogRef.value?.open(initialTab)
+}
 
 // Authoring mode & Focus sidebar auto-collapse
 const authoring = ref<{ mode: 'create' | 'edit'; anchorPage?: ContentPage } | null>(null)
+const editorInitialAnchor = shallowRef<ViewportAnchor | null>(null)
+const pendingEditorReturnAnchor = shallowRef<{ sourceId: string; pageId: string; anchor: ViewportAnchor } | null>(null)
 const editorDirty = ref(false)
 const editorRailTab = ref<'outline' | 'catalog'>('outline')
 const editorOutline = ref<OutlineItem[]>([])
@@ -262,6 +295,10 @@ const activeHeadingId = ref('')
 const activeVariant = ref('')
 const variantOptions = ref<string[]>([])
 const noteVariants = ref<Record<string, string>>({})
+const anchorStatuses = ref<Record<string, AnchorStatus>>({})
+const reanchoringNote = shallowRef<SelectionNote | null>(null)
+let cancelScrollStabilize: (() => void) | undefined
+let readingPosTimer: number | undefined
 const annotationScope = ref<AnnotationScope>('page')
 const annotationKind = ref<AnnotationKind>('sticky')
 const annotationKindPinned = ref(false)
@@ -270,6 +307,186 @@ const annotationTag = ref('')
 const annotationQuery = ref('')
 const filterCurrentVariant = ref(false)
 const pendingJumpNote = shallowRef<{ note: SelectionNote; edit: boolean } | null>(null)
+const pendingJumpNoteId = shallowRef<{ sourceId: string; pageId: string; noteId: string } | null>(null)
+const pendingJumpSearch = shallowRef<{ sourceId: string; pageId: string; query: string; snippet?: string } | null>(null)
+let pendingPreferredPageId: string | undefined
+let preservePendingJump = false
+
+// Command Palette (Cmd+K / Ctrl+K)
+const paletteOpen = ref(false)
+
+const THEME_PALETTE_ITEMS: Array<{
+  value: ThemeMode
+  label: string
+  tagline: string
+  bg: string
+  accent: string
+  border: string
+  keywords: string[]
+}> = [
+  { value: 'light', label: '浅色', tagline: '纯净素白', bg: '#ffffff', accent: '#2a6049', border: '#dde2de', keywords: ['light', '浅色', '白', '日间'] },
+  { value: 'eink', label: '墨水屏', tagline: '纸感灰白', bg: '#f4f4f1', accent: '#323230', border: '#d4d4ce', keywords: ['eink', '墨水屏', 'kindle', '灰白'] },
+  { value: 'paper', label: '护眼', tagline: '宣纸米白', bg: '#faf8f3', accent: '#2f5d46', border: '#dfd9cc', keywords: ['paper', '护眼', '宣纸', '米白'] },
+  { value: 'mist', label: '雾蓝', tagline: '清爽灰蓝', bg: '#eef3f7', accent: '#2c5b84', border: '#cfdbe6', keywords: ['mist', '雾蓝', '蓝'] },
+  { value: 'sage', label: '青瓷', tagline: '竹影淡绿', bg: '#eef4ee', accent: '#235c46', border: '#cddccf', keywords: ['sage', '青瓷', '绿'] },
+  { value: 'rose', label: '樱笺', tagline: '暖粉宣纸', bg: '#faf2f3', accent: '#8f4354', border: '#e4d2d6', keywords: ['rose', '樱笺', '粉'] },
+  { value: 'sepia', label: '羊皮', tagline: '复古书页', bg: '#f4ead8', accent: '#8a4b2a', border: '#dfcfb4', keywords: ['sepia', '羊皮', '复古', '暖黄'] },
+  { value: 'forest', label: '松烟', tagline: '墨绿夜色', bg: '#121f1a', accent: '#68b995', border: '#243830', keywords: ['forest', '松烟', '暗色', '夜间', 'dark'] },
+  { value: 'dark', label: '深色', tagline: '墨林深绿', bg: '#161b18', accent: '#6eb792', border: '#2d3a33', keywords: ['dark', '深色', '暗色', '夜间', '黑'] },
+  { value: 'mocha', label: '暮褐', tagline: '暖咖复古', bg: '#1d1815', accent: '#d49862', border: '#342b25', keywords: ['mocha', '暮褐', '暗色', '咖啡', 'dark'] },
+  { value: 'midnight', label: '午夜', tagline: '深海靛蓝', bg: '#121822', accent: '#7aa7f7', border: '#273449', keywords: ['midnight', '午夜', '暗色', '蓝', 'dark'] },
+  { value: 'dusk', label: '暗紫', tagline: '静谧紫灰', bg: '#181622', accent: '#b39ddb', border: '#2e2a40', keywords: ['dusk', '暗紫', '暗色', '紫', 'dark'] },
+]
+
+const paletteCommands = computed<PaletteCommand[]>(() => {
+  const canEditChapter = !!selected.value && !loading.value && !reading.value && !error.value
+  const actions: PaletteCommand[] = [
+    {
+      id: 'new-chapter',
+      label: '新建章节',
+      description: '在当前资料源中创建一篇新的 Markdown 章节',
+      icon: 'plus',
+      keywords: ['new', 'create', 'chapter', '新建', '创建', '写'],
+      category: 'action',
+      disabled: !activeId.value,
+    },
+    {
+      id: 'edit-chapter',
+      label: '编辑当前章节',
+      description: selected.value ? `编辑「${selected.value.title}」` : '编辑当前阅读章节',
+      icon: 'edit',
+      keywords: ['edit', 'modify', '编辑', '修改'],
+      category: 'action',
+      disabled: !canEditChapter || !!authoring.value,
+    },
+    {
+      id: 'toggle-focus',
+      label: focusReading.value ? '退出专注阅读' : '开启专注阅读',
+      description: '收起左右侧栏，沉浸式阅读正文',
+      icon: focusReading.value ? 'minimize' : 'maximize',
+      keywords: ['focus', 'zen', '专注', '沉浸', '全屏'],
+      category: 'action',
+      active: focusReading.value,
+    },
+    {
+      id: 'toggle-left',
+      label: leftOpen.value ? '收起左侧目录栏' : '展开左侧目录栏',
+      description: '切换书籍切换器与章节目录树',
+      icon: 'menu',
+      keywords: ['left', 'catalog', 'sidebar', '目录', '左栏', '侧栏'],
+      category: 'action',
+    },
+    {
+      id: 'toggle-right',
+      label: rightOpen.value ? '收起右侧伴读栏' : '展开右侧伴读栏',
+      description: '切换本章学习笔记、标注与小节大纲',
+      icon: 'panel-right',
+      keywords: ['right', 'companion', 'panel', '伴读', '右栏', '笔记'],
+      category: 'action',
+    },
+    {
+      id: 'toggle-bookmark',
+      label: pageState.value?.bookmarked ? '取消本章书签' : '收藏本章到书签',
+      description: '快速标记重要章节以便回看',
+      icon: 'bookmark',
+      keywords: ['bookmark', 'star', '书签', '收藏'],
+      category: 'action',
+      disabled: !selected.value,
+      active: !!pageState.value?.bookmarked,
+    },
+    {
+      id: 'toggle-review',
+      label: pageState.value?.review_flag ? '移出待复习清单' : '加入待复习清单',
+      description: '标记当前章节为待复习状态',
+      icon: 'flag',
+      keywords: ['review', 'flag', '复习', '待复习'],
+      category: 'action',
+      disabled: !selected.value,
+      active: !!pageState.value?.review_flag,
+    },
+    {
+      id: 'expand-page-note',
+      label: '展开本章学习笔记',
+      description: '以大屏弹窗编辑本章学习笔记',
+      icon: 'book-open',
+      keywords: ['note', 'study', '学习笔记', '笔记', '展开'],
+      category: 'action',
+      disabled: !selected.value,
+    },
+    {
+      id: 'open-export',
+      label: '导出与格式转换',
+      description: '导出当前章节、整本资料或本地文件格式转换',
+      icon: 'download',
+      keywords: ['export', 'download', 'markdown', 'zip', 'pdf', '导出', '转换'],
+      category: 'action',
+      shortcut: '⇧⌘E',
+      disabled: !showExportEntry.value,
+    },
+    {
+      id: 'open-review-center',
+      label: '打开复习中心',
+      description: '静谧卡片流复习到期挖空、待复习章节与生词',
+      icon: 'flag',
+      keywords: ['review', 'srs', 'cloze', 'flashcard', '复习', '复习中心', '刷题', '挖空'],
+      category: 'action',
+    },
+    {
+      id: 'open-vocabulary',
+      label: '打开生词本',
+      description: '管理查词收藏、英美朗读与导出 Markdown / Anki TSV',
+      icon: 'dictionary',
+      keywords: ['vocab', 'vocabulary', 'word', 'dict', '生词', '生词本', '单词'],
+      category: 'action',
+    },
+    {
+      id: 'open-manager-sources',
+      label: '打开资料管理',
+      description: '管理资料源、书架分组、在线导入与备份恢复',
+      icon: 'database',
+      keywords: ['manage', 'sources', 'library', '资料管理', '书架', '导入'],
+      category: 'action',
+    },
+    {
+      id: 'open-manager-trash',
+      label: '打开回收站',
+      description: '恢复或彻底清理已删除的资料源与章节',
+      icon: 'trash',
+      keywords: ['trash', 'bin', 'recycle', '回收站', '恢复'],
+      category: 'action',
+    },
+    {
+      id: 'open-manager-diagnostics',
+      label: '打开运行诊断',
+      description: '查看导入任务指标与系统运行日志',
+      icon: 'alert',
+      keywords: ['diagnostics', 'logs', 'health', '诊断', '日志'],
+      category: 'action',
+    },
+    {
+      id: 'open-manager-mcp',
+      label: '打开 MCP 接入设置',
+      description: '配置本地 MCP Token 与 AI 客户端接入',
+      icon: 'terminal',
+      keywords: ['mcp', 'ai', 'token', '接入', '设置'],
+      category: 'action',
+    },
+  ]
+
+  const themeCmds: PaletteCommand[] = THEME_PALETTE_ITEMS.map(t => ({
+    id: `theme:${t.value}`,
+    label: `切换主题：${t.label}`,
+    description: t.tagline,
+    icon: 'sun',
+    keywords: ['theme', '主题', '外观', '配色', ...t.keywords],
+    category: 'theme',
+    previewTheme: t.value,
+    swatch: { bg: t.bg, accent: t.accent, border: t.border },
+    active: theme.value === t.value,
+  }))
+
+  return [...actions, ...themeCmds]
+})
 
 const scopedNotes = computed(() =>
   annotationScope.value === 'source' ? sourceNotes.value : pageNotes.value,
@@ -338,14 +555,41 @@ function onVariantChange(payload: { active: string; options: string[]; noteVaria
 const annotationDraft = shallowRef<StickyNoteDraft | null>(null)
 let annotationSerial = 0
 
+function flushReadingPosition() {
+  if (readingPosTimer !== undefined) {
+    window.clearTimeout(readingPosTimer)
+    readingPosTimer = undefined
+  }
+  if (!activeId.value || !selected.value || authoring.value || reading.value || loading.value) return
+  const metrics = getScrollMetrics(centerStage.value)
+  if (metrics.scrollTop < 48) {
+    clearReadingPosition(activeId.value, selected.value.id)
+    return
+  }
+  const anchor = captureReaderAnchor(readerRef.value?.getSnapshotEl(), centerStage.value, activeVariant.value)
+  saveReadingPosition(activeId.value, selected.value.id, anchor)
+}
+
+function scheduleReadingPositionSave() {
+  if (authoring.value || reading.value || loading.value) return
+  if (readingPosTimer !== undefined) window.clearTimeout(readingPosTimer)
+  readingPosTimer = window.setTimeout(() => {
+    readingPosTimer = undefined
+    flushReadingPosition()
+  }, 300)
+}
+
 function openCreateChapter(anchor?: ContentPage) {
   void (async () => {
     if (!(await guardDirty())) return
+    flushReadingPosition()
     if (isMobile()) leftOpen.value = false
     noteExpanded.value = false
+    reanchoringNote.value = null
+    editorInitialAnchor.value = null
     authoring.value = { mode: 'create', anchorPage: anchor }
     editorDirty.value = false
-    centerStage.value?.scrollTo(0, 0)
+    setScrollTop(centerStage.value, 0)
   })()
 }
 
@@ -354,22 +598,123 @@ function openEditChapter(page?: ContentPage) {
     const target = page ?? selected.value
     if (!target) return
     if (!(await guardDirty())) return
+    const editingSamePage = selected.value?.id === target.id && !authoring.value
+    const captured = editingSamePage
+      ? captureReaderAnchor(readerRef.value?.getSnapshotEl(), centerStage.value, activeVariant.value)
+      : null
+    flushReadingPosition()
     if (selected.value?.id !== target.id) {
       await library.select(target)
     }
     if (isMobile()) leftOpen.value = false
     noteExpanded.value = false
+    reanchoringNote.value = null
+    editorInitialAnchor.value = captured
     authoring.value = { mode: 'edit' }
     editorDirty.value = false
-    centerStage.value?.scrollTo(0, 0)
   })()
 }
 
-async function onChapterSaved(id: string) {
+function cancelEditMode() {
+  if (authoring.value?.mode === 'edit' && selected.value && activeId.value) {
+    const anchor = chapterEditorRef.value?.captureViewportAnchor()
+    if (anchor) {
+      pendingEditorReturnAnchor.value = {
+        sourceId: activeId.value,
+        pageId: selected.value.id,
+        anchor,
+      }
+    }
+  }
   authoring.value = null
   editorDirty.value = false
+  editorInitialAnchor.value = null
+}
+
+async function onChapterSaved(id: string) {
+  const wasEditSamePage = authoring.value?.mode === 'edit' && selected.value?.id === id
+  if (wasEditSamePage && activeId.value) {
+    const anchor = chapterEditorRef.value?.captureViewportAnchor()
+    if (anchor) {
+      pendingEditorReturnAnchor.value = {
+        sourceId: activeId.value,
+        pageId: id,
+        anchor,
+      }
+    }
+  }
+  authoring.value = null
+  editorDirty.value = false
+  editorInitialAnchor.value = null
   exportPopover.invalidateFrameworks(activeId.value)
-  await library.load(activeId.value, id)
+  if (wasEditSamePage) {
+    await library.reloadCurrent(activeId.value, id)
+  } else {
+    await library.load(activeId.value, id)
+  }
+}
+
+function openChapterHistory() {
+  if (!selected.value || !activeId.value) return
+  historyDialogRef.value?.open()
+}
+
+async function onHistoryRestored(payload: { pageId: string; title: string; revision: number }) {
+  if (!activeId.value) return
+  const anchor = authoring.value
+    ? chapterEditorRef.value?.captureViewportAnchor()
+    : captureReaderAnchor(readerRef.value?.getSnapshotEl(), centerStage.value, activeVariant.value)
+  if (anchor) {
+    pendingEditorReturnAnchor.value = {
+      sourceId: activeId.value,
+      pageId: payload.pageId,
+      anchor,
+    }
+  }
+  authoring.value = null
+  editorDirty.value = false
+  editorInitialAnchor.value = null
+  exportPopover.invalidateFrameworks(activeId.value)
+  await library.reloadCurrent(activeId.value, payload.pageId)
+}
+
+async function handleReorderChapter(payload: { pageId: string; parentId: string | null; siblingIds: string[] }) {
+  if (!activeId.value) return
+  const sid = activeId.value
+  const prevPages = pages.value.map(p => ({ ...p }))
+  // Optimistically update local order and parentId
+  const orderMap = new Map<string, number>()
+  payload.siblingIds.forEach((id, idx) => orderMap.set(id, (idx + 1) * 1000))
+  const nextPages = pages.value.map(p => {
+    if (p.id === payload.pageId) {
+      return {
+        ...p,
+        parentId: payload.parentId,
+        explicitParent: true,
+        order: orderMap.get(p.id) ?? p.order,
+      }
+    }
+    if (orderMap.has(p.id)) {
+      const nextParent = payload.parentId !== null && p.parentId === null ? payload.parentId : p.parentId
+      return {
+        ...p,
+        parentId: nextParent,
+        explicitParent: nextParent !== p.parentId ? true : p.explicitParent,
+        order: orderMap.get(p.id)!,
+      }
+    }
+    return p
+  })
+  nextPages.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+  pages.value = nextPages
+  try {
+    await api(`${chapterUrl(sid)}/reorder`, 'PUT', payload)
+    exportPopover.invalidateFrameworks(sid)
+    void library.refreshCatalog(sid)
+  } catch (e) {
+    pages.value = prevPages
+    showToast(e instanceof Error ? e.message : '调整目录顺序失败', 'error')
+  }
 }
 
 async function deleteChapter(page: ContentPage) {
@@ -462,30 +807,334 @@ async function handleEmptyTrash() {
 
 async function choosePage(page: ContentPage) {
   if (!(await guardDirty())) return
+  flushReadingPosition()
   authoring.value = null
+  editorInitialAnchor.value = null
   noteExpanded.value = false
   editorDirty.value = false
   annotationDraft.value = null
+  reanchoringNote.value = null
   if (isMobile()) leftOpen.value = false
   await library.select(page)
-  centerStage.value?.scrollTo({ top: 0, behavior: 'auto' })
-  if (isMobile()) window.scrollTo(0, 0)
 }
 
-async function switchSource(id: string) {
+async function switchSource(id: string, preferredPageId?: string): Promise<boolean> {
   if (id === activeId.value) {
     managerRef.value?.close()
-    return
+    if (preferredPageId && selected.value?.id !== preferredPageId) {
+      const target = pages.value.find(p => p.id === preferredPageId)
+      if (target) {
+        if (!(await guardDirty())) return false
+        await choosePage(target)
+      } else {
+        if (!(await guardDirty())) return false
+        flushReadingPosition()
+        authoring.value = null
+        editorInitialAnchor.value = null
+        noteExpanded.value = false
+        editorDirty.value = false
+        annotationDraft.value = null
+        reanchoringNote.value = null
+        await library.load(id, preferredPageId)
+      }
+    } else if (authoring.value) {
+      if (!(await guardDirty())) return false
+      authoring.value = null
+      editorDirty.value = false
+      editorInitialAnchor.value = null
+    }
+    return true
   }
-  if (!(await guardDirty())) return
+  if (!(await guardDirty())) return false
+  flushReadingPosition()
   authoring.value = null
+  editorInitialAnchor.value = null
   noteExpanded.value = false
   editorDirty.value = false
   annotationDraft.value = null
+  reanchoringNote.value = null
+  pendingPreferredPageId = preferredPageId
   activeId.value = id
   managerRef.value?.close()
-  centerStage.value?.scrollTo({ top: 0, behavior: 'auto' })
-  if (isMobile()) window.scrollTo(0, 0)
+  return true
+}
+
+function handlePaletteRunCommand(commandId: string) {
+  switch (commandId) {
+    case 'new-chapter':
+      openCreateChapter()
+      break
+    case 'edit-chapter':
+      openEditChapter()
+      break
+    case 'toggle-focus':
+      focusReading.value = !focusReading.value
+      break
+    case 'toggle-left':
+      leftOpen.value = !leftOpen.value
+      break
+    case 'toggle-right':
+      rightOpen.value = !rightOpen.value
+      break
+    case 'toggle-bookmark':
+      toggleBookmark()
+      break
+    case 'toggle-review':
+      toggleReviewFlag()
+      break
+    case 'expand-page-note':
+      if (selected.value) noteExpanded.value = true
+      break
+    case 'open-export':
+      exportPopover.togglePanel()
+      break
+    case 'open-review-center':
+      openReviewCenter('today')
+      break
+    case 'open-vocabulary':
+      openReviewCenter('vocab')
+      break
+    case 'open-manager-sources':
+      openManager('sources')
+      break
+    case 'open-manager-trash':
+      openManager('trash')
+      break
+    case 'open-manager-diagnostics':
+      openManager('diagnostics')
+      break
+    case 'open-manager-mcp':
+      openManager('mcp')
+      break
+  }
+}
+
+function handlePalettePreviewTheme(nextTheme: ThemeMode) {
+  theme.value = nextTheme
+}
+
+function handlePaletteSelectTheme(nextTheme: ThemeMode) {
+  theme.value = nextTheme
+  const item = THEME_PALETTE_ITEMS.find(t => t.value === nextTheme)
+  if (item) showToast(`已切换为「${item.label}」主题`, 'info')
+}
+
+async function handlePaletteHit(payload: { hit: SearchHit; query: string }) {
+  const { hit, query: hitQuery } = payload
+  const sameChapter =
+    hit.sourceId === activeId.value &&
+    selected.value?.id === hit.pageId &&
+    !authoring.value &&
+    !reading.value
+
+  if (hit.docType === 'chapter') {
+    if (sameChapter) {
+      readerRef.value?.highlightSearchTerm(hitQuery, hit.snippet)
+      return
+    }
+    pendingJumpSearch.value = {
+      sourceId: hit.sourceId,
+      pageId: hit.pageId,
+      query: hitQuery,
+      snippet: hit.snippet,
+    }
+    if (hit.sourceId !== activeId.value) preservePendingJump = true
+    const switched = await switchSource(hit.sourceId, hit.pageId)
+    if (!switched) {
+      pendingJumpSearch.value = null
+      preservePendingJump = false
+    }
+    return
+  }
+
+  if (hit.docType === 'note') {
+    const noteId = hit.itemId || (typeof hit.meta?.noteId === 'string' ? hit.meta.noteId : '')
+    if (!isMobile()) {
+      rightOpen.value = true
+      companionTab.value = 'annotations'
+    }
+    if (sameChapter) {
+      const existing = pageNotes.value.find(n => n.id === noteId)
+      if (existing) {
+        handleOpenNote(existing, true, false)
+        return
+      }
+      pendingJumpNoteId.value = { sourceId: hit.sourceId, pageId: hit.pageId, noteId }
+      void noteStore.loadRemote(selected.value)
+      return
+    }
+    pendingJumpNoteId.value = { sourceId: hit.sourceId, pageId: hit.pageId, noteId }
+    if (hit.sourceId !== activeId.value) preservePendingJump = true
+    const switched = await switchSource(hit.sourceId, hit.pageId)
+    if (!switched) {
+      pendingJumpNoteId.value = null
+      preservePendingJump = false
+    }
+    return
+  }
+
+  if (hit.docType === 'page_note') {
+    rightOpen.value = true
+    companionTab.value = 'note'
+    await switchSource(hit.sourceId, hit.pageId)
+  }
+}
+
+async function handleReviewJumpChapter(payload: { sourceId: string; pageId: string }) {
+  await switchSource(payload.sourceId, payload.pageId)
+}
+
+async function handleReviewJumpCloze(payload: { sourceId: string; pageId: string; noteId: string }) {
+  const sameChapter =
+    payload.sourceId === activeId.value &&
+    selected.value?.id === payload.pageId &&
+    !authoring.value &&
+    !reading.value
+  if (!isMobile()) {
+    rightOpen.value = true
+    companionTab.value = 'annotations'
+  }
+  if (sameChapter) {
+    const existing = pageNotes.value.find(n => n.id === payload.noteId)
+    if (existing) {
+      handleOpenNote(existing, true, false)
+      return
+    }
+    pendingJumpNoteId.value = payload
+    void noteStore.loadRemote(selected.value)
+    return
+  }
+  pendingJumpNoteId.value = payload
+  if (payload.sourceId !== activeId.value) preservePendingJump = true
+  const switched = await switchSource(payload.sourceId, payload.pageId)
+  if (!switched) {
+    pendingJumpNoteId.value = null
+    preservePendingJump = false
+  }
+}
+
+async function handleReviewJumpVocab(payload: {
+  sourceId: string
+  pageId: string
+  word: string
+  contextSnippet?: string
+}) {
+  const sameChapter =
+    payload.sourceId === activeId.value &&
+    selected.value?.id === payload.pageId &&
+    !authoring.value &&
+    !reading.value
+  if (sameChapter) {
+    readerRef.value?.highlightSearchTerm(payload.word, payload.contextSnippet)
+    return
+  }
+  pendingJumpSearch.value = {
+    sourceId: payload.sourceId,
+    pageId: payload.pageId,
+    query: payload.word,
+    snippet: payload.contextSnippet,
+  }
+  if (payload.sourceId !== activeId.value) preservePendingJump = true
+  const switched = await switchSource(payload.sourceId, payload.pageId)
+  if (!switched) {
+    pendingJumpSearch.value = null
+    preservePendingJump = false
+  }
+}
+
+function handleReviewChanged(payload: { sourceId?: string | null; pageId?: string | null; kind: 'cloze' | 'chapter' | 'vocab' | 'any' }) {
+  void refreshReviewDueCount()
+  if (payload.kind === 'chapter' && payload.sourceId && payload.sourceId === activeId.value) {
+    void loadSourceStates(activeId.value)
+  }
+  if (payload.kind === 'cloze' && payload.sourceId && payload.sourceId === activeId.value) {
+    void noteStore.loadRemote(selected.value)
+    if (annotationScope.value === 'source') void noteStore.loadSourceRemote(activeId.value)
+  }
+}
+
+function handleSnapshotReady(pageId: string, snapshotEl: HTMLElement) {
+  cancelScrollStabilize?.()
+  cancelScrollStabilize = undefined
+  library.snapshotReady(pageId, snapshotEl)
+
+  // P1a: Cmd+K full-text search hit jump
+  const pendingSearch = pendingJumpSearch.value
+  if (
+    pendingSearch &&
+    pendingSearch.sourceId === activeId.value &&
+    pendingSearch.pageId === pageId &&
+    !reading.value &&
+    localHtml.value
+  ) {
+    pendingJumpSearch.value = null
+    pendingEditorReturnAnchor.value = null
+    window.setTimeout(() => {
+      readerRef.value?.highlightSearchTerm(pendingSearch.query, pendingSearch.snippet)
+    }, 80)
+    return
+  }
+
+  // P1b: Pending note jump (from Cmd+K or cross-chapter companion panel)
+  if (
+    (pendingJumpNoteId.value && pendingJumpNoteId.value.sourceId === activeId.value && pendingJumpNoteId.value.pageId === pageId) ||
+    (pendingJumpNote.value && pendingJumpNote.value.note.pageId === pageId)
+  ) {
+    pendingEditorReturnAnchor.value = null
+    if (pendingJumpNoteId.value && pendingJumpNoteId.value.sourceId === activeId.value && pendingJumpNoteId.value.pageId === pageId) {
+      const found = pageNotes.value.find(n => n.id === pendingJumpNoteId.value?.noteId)
+      if (found) {
+        pendingJumpNoteId.value = null
+        window.setTimeout(() => {
+          if (!isMobile()) {
+            rightOpen.value = true
+            companionTab.value = 'annotations'
+          }
+          handleOpenNote(found, true, false)
+        }, 80)
+      }
+    }
+    return
+  }
+
+  // P1c: Active hash/cross-chapter link navigation owned by useLibrary
+  if (library.hasPendingNavigation()) {
+    pendingEditorReturnAnchor.value = null
+    return
+  }
+
+  const readerEl = snapshotEl.closest<HTMLElement>('.reader')
+
+  // P2: Returning from editor mode -> restore in-place viewport anchor
+  const editorReturn = pendingEditorReturnAnchor.value
+  if (editorReturn && editorReturn.sourceId === activeId.value && editorReturn.pageId === pageId) {
+    pendingEditorReturnAnchor.value = null
+    cancelScrollStabilize = stabilizeScrollAnchor(
+      centerStage.value,
+      readerEl,
+      () => resolveAnchorScrollTop(snapshotEl, centerStage.value, editorReturn.anchor, 20),
+      1500,
+    )
+    if (editorReturn.anchor.scrollRatio > 0.01) {
+      saveReadingPosition(activeId.value, pageId, editorReturn.anchor)
+    }
+    return
+  }
+
+  // P3: Auto-resume saved reading position for this chapter
+  const savedPos = activeId.value ? getReadingPosition(activeId.value, pageId) : null
+  if (savedPos && (savedPos.scrollRatio > 0.005 || savedPos.headingText || savedPos.blockText)) {
+    cancelScrollStabilize = stabilizeScrollAnchor(
+      centerStage.value,
+      readerEl,
+      () => resolveAnchorScrollTop(snapshotEl, centerStage.value, savedPos, 20),
+      1500,
+    )
+    return
+  }
+
+  // Default: start at top of new chapter
+  setScrollTop(centerStage.value, 0)
 }
 
 async function exportCurrentChapter(framework?: string) {
@@ -695,7 +1344,21 @@ function onDrop(event: DragEvent) {
   fileDrop.dropFiles(Array.from(event.dataTransfer?.files ?? []), event.clientX, event.clientY)
 }
 
-function onExportShortcut(event: KeyboardEvent) {
+function onGlobalShortcut(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+
+  const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+  const isCmdK = isMacPlatform
+    ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
+    : event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
+
+  if (isCmdK) {
+    if (document.querySelector('dialog[open]')) return
+    event.preventDefault()
+    paletteOpen.value = !paletteOpen.value
+    return
+  }
+
   if (!showExportEntry.value) return
   if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'e') return
   const target = event.target as HTMLElement | null
@@ -720,11 +1383,27 @@ function detachDropListeners() {
   window.removeEventListener('drop', onDrop)
 }
 
+function onPageHideOrUnload() {
+  flushReadingPosition()
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') flushReadingPosition()
+}
+
 watch(convertEnabled, enabled => (enabled ? attachDropListeners() : detachDropListeners()), { immediate: true })
-onMounted(() => window.addEventListener('keydown', onExportShortcut))
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalShortcut)
+  window.addEventListener('beforeunload', onPageHideOrUnload)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
 onBeforeUnmount(() => {
+  flushReadingPosition()
+  cancelScrollStabilize?.()
   detachDropListeners()
-  window.removeEventListener('keydown', onExportShortcut)
+  window.removeEventListener('keydown', onGlobalShortcut)
+  window.removeEventListener('beforeunload', onPageHideOrUnload)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 
 async function onBackupRestored() {
@@ -733,6 +1412,7 @@ async function onBackupRestored() {
   await library.load(activeId.value, selected.value?.id)
   void noteStore.loadRemote(selected.value)
   void loadSourceStates(activeId.value)
+  void refreshReviewDueCount()
   retryState()
 }
 
@@ -762,7 +1442,38 @@ function handleOpenNote(note: SelectionNote, scrollToArticle = false, forceEdit 
     companionTab.value = 'annotations'
   }
   if (scrollToArticle) {
-    void nextTick(() => readerRef.value?.scrollToNote(note))
+    void nextTick(() => {
+      const ok = readerRef.value?.scrollToNote(note)
+      if (ok === false) {
+        showToast('原句已变更，可点击「重新划选」重新定位', 'info')
+      }
+    })
+  }
+}
+
+function startReanchorNote(note: SelectionNote) {
+  reanchoringNote.value = note
+  annotationDraft.value = null
+  if (isMobile()) rightOpen.value = false
+}
+
+function cancelReanchorNote() {
+  reanchoringNote.value = null
+}
+
+async function handleReanchorSelect(payload: { note: SelectionNote; passage: Passage }) {
+  try {
+    const updated = await noteStore.updateMeta(payload.note, {
+      anchor: payload.passage.anchor,
+      quote: payload.passage.quote,
+    })
+    reanchoringNote.value = null
+    if (annotationDraft.value?.note?.id === updated.id) {
+      annotationDraft.value = { ...annotationDraft.value, note: updated }
+    }
+    showToast('已重新定位标注位置', 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '重新定位失败，请调整划选范围', 'error')
   }
 }
 
@@ -781,7 +1492,12 @@ async function handleSelectCompanionNote(note: SelectionNote, forceEdit = false)
 }
 
 function handleLocateNote(note: SelectionNote) {
-  void nextTick(() => readerRef.value?.scrollToNote(note))
+  void nextTick(() => {
+    const ok = readerRef.value?.scrollToNote(note)
+    if (ok === false) {
+      showToast('原句已变更，可点击「重新划选」重新定位', 'info')
+    }
+  })
 }
 
 async function handleQuickHighlight(payload: {
@@ -808,6 +1524,7 @@ async function handleQuickHighlight(payload: {
             : '已添加高亮标注',
       'success',
     )
+    if (payload.cloze !== undefined) void refreshReviewDueCount()
   } catch (e) {
     showToast(e instanceof Error ? e.message : '标注保存失败', 'error')
   }
@@ -824,6 +1541,7 @@ async function handleUpdateNote(payload: {
     }
     if (payload.patch.cloze !== undefined) {
       showToast(payload.patch.cloze ? '已设为挖空自测' : '已取消挖空自测', 'success')
+      void refreshReviewDueCount()
     }
   } catch (e) {
     showToast(e instanceof Error ? e.message : '标注更新失败', 'error')
@@ -951,6 +1669,7 @@ function onCenterScroll() {
     activeEditorHeadingId.value = current
     return
   }
+  scheduleReadingPositionSave()
   if (!tocItems.value.length) return
   let current = tocItems.value[0].id
   for (const item of tocItems.value) {
@@ -972,18 +1691,26 @@ onMounted(() => {
   void refreshSources().catch(() => {
     monitorError.value = '资料源同步失败，请检查本地服务。'
   })
+  void refreshReviewDueCount()
   void fetchFormats()
     .then(capabilities => { convertCapabilities.value = capabilities })
     .catch(() => { convertCapabilities.value = emptyCapabilities() })
 })
 
 watch(activeId, id => {
+  const targetPageId = pendingPreferredPageId
+  pendingPreferredPageId = undefined
+  const keepPending = preservePendingJump
+  preservePendingJump = false
+
   query.value = ''
   catalogFilter.value = 'all'
   tocItems.value = []
   activeVariant.value = ''
   variantOptions.value = []
   noteVariants.value = {}
+  anchorStatuses.value = {}
+  reanchoringNote.value = null
   annotationScope.value = 'page'
   annotationKindPinned.value = false
   annotationColor.value = ''
@@ -991,8 +1718,12 @@ watch(activeId, id => {
   annotationQuery.value = ''
   filterCurrentVariant.value = false
   annotationDraft.value = null
-  pendingJumpNote.value = null
-  void library.load(id)
+  if (!keepPending) {
+    pendingJumpNote.value = null
+    pendingJumpNoteId.value = null
+    pendingJumpSearch.value = null
+  }
+  void library.load(id, targetPageId)
 })
 watch(selected, page => {
   annotationDraft.value = null
@@ -1006,10 +1737,28 @@ watch(selected, page => {
   activeVariant.value = ''
   variantOptions.value = []
   noteVariants.value = {}
+  anchorStatuses.value = {}
+  reanchoringNote.value = null
   void noteStore.loadRemote(page)
 })
-watch([reading, localHtml], ([isReading]) => {
-  if (isReading || !pendingJumpNote.value) return
+watch([reading, localHtml, pageNotes, authoring], ([isReading, , , isAuthoring]) => {
+  if (isReading || isAuthoring) return
+  if (pendingJumpNoteId.value && selected.value?.id === pendingJumpNoteId.value.pageId && activeId.value === pendingJumpNoteId.value.sourceId) {
+    const found = pageNotes.value.find(n => n.id === pendingJumpNoteId.value?.noteId)
+    if (found) {
+      pendingJumpNoteId.value = null
+      void nextTick(() => {
+        window.setTimeout(() => {
+          if (!isMobile()) {
+            rightOpen.value = true
+            companionTab.value = 'annotations'
+          }
+          handleOpenNote(found, true, false)
+        }, 80)
+      })
+    }
+  }
+  if (!pendingJumpNote.value) return
   const { note: target, edit } = pendingJumpNote.value
   if (selected.value?.id !== target.pageId) return
   pendingJumpNote.value = null
@@ -1075,8 +1824,9 @@ watch(tasks, (next, previous) => {
       :export-controller="exportPopover"
       @toggle-left="leftOpen = !leftOpen"
       @toggle-right="rightOpen = !rightOpen"
+      @open-palette="paletteOpen = true"
       @edit="openEditChapter()"
-      @cancel-edit="guardDirty().then(ok => { if (ok) { authoring = null; editorDirty = false } })"
+      @cancel-edit="guardDirty().then(ok => { if (ok) cancelEditMode() })"
       @open-manager="openManager('sources')"
       @reset-appearance="handleResetAppearance"
     />
@@ -1218,11 +1968,17 @@ watch(tasks, (next, previous) => {
               @add-child="openCreateChapter"
               @edit="openEditChapter"
               @remove="deleteChapter"
+              @reorder="handleReorderChapter"
             />
           </div>
         </Transition>
 
         <footer class="rail-footer">
+          <button type="button" class="rail-footer-btn" @click="openReviewCenter('today')">
+            <AppIcon name="flag" :size="14" />
+            <span>复习中心</span>
+            <span v-if="reviewDueCount > 0" class="rail-due-badge" :title="`今日待复习 ${reviewDueCount} 项`">{{ reviewDueCount > 99 ? '99+' : reviewDueCount }}</span>
+          </button>
           <button type="button" class="rail-footer-btn" @click="openManager('sources')">
             <AppIcon name="database" :size="14" />
             <span>资料管理</span>
@@ -1244,8 +2000,11 @@ watch(tasks, (next, previous) => {
             :html="localHtml"
             :anchor-page="authoring.anchorPage"
             :mode="authoring.mode"
+            :initial-anchor="editorInitialAnchor"
+            :initial-framework="activeVariant"
             @saved="onChapterSaved"
-            @cancel="authoring = null; editorDirty = false"
+            @cancel="cancelEditMode"
+            @open-history="openChapterHistory"
             @dirty-change="editorDirty = $event"
             @outline-change="editorOutline = $event; if (!activeEditorHeadingId && $event.length) activeEditorHeadingId = $event[0].id"
           />
@@ -1270,8 +2029,10 @@ watch(tasks, (next, previous) => {
               :dictionary="dictionary"
               :importing-chapter="importingChapters"
               :chapter-import-status="chapterImportStatus"
+              :reanchoring-note="reanchoringNote"
+              :anchor-statuses="anchorStatuses"
               :follow-link="library.followLink"
-              @snapshot-ready="library.snapshotReady"
+              @snapshot-ready="handleSnapshotReady"
               @annotate="handleAnnotate"
               @quick-highlight="handleQuickHighlight"
               @update-note="handleUpdateNote"
@@ -1279,12 +2040,17 @@ watch(tasks, (next, previous) => {
               @clear-notes="handleClearNotes"
               @quote-to-note="handleQuoteToNote"
               @append-to-note="handleAppendToNote"
+              @vocab-change="refreshReviewDueCount"
               @open-note="handleOpenNote($event, false)"
               @toc-change="tocItems = $event"
               @variant-change="onVariantChange"
+              @anchor-status-change="anchorStatuses = $event"
+              @reanchor-select="handleReanchorSelect"
+              @cancel-reanchor="cancelReanchorNote"
               @select-page="choosePage"
               @toggle-bookmark="toggleBookmark"
               @toggle-review="toggleReviewFlag"
+              @open-history="openChapterHistory"
               @mark-done="updateState({ progress: 100 }); showToast('已标记为完成学习', 'success')"
               @new-chapter="openCreateChapter()"
               @import-chapter="triggerChapterImport()"
@@ -1323,6 +2089,8 @@ watch(tasks, (next, previous) => {
         :active-variant="activeVariant"
         :variant-options="variantOptions"
         :note-variants="noteVariants"
+        :anchor-statuses="anchorStatuses"
+        :reanchoring-note-id="reanchoringNote?.id ?? null"
         :note-expanded="noteExpanded"
         @update:annotation-kind="handleUpdateAnnotationKind"
         @jump-heading="jumpHeading"
@@ -1333,6 +2101,8 @@ watch(tasks, (next, previous) => {
         @download-notes="noteStore.download(filteredScopedNotes, annotationScope === 'source' ? (activeSource?.name || selected?.title) : selected?.title)"
         @select-note="handleSelectCompanionNote($event, false)"
         @annotate-note="handleSelectCompanionNote($event, true)"
+        @reanchor-note="startReanchorNote"
+        @cancel-reanchor="cancelReanchorNote"
         @delete-note="handleDeleteNote"
       />
     </div>
@@ -1360,6 +2130,23 @@ watch(tasks, (next, previous) => {
       @update:model-value="updateState({ note: $event })"
       @collapse="noteExpanded = false"
       @retry="retryState"
+    />
+
+    <ChapterHistoryDialog
+      ref="historyDialogRef"
+      :source-id="activeId"
+      :page="selected"
+      @restored="onHistoryRestored"
+    />
+
+    <ReviewCenterDialog
+      ref="reviewDialogRef"
+      :sources="configuredSources"
+      :preferred-accent="dictionary.accent"
+      @jump-chapter="handleReviewJumpChapter"
+      @jump-cloze="handleReviewJumpCloze"
+      @jump-vocab="handleReviewJumpVocab"
+      @review-changed="handleReviewChanged"
     />
 
     <LibraryManagerDialog
@@ -1426,6 +2213,22 @@ watch(tasks, (next, previous) => {
       aria-hidden="true"
       tabindex="-1"
       @change="onChapterFilesPicked"
+    />
+
+    <CommandPalette
+      :open="paletteOpen"
+      :sources="configuredSources"
+      :groups="sourceGroups"
+      :active-source-id="activeId"
+      :active-source-name="activeSource?.name || ''"
+      :current-theme="theme"
+      :commands="paletteCommands"
+      @close="paletteOpen = false"
+      @select-source="switchSource($event)"
+      @select-hit="handlePaletteHit"
+      @run-command="handlePaletteRunCommand"
+      @preview-theme="handlePalettePreviewTheme"
+      @select-theme="handlePaletteSelectTheme"
     />
 
     <ConfirmDialog />

@@ -25,6 +25,26 @@ class MarkdownAnchorTests(unittest.TestCase):
         self.assertIn('<img src="/image.png" alt="截图" id="图-2" />', html)
         self.assertNotIn("{#", html)
 
+    def test_br_whitelist_in_tables_and_paragraphs(self):
+        md = (
+            "第一行<br>第二行<br/>第三行<BR />第四行\n\n"
+            "| 方案 | 说明 |\n"
+            "| --- | --- |\n"
+            "| A | 第一点<br>第二点<br/>第三点<BR />第四点 |\n"
+            "| 代码 | `<br>` 和 `<br />` 保持字面量 |\n"
+            "| 公式 | $a <br> b$ 保持字面量 |\n"
+            "| 安全 | <br onclick=1> 和 <br class=\"x\"> 保持转义 |"
+        )
+        html = render_markdown_to_html(md)
+        self.assertIn("<p>第一行<br />第二行<br />第三行<br />第四行</p>", html)
+        self.assertIn("<td>第一点<br />第二点<br />第三点<br />第四点</td>", html)
+        self.assertIn("<code>&lt;br&gt;</code>", html)
+        self.assertIn("<code>&lt;br /&gt;</code>", html)
+        self.assertIn("$a &lt;br&gt; b$", html)
+        self.assertIn("&lt;br onclick=1&gt;", html)
+        self.assertIn("&lt;br class=&quot;x&quot;&gt;", html)
+        self.assertNotIn("onclick=1>", html)
+
 
 class McpServerTests(unittest.TestCase):
     def setUp(self):
@@ -351,10 +371,12 @@ flowchart LR
         self.assertIn("注意外推长度限制", ch1_2_detail["markdown"])
         self.assertIn('data-callout="warning"', ch1_2_detail["html"])
 
-        # 3. Search library
+        # 3. Search library (backward-compatible default + upgraded FTS5 types/filters)
         search_res = self._call_tool(token, "search_library", {"query": "RoPE", "source_id": "ai-kb-demo"})
         self.assertEqual(search_res["count"], 1)
         self.assertEqual(search_res["matches"][0]["pageId"], ch1_2_id)
+        self.assertEqual(search_res["matches"][0]["docType"], "chapter")
+        self.assertIn("score", search_res["matches"][0])
 
         # 4. Reading state (note + progress + bookmarked + review_flag)
         state_res = self._call_tool(
@@ -410,6 +432,33 @@ flowchart LR
         )["annotation"]
         self.assertEqual(updated_ann["color"], "sky")
         self.assertEqual(updated_ann["content"], "已掌握")
+
+        # 5b. Upgraded search_library across chapter / note / page_note with filters
+        note_search = self._call_tool(
+            token,
+            "search_library",
+            {
+                "query": "已掌握",
+                "types": ["note"],
+                "cloze_only": True,
+                "tag": "核心",
+                "color": "sky",
+            },
+        )
+        self.assertEqual(note_search["count"], 1)
+        self.assertEqual(note_search["matches"][0]["docType"], "note")
+        self.assertEqual(note_search["matches"][0]["noteId"], ann1["id"])
+        self.assertTrue(note_search["matches"][0]["cloze"])
+        self.assertEqual(note_search["matches"][0]["color"], "sky")
+
+        page_note_search = self._call_tool(
+            token,
+            "search_library",
+            {"query": "缩放因子", "types": ["page_note"], "group_id": "ungrouped"},
+        )
+        self.assertEqual(page_note_search["count"], 1)
+        self.assertEqual(page_note_search["matches"][0]["docType"], "page_note")
+        self.assertEqual(page_note_search["matches"][0]["pageId"], ch1_id)
 
         # 6. Upload asset via base64
         svg_bytes = b'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>'
@@ -868,6 +917,103 @@ flowchart LR
         self.assertEqual(status, 200)
         self.assertTrue(bad_ann_rpc["result"]["isError"])
         self.assertIn("cloze", bad_ann_rpc["result"]["structuredContent"]["error"])
+
+    def test_review_srs_and_vocabulary_mcp_tools(self):
+        token = self._get_token()
+
+        # Verify all 6 new review/vocab tools are registered
+        st, listed, _ = self._mcp_rpc(token, "tools/list", req_id=201)
+        self.assertEqual(st, 200)
+        tool_names = {t["name"] for t in listed["result"]["tools"]}
+        for expected in (
+            "list_review_queue",
+            "submit_review_result",
+            "batch_create_annotations",
+            "list_vocabulary",
+            "save_vocabulary",
+            "delete_vocabulary",
+        ):
+            self.assertIn(expected, tool_names)
+
+        # Create 2 sources and chapters
+        self._call_tool(token, "create_source", {"id": "rev-book-a", "name": "复习测试书 A"})
+        self._call_tool(token, "create_source", {"id": "rev-book-b", "name": "复习测试书 B"})
+        ch_a = self._call_tool(token, "create_chapter", {"source_id": "rev-book-a", "title": "第一章", "content": "正文A"})["id"]
+        ch_b = self._call_tool(token, "create_chapter", {"source_id": "rev-book-b", "title": "第二章", "content": "正文B"})["id"]
+
+        # batch_create_annotations with cloze + normal note + conflict skip
+        anchor = {"start": 0, "exact": "核心结论", "prefix": "前置", "suffix": "后置"}
+        batch = self._call_tool(
+            token,
+            "batch_create_annotations",
+            {
+                "source_id": "rev-book-a",
+                "on_conflict": "skip",
+                "items": [
+                    {"page_id": ch_a, "quote": "核心结论", "content": "重点", "cloze": True, "anchor": anchor},
+                    {"page_id": ch_a, "quote": "核心结论", "content": "重复选区", "cloze": True, "anchor": anchor},
+                    {"page_id": ch_a, "quote": "普通高亮", "content": "", "cloze": False},
+                ],
+            },
+        )
+        self.assertEqual(batch["createdCount"], 2)
+        self.assertEqual(batch["skippedCount"], 1)
+        cloze_id = batch["results"][0]["annotation"]["id"]
+
+        # list_annotations without source_id (cross-source) + cloze_only
+        self._call_tool(
+            token,
+            "create_annotation",
+            {"source_id": "rev-book-b", "page_id": ch_b, "quote": "跨书挖空", "cloze": True},
+        )
+        all_clozes = self._call_tool(token, "list_annotations", {"cloze_only": True})
+        self.assertIsNone(all_clozes["sourceId"])
+        self.assertEqual(all_clozes["count"], 2)
+
+        # Mark chapter B for review + save vocabulary
+        self._call_tool(token, "update_reading_state", {"source_id": "rev-book-b", "page_id": ch_b, "review_flag": True, "note": "本章需复盘"})
+        v_saved = self._call_tool(
+            token,
+            "save_vocabulary",
+            {
+                "word": "generalization",
+                "phonetic": "ˌdʒenrələˈzeɪʃn",
+                "meanings": [{"pos": "n.", "text": "泛化；概括"}],
+                "source_id": "rev-book-a",
+                "page_id": ch_a,
+                "context_snippet": "Regularization improves generalization.",
+            },
+        )
+        self.assertTrue(v_saved["created"])
+        vocab_id = v_saved["item"]["id"]
+
+        # list_vocabulary
+        v_list = self._call_tool(token, "list_vocabulary", {"query": "general"})
+        self.assertEqual(v_list["count"], 1)
+        self.assertEqual(v_list["items"][0]["id"], vocab_id)
+
+        # list_review_queue -> 2 clozes + 1 chapter + 1 vocab = 4 due
+        queue = self._call_tool(token, "list_review_queue", {"due_only": True})
+        self.assertEqual(queue["summary"]["dueTotal"], 4)
+        self.assertEqual(queue["summary"]["dueCloze"], 2)
+        self.assertEqual(queue["summary"]["dueChapter"], 1)
+        self.assertEqual(queue["summary"]["dueVocab"], 1)
+
+        # submit_review_result -> advances schedule so dueTotal drops to 3
+        sub = self._call_tool(
+            token,
+            "submit_review_result",
+            {"item_type": "cloze", "item_id": cloze_id, "rating": "good"},
+        )
+        self.assertEqual(sub["schedule"]["reps"], 1)
+        self.assertEqual(sub["schedule"]["intervalDays"], 1.0)
+        queue2 = self._call_tool(token, "list_review_queue", {"due_only": True})
+        self.assertEqual(queue2["summary"]["dueTotal"], 3)
+
+        # delete_vocabulary by word
+        v_del = self._call_tool(token, "delete_vocabulary", {"word": "generalization"})
+        self.assertTrue(v_del["deleted"])
+        self.assertEqual(self._call_tool(token, "list_vocabulary")["total"], 0)
 
 
 if __name__ == "__main__":

@@ -121,6 +121,8 @@ export function renderMarkdownToHtml(source: string): string {
     text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
     // Allow safe inline <sup> / <sub> tags (e.g. from PDF superscript/subscript restoration)
     text = text.replace(/&lt;(sup|sub)&gt;([^<>\n]{1,40})&lt;\/\1&gt;/g, '<$1>$2</$1>')
+    // Allow safe attribute-less <br> / <br/> / <br /> line breaks (e.g. inside Markdown table cells)
+    text = text.replace(/&lt;br\s*\/?&gt;/gi, '<br />')
     // Restore inline code and math (math is HTML-escaped except delimiters so KaTeX reads `<`/`>` safely).
     text = text.replace(/\uE000ICODE(\d+)\uE001/g, (_m, i: string) => inlineCodeTokens[Number(i)] ?? '')
     text = text.replace(/\uE000MATH(\d+)\uE001/g, (_m, i: string) => escapeHtml(mathTokens[Number(i)] ?? ''))
@@ -560,9 +562,22 @@ export function htmlToMarkdown(html: string): string {
   }
 
   const renderTable = (table: Element): string => {
-    const rows = Array.from(table.querySelectorAll('tr')).map(tr =>
-      Array.from(tr.children).map(cell => inlineChildren(cell).trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')),
-    )
+    const rows = Array.from(table.querySelectorAll('tr'))
+      .map(tr =>
+        Array.from(tr.children)
+          .filter(cell => {
+            const tag = cell.tagName.toLowerCase()
+            return tag === 'th' || tag === 'td'
+          })
+          .map(cell =>
+            inlineChildren(cell)
+              .trim()
+              .replace(/[ \t]*\n[ \t]*/g, '<br>')
+              .replace(/[ \t]+/g, ' ')
+              .replace(/\|/g, '\\|'),
+          ),
+      )
+      .filter(r => r.length > 0)
     if (!rows.length) return ''
     const cols = Math.max(...rows.map(r => r.length))
     const padRow = (r: string[]) => `| ${Array.from({ length: cols }, (_, i) => r[i] ?? '').join(' | ')} |`

@@ -1,5 +1,5 @@
 import {api} from './request'
-import type { EmptyTrashResult, ImportTask, PurgeResult, SourceConfig, SourceGroup, SourceInput } from '../types/library';
+import type { EmptyTrashResult, ImportTask, OrphanMediaCleanResult, OrphanMediaScanResult, PurgeResult, SourceConfig, SourceGroup, SourceInput } from '../types/library';
 
 const SOURCES_KEY = 'learning-library:sources';
 const GROUPS_KEY = 'learning-library:source-groups';
@@ -26,6 +26,10 @@ export const purgeChapter = (sourceId:string, pageId:string) =>
   api<PurgeResult>('/api/library/' + encodeURIComponent(sourceId) + '/chapters/' + encodeURIComponent(pageId) + '/purge', 'DELETE')
 export const emptyTrash = (sourceId?:string) =>
   api<EmptyTrashResult>('/api/trash/empty', 'POST', sourceId ? { sourceId } : {})
+export const scanOrphanMedia = () =>
+  api<OrphanMediaScanResult>('/api/storage/orphans')
+export const cleanOrphanMedia = (relPaths: string[]) =>
+  api<OrphanMediaCleanResult>('/api/storage/orphans/clean', 'POST', { relPaths })
 export function loadSourceGroups(): SourceGroup[] {
   return read<SourceGroup[]>(GROUPS_KEY, [])
 }

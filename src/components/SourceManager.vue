@@ -271,8 +271,19 @@ function importSource(sourceId: string) {
   else emit('import', sourceId)
 }
 
-async function downloadBackup() {
+const backingUp = ref(false)
+
+async function downloadBackup(format: 'zip' | 'json' = 'zip') {
+  if (backingUp.value) return
+  backingUp.value = true
   try {
+    const dateTag = new Date().toISOString().slice(0, 10)
+    if (format === 'zip') {
+      showToast('正在打包完整备份 (ZIP)，请稍候…', 'info')
+      const filename = await downloadExport('/api/backup?format=zip', `learning-library-backup-${dateTag}.zip`)
+      showToast(`已导出完整备份 ${filename}`, 'success')
+      return
+    }
     const res = await fetch('/api/backup')
     if (!res.ok) throw new Error('备份失败')
     const data = await res.json()
@@ -280,12 +291,14 @@ async function downloadBackup() {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `learning-library-backup-${new Date().toISOString().slice(0, 10)}.json`
+    link.download = `learning-library-backup-${dateTag}.json`
     link.click()
     URL.revokeObjectURL(url)
-    showToast('已导出全库数据 (JSON)', 'success')
-  } catch {
-    showToast('导出全库数据失败，请确认本地服务正在运行', 'error')
+    showToast('已导出轻量元数据备份 (JSON)', 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '导出备份失败，请确认本地服务正在运行', 'error')
+  } finally {
+    backingUp.value = false
   }
 }
 
@@ -326,6 +339,43 @@ async function onBackupFilePicked(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  const lowerName = file.name.toLowerCase()
+  const isZip = lowerName.endsWith('.zip') || file.type === 'application/zip' || file.type === 'application/x-zip-compressed'
+
+  if (isZip) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1)
+    const ok = await confirm({
+      title: '从完整 ZIP 备份恢复',
+      message: `即将上传并恢复完整备份「${file.name}」（约 ${mb} MB），包含数据库核心记录、离线快照与媒体图片。同 ID 的资料源与章节将被覆盖（覆盖前会自动留存章节历史快照），本地 MCP Token 保持不变。确定继续吗？`,
+      confirmText: '确认恢复',
+    })
+    if (!ok) return
+    restoring.value = true
+    try {
+      const res = await fetch('/api/backup/restore', {
+        method: 'POST',
+        headers: { 'content-type': 'application/zip' },
+        body: file,
+      })
+      const result = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(result?.error || 'ZIP 备份恢复失败')
+      const r = result?.restored ?? {}
+      const filesCount = Number(result?.restoredFiles ?? 0)
+      const vocabExtra = r.vocabulary ? `、${r.vocabulary} 条生词` : ''
+      const schedExtra = r.reviewSchedules ? `、${r.reviewSchedules} 条复习进度` : ''
+      showToast(
+        `完整恢复成功：${r.sources ?? 0} 个资料源、${r.chapters ?? 0} 篇章节、${r.notes ?? 0} 条便利贴${vocabExtra}${schedExtra}${filesCount ? `、${filesCount} 个快照/媒体文件` : ''}`,
+        'success',
+      )
+      emit('restored')
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '恢复 ZIP 备份失败', 'error')
+    } finally {
+      restoring.value = false
+    }
+    return
+  }
+
   try {
     const parsed = JSON.parse(await file.text()) as Record<string, unknown>
     const groupCount = Array.isArray(parsed.sourceGroups) ? parsed.sourceGroups.length : 0
@@ -334,13 +384,15 @@ async function onBackupFilePicked(event: Event) {
     const chCount = Array.isArray(parsed.chapterEdits) ? parsed.chapterEdits.length : 0
     const noteCount = Array.isArray(parsed.notes) ? parsed.notes.length : 0
     const stateCount = Array.isArray(parsed.readingStates) ? parsed.readingStates.length : 0
-    if (!groupCount && !srcCount && !archivedCount && !chCount && !noteCount && !stateCount) {
+    const vocabCount = Array.isArray(parsed.vocabulary) ? parsed.vocabulary.length : 0
+    const schedCount = Array.isArray(parsed.reviewSchedules) ? parsed.reviewSchedules.length : 0
+    if (!groupCount && !srcCount && !archivedCount && !chCount && !noteCount && !stateCount && !vocabCount && !schedCount) {
       showToast('所选 JSON 文件不包含有效的备份数据', 'error')
       return
     }
     const ok = await confirm({
       title: '从 JSON 备份恢复',
-      message: `即将恢复：${groupCount ? `${groupCount} 个书架分组、` : ''}${srcCount} 个资料源、${archivedCount} 个回收站资料源、${chCount} 篇章节改动、${stateCount} 条笔记与进度、${noteCount} 条原文便利贴。同 ID 的资料源、章节改动、笔记与进度会被备份内容覆盖，其他已有资料保持不变。确定继续吗？`,
+      message: `即将恢复：${groupCount ? `${groupCount} 个书架分组、` : ''}${srcCount} 个资料源、${archivedCount} 个回收站资料源、${chCount} 篇章节改动、${stateCount} 条笔记与进度、${noteCount} 条原文便利贴${vocabCount ? `、${vocabCount} 条生词` : ''}${schedCount ? `、${schedCount} 条复习进度` : ''}。同 ID 的资料源、章节改动、笔记与进度会被备份内容覆盖，其他已有资料保持不变。确定继续吗？`,
       confirmText: '确认恢复',
     })
     if (!ok) return
@@ -354,7 +406,7 @@ async function onBackupFilePicked(event: Event) {
     if (!res.ok) throw new Error(result?.error || '恢复失败')
     const r = result?.restored ?? {}
     showToast(
-      `恢复成功：${r.groups ? `${r.groups} 个书架、` : ''}${r.sources ?? 0} 个资料源、${r.chapters ?? 0} 篇章节、${r.states ?? 0} 条笔记与进度、${r.notes ?? 0} 条便利贴`,
+      `恢复成功：${r.groups ? `${r.groups} 个书架、` : ''}${r.sources ?? 0} 个资料源、${r.chapters ?? 0} 篇章节、${r.states ?? 0} 条笔记与进度、${r.notes ?? 0} 条便利贴${r.vocabulary ? `、${r.vocabulary} 条生词` : ''}${r.reviewSchedules ? `、${r.reviewSchedules} 条复习进度` : ''}`,
       'success',
     )
     emit('restored')
@@ -504,18 +556,28 @@ async function archive(source: SourceConfig) {
 
 const backupMenuItems = computed<ActionMenuItem[]>(() => [
   {
-    id: 'export-json',
-    label: '导出全库数据 (JSON)',
-    description: '含资料源配置、书架分组、自建章节、学习进度与便利贴（不含离线快照与图片）',
-    icon: 'download',
-    onSelect: () => void downloadBackup(),
+    id: 'export-zip',
+    label: backingUp.value ? '正在打包备份…' : '导出完整备份 (ZIP · 含图片与快照)',
+    description: '包含全库数据、编辑历史、离线 HTML 快照与本地图片，适合整机迁移',
+    icon: 'folder',
+    disabled: backingUp.value || restoring.value,
+    onSelect: () => void downloadBackup('zip'),
   },
   {
-    id: 'restore-json',
-    label: '从 JSON 备份恢复',
-    description: '仅支持上方导出的 .json 备份文件',
+    id: 'export-json',
+    label: '导出轻量元数据 (JSON)',
+    description: '仅含资料源配置、书架分组、自建章节、进度与便利贴，体积小巧',
+    icon: 'download',
+    disabled: backingUp.value || restoring.value,
+    onSelect: () => void downloadBackup('json'),
+  },
+  {
+    id: 'restore-backup',
+    label: '从备份恢复 (ZIP / JSON)',
+    description: '自动识别完整 .zip 备份或轻量 .json 备份文件',
     icon: 'rotate-ccw',
-    disabled: restoring.value,
+    dividerBefore: true,
+    disabled: restoring.value || backingUp.value,
     onSelect: () => backupInput.value?.click(),
   },
 ])
@@ -833,17 +895,17 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
           <AppActionMenu
             :items="backupMenuItems"
             icon="database"
-            :label="restoring ? '恢复中…' : '数据备份'"
+            :label="restoring ? '恢复中…' : backingUp ? '打包中…' : '数据备份'"
             aria-label="数据备份"
-            title="导出全库数据 (JSON) 或从 JSON 备份恢复"
+            title="导出完整 ZIP 备份、轻量 JSON 备份，或从备份恢复"
             variant="ghost"
             size="md"
-            :menu-width="290"
+            :menu-width="320"
             align="right"
             show-chevron
-            :disabled="restoring"
+            :disabled="restoring || backingUp"
           />
-          <input ref="backupInput" type="file" accept="application/json,.json" style="display: none" @change="onBackupFilePicked" />
+          <input ref="backupInput" type="file" accept=".zip,.json,application/zip,application/json" style="display: none" @change="onBackupFilePicked" />
 
           <AppActionMenu
             v-if="canUpload"

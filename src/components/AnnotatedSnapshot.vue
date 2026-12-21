@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { ContentPage, NoteColor, NoteStyle, SelectionNote } from '../types/library'
-import { annotatableObjectSelector, classifyAnnotatableObject, PassageIndex, type Passage } from '../lib/selectionAnchor'
+import {
+  annotatableObjectSelector,
+  classifyAnnotatableObject,
+  PassageIndex,
+  type AnchorStatus,
+  type LocateResult,
+  type Passage,
+} from '../lib/selectionAnchor'
 import {
   DEFAULT_DICTIONARY_SETTINGS,
   DEFAULT_OBJECT_ANNOTATE,
@@ -11,7 +18,7 @@ import {
 import { extractLookupCandidate } from '../lib/dictionary'
 import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { serializeRangeToMarkdown } from '../lib/selectionMarkdown'
-import { wrapSnapshotTables } from '../lib/snapshotTables'
+import { enhanceSnapshotTables, wrapSnapshotTables, type SnapshotTableController } from '../lib/snapshotTables'
 import { typesetSnapshot } from '../lib/math'
 import { highlightCodeBlocks } from '../lib/codeHighlight'
 import { observeThemeChange, renderMermaidBlocks } from '../lib/mermaid'
@@ -24,6 +31,7 @@ import AppIcon from './AppIcon.vue'
 import DictionaryCard, { type AnchorRect } from './DictionaryCard.vue'
 
 const props = defineProps<{
+  sourceId?: string | null
   title: string
   page?: ContentPage | null
   pages?: ContentPage[]
@@ -34,6 +42,7 @@ const props = defineProps<{
   dictionary?: DictionarySettings
   selfTestMode?: boolean
   revealedClozeIds?: Set<string>
+  reanchoringNote?: SelectionNote | null
   followLink: (url: URL, body: HTMLElement) => boolean
 }>()
 
@@ -45,11 +54,15 @@ const emit = defineEmits<{
   'clear-notes': [notes: SelectionNote[]]
   'quote-to-note': [markdown: string]
   'append-to-note': [markdown: string]
+  'vocab-change': []
   'open-note': [note: SelectionNote]
   'toggle-cloze-reveal': [noteId: string]
   'toc-change': [items: TocItem[]]
   'snapshot-ready': [pageId: string, body: HTMLElement]
   'variant-change': [payload: { active: string; options: string[]; noteVariants: Record<string, string> }]
+  'anchor-status-change': [statuses: Record<string, AnchorStatus>]
+  'reanchor-select': [payload: { note: SelectionNote; passage: Passage }]
+  'cancel-reanchor': []
 }>()
 
 const { showToast } = useToast()
@@ -110,7 +123,7 @@ const selectionLookupQuery = computed(() => {
   if (!dictionaryConfig.value.enabled || !selectionBar.value) return null
   return extractLookupCandidate(selectionBar.value.passage.quote)
 })
-const dictionaryCard = shallowRef<{ query: string; anchorRect: AnchorRect } | null>(null)
+const dictionaryCard = shallowRef<{ query: string; anchorRect: AnchorRect; contextSnippet: string } | null>(null)
 const notePopover = shallowRef<{
   noteId: string
   left: number
@@ -135,9 +148,14 @@ const activeFramework = ref('')
 const showLocalTabs = ref(false)
 const previewCard = shallowRef<{ data: LinkPreviewData; left: number; top: number; placement: 'above' | 'below' } | null>(null)
 const previewBodyEl = ref<HTMLElement>()
+const searchPulseBoxes = shallowRef<Array<{ key: string; left: number; top: number; width: number; height: number }>>([])
+let searchPulseTimer: number | undefined
+let searchPulseSeq = 0
 
 let tabs: SnapshotTabs | undefined
 let index: PassageIndex | undefined
+let locatedCache = new Map<string, LocateResult | null>()
+let tableResize: SnapshotTableController | undefined
 let resize: ResizeObserver | undefined
 let frame = 0
 let hideHoverTimer: number | undefined
@@ -255,15 +273,29 @@ function relativeBox(rect: { left: number; top: number; right: number; bottom: n
   }
 }
 
+function getLocated(note: SelectionNote): LocateResult | null {
+  if (!index) return null
+  if (locatedCache.has(note.id)) return locatedCache.get(note.id) ?? null
+  const res = index.locateWithStatus(note.anchor, note.quote)
+  locatedCache.set(note.id, res)
+  return res
+}
+
 function layout() {
   if (!index || !host.value) return
   const placedMarkers: typeof markers.value = []
   const placedRects: typeof highlights.value = []
+  const statuses: Record<string, AnchorStatus> = {}
 
   for (const note of props.notes) {
-    const start = index.locate(note.anchor, note.quote)
-    if (start === null) continue
-    const len = (note.anchor?.exact ?? note.quote).length
+    const loc = getLocated(note)
+    if (!loc) {
+      statuses[note.id] = 'orphaned'
+      continue
+    }
+    statuses[note.id] = loc.matchLevel
+    const start = loc.start
+    const len = loc.length
     const rects = index.rects(start, len)
     const color = note.color || 'amber'
     const style = note.style || 'highlight'
@@ -316,6 +348,7 @@ function layout() {
 
   markers.value = placedMarkers
   highlights.value = placedRects
+  emit('anchor-status-change', statuses)
   emitVariantInfo()
 }
 
@@ -323,9 +356,9 @@ function emitVariantInfo() {
   const noteVariants: Record<string, string> = {}
   if (index && tabs && frameworkOptions.value.length > 1) {
     for (const note of props.notes) {
-      const start = index.locate(note.anchor, note.quote)
-      if (start === null) continue
-      const node = index.nodeAt(start)
+      const loc = getLocated(note)
+      if (!loc) continue
+      const node = index.nodeAt(loc.start)
       const v = tabs.variantOf(node)
       if (v) noteVariants[note.id] = v
     }
@@ -344,10 +377,16 @@ function schedule() {
 
 function prepare() {
   if (!body.value) return
+  tableResize?.destroy()
+  tableResize = undefined
   body.value.innerHTML = props.html
   const first = body.value.querySelector('h1')
   if (first?.textContent?.trim() === props.title.trim()) first.classList.add('article-title')
-  wrapSnapshotTables(body.value)
+  tableResize = enhanceSnapshotTables(body.value, {
+    sourceId: props.sourceId ?? null,
+    pageId: props.page?.id ?? null,
+    onLayoutChange: schedule,
+  })
   typesetSnapshot(body.value)
   highlightCodeBlocks(body.value)
   const targetBody = body.value
@@ -359,6 +398,7 @@ function prepare() {
   activeFramework.value = tabs.activeFramework
   showLocalTabs.value = false
   index = new PassageIndex(body.value)
+  locatedCache = new Map()
   selectionBar.value = null
   activeSelectionRange = null
   notePopover.value = null
@@ -371,7 +411,18 @@ function prepare() {
 }
 
 watch(() => props.html, prepare, { flush: 'post' })
-watch(() => props.notes, schedule, { flush: 'post' })
+watch(() => props.notes, () => {
+  locatedCache = new Map()
+  schedule()
+}, { flush: 'post' })
+watch(() => props.reanchoringNote, note => {
+  if (note) {
+    selectionBar.value = null
+    activeSelectionRange = null
+    notePopover.value = null
+    hoveredObject.value = null
+  }
+})
 watch(
   () => props.objectAnnotate,
   () => {
@@ -409,9 +460,10 @@ function onDocumentSelectionChange() {
 }
 
 function onDocumentPointerUp(event: PointerEvent) {
+  if (tableResize?.isInteracting()) return
   if (
     event.target instanceof Element &&
-    event.target.closest('.selection-toolbar, .annotation-popover, .object-annotate-btn, .companion-rail, .catalog-rail, .app-bar, dialog')
+    event.target.closest('[data-snapshot-ui], .selection-toolbar, .annotation-popover, .object-annotate-btn, .companion-rail, .catalog-rail, .app-bar, dialog')
   ) {
     return
   }
@@ -420,13 +472,24 @@ function onDocumentPointerUp(event: PointerEvent) {
 
 let stopThemeObserver: (() => void) | undefined
 
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && props.reanchoringNote) {
+    event.preventDefault()
+    emit('cancel-reanchor')
+  }
+}
+
 onMounted(() => {
   prepare()
   stopThemeObserver = observeThemeChange(() => {
     if (!body.value) return
     const targetBody = body.value
     void renderMermaidBlocks(targetBody).then(changed => {
-      if (changed && body.value === targetBody) schedule()
+      if (changed && body.value === targetBody) {
+        index = new PassageIndex(targetBody)
+        locatedCache = new Map()
+        schedule()
+      }
     })
   })
   resize = new ResizeObserver(schedule)
@@ -435,6 +498,7 @@ onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerDown)
   document.addEventListener('pointerup', onDocumentPointerUp)
   document.addEventListener('selectionchange', onDocumentSelectionChange)
+  document.addEventListener('keydown', onDocumentKeydown)
   scrollContainer = host.value?.closest<HTMLElement>('.center-stage') ?? null
   scrollContainer?.addEventListener('scroll', onViewportScrollOrResize, { passive: true })
   window.addEventListener('scroll', onViewportScrollOrResize, { passive: true })
@@ -450,6 +514,9 @@ watch(previewCard, card => {
   if (!card) previewObserver?.disconnect()
 })
 onBeforeUnmount(() => {
+  clearSearchPulse()
+  tableResize?.destroy()
+  tableResize = undefined
   stopThemeObserver?.()
   previewObserver?.disconnect()
   resize?.disconnect()
@@ -460,6 +527,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown)
   document.removeEventListener('pointerup', onDocumentPointerUp)
   document.removeEventListener('selectionchange', onDocumentSelectionChange)
+  document.removeEventListener('keydown', onDocumentKeydown)
   scrollContainer?.removeEventListener('scroll', onViewportScrollOrResize)
   window.removeEventListener('scroll', onViewportScrollOrResize)
   window.removeEventListener('resize', onViewportScrollOrResize)
@@ -478,12 +546,12 @@ function isNodeInHiddenVariant(node: Node | undefined): boolean {
 
 function noteSpan(note: SelectionNote): { start: number; end: number; exact: string } | null {
   if (!index) return null
-  const start = index.locate(note.anchor, note.quote)
-  if (start === null) return null
-  const node = index.nodeAt(start)
+  const loc = getLocated(note)
+  if (!loc) return null
+  const node = index.nodeAt(loc.start)
   if (isNodeInHiddenVariant(node)) return null
-  const exact = note.anchor?.exact ?? note.quote
-  return { start, end: start + exact.length, exact }
+  const exact = index.text.slice(loc.start, loc.start + loc.length)
+  return { start: loc.start, end: loc.start + loc.length, exact }
 }
 
 function trimmedBounds(start: number, exact: string) {
@@ -534,8 +602,9 @@ function findOverlappingNotes(passage: Passage): SelectionNote[] {
 
 function captureSelection(event: PointerEvent | KeyboardEvent) {
   if (!index || !body.value || !host.value) return
+  if (tableResize?.isInteracting()) return
   if (event instanceof KeyboardEvent && !event.shiftKey && event.key !== 'Shift') return
-  if (event.target instanceof Element && event.target.closest('.dict-card')) return
+  if (event.target instanceof Element && event.target.closest('.dict-card, [data-snapshot-ui]')) return
   const selection = window.getSelection()
   if (!selection?.rangeCount || selection.isCollapsed) {
     selectionBar.value = null
@@ -570,6 +639,13 @@ function captureSelection(event: PointerEvent | KeyboardEvent) {
   if (!passage) {
     selectionBar.value = null
     activeSelectionRange = null
+    return
+  }
+  if (props.reanchoringNote) {
+    selectionBar.value = null
+    activeSelectionRange = null
+    window.getSelection()?.removeAllRanges()
+    emit('reanchor-select', { note: props.reanchoringNote, passage })
     return
   }
   const existing = findExistingNote(passage)
@@ -693,10 +769,14 @@ function triggerDictionaryLookup() {
         width: 120,
         height: 24,
       }
+  const rawCtx = `${bar.passage.anchor.prefix || ''}${bar.passage.quote || ''}${bar.passage.anchor.suffix || ''}`
+    .replace(/\s+/g, ' ')
+    .trim()
+  const contextSnippet = rawCtx.length > 180 ? `${rawCtx.slice(0, 179)}…` : rawCtx
   selectionBar.value = null
   activeSelectionRange = null
   notePopover.value = null
-  dictionaryCard.value = { query, anchorRect }
+  dictionaryCard.value = { query, anchorRect, contextSnippet }
 }
 
 watch(
@@ -929,6 +1009,10 @@ function annotateHoveredObject() {
   const passage = index.capture(range)
   hoveredObject.value = null
   if (!passage) return
+  if (props.reanchoringNote) {
+    emit('reanchor-select', { note: props.reanchoringNote, passage })
+    return
+  }
   emit('annotate', { passage, existing: findExistingNote(passage) })
 }
 
@@ -958,6 +1042,7 @@ function toggleLocalTabs() {
 
 function follow(event: MouseEvent) {
   if (!(event.target instanceof Element) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  if (tableResize?.isInteracting() || event.target.closest('[data-snapshot-ui]')) return
   const tab = event.target.closest('[role="tab"]')
   if (tab && tabs?.activate(tab)) {
     event.preventDefault()
@@ -1013,6 +1098,7 @@ function follow(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest('[data-snapshot-ui]')) return
   if (openFromDoubleClick(event)) {
     selectionBar.value = null
     notePopover.value = null
@@ -1021,17 +1107,23 @@ function onDoubleClick(event: MouseEvent) {
   }
 }
 
-function scrollToNote(note: SelectionNote) {
-  if (!index || !host.value) return
-  const pos = index.locate(note.anchor, note.quote)
-  const node = pos !== null ? index.nodeAt(pos) : undefined
-  if (node && tabs) {
+function scrollToNote(note: SelectionNote): boolean {
+  if (!index || !host.value) return false
+  const loc = getLocated(note)
+  const node = loc !== null ? index.nodeAt(loc.start) : undefined
+  if (!node) return false
+  if (tabs) {
     tabs.reveal(node)
     activeFramework.value = tabs.activeFramework
     layout()
   }
-  const target = node instanceof Element ? node : node?.parentElement
+  const target = node instanceof Element ? node : node.parentElement
   target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  return true
+}
+
+function getBodyEl(): HTMLElement | undefined {
+  return body.value
 }
 
 function scrollToHeading(id: string) {
@@ -1039,7 +1131,90 @@ function scrollToHeading(id: string) {
   el?.scrollIntoView({ block: 'start', behavior: 'smooth' })
 }
 
-defineExpose({ scrollToNote, scrollToHeading })
+function clearSearchPulse() {
+  if (searchPulseTimer !== undefined) {
+    window.clearTimeout(searchPulseTimer)
+    searchPulseTimer = undefined
+  }
+  searchPulseBoxes.value = []
+}
+
+function findSearchSpan(text: string, query: string, snippet?: string): { start: number; length: number } | null {
+  if (!text) return null
+  const lowText = text.toLocaleLowerCase()
+  const terms = (query.trim().match(/[\u3400-\u9fff\uf900-\ufaff]+|[A-Za-z0-9+#_]+/g) || [])
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+
+  // Try matching a clean fragment from the snippet first for contextual precision
+  const cleanSnippet = (snippet || '').replace(/^…+|…+$/g, '').trim()
+  if (cleanSnippet.length >= 6) {
+    const firstTerm = terms[0]?.toLocaleLowerCase()
+    const snippetLow = cleanSnippet.toLocaleLowerCase()
+    const termInSnippet = firstTerm ? snippetLow.indexOf(firstTerm) : -1
+    if (termInSnippet >= 0 && firstTerm) {
+      const probeStart = Math.max(0, termInSnippet - 12)
+      const probe = cleanSnippet.slice(probeStart, Math.min(cleanSnippet.length, termInSnippet + firstTerm.length + 12))
+      const probePos = lowText.indexOf(probe.toLocaleLowerCase())
+      if (probePos >= 0) {
+        return { start: probePos + (termInSnippet - probeStart), length: firstTerm.length }
+      }
+    }
+  }
+
+  // Try exact full query
+  const full = query.trim().toLocaleLowerCase()
+  if (full) {
+    const exactPos = lowText.indexOf(full)
+    if (exactPos >= 0) return { start: exactPos, length: full.length }
+  }
+
+  // Fallback to individual terms (longest first)
+  for (const term of terms) {
+    const pos = lowText.indexOf(term.toLocaleLowerCase())
+    if (pos >= 0) return { start: pos, length: term.length }
+  }
+  return null
+}
+
+function highlightSearchTerm(query: string, snippet?: string) {
+  if (!index || !host.value || !query.trim()) return
+  const span = findSearchSpan(index.text, query, snippet)
+  if (!span) return
+  const node = index.nodeAt(span.start)
+  if (node && tabs) {
+    tabs.reveal(node)
+    activeFramework.value = tabs.activeFramework
+    layout()
+  }
+  const target = node instanceof Element ? node : node?.parentElement
+  target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+
+  clearSearchPulse()
+  const seq = ++searchPulseSeq
+  const computeBoxes = () => {
+    if (!index || !host.value || seq !== searchPulseSeq) return
+    const rawRects = index.rects(span.start, span.length)
+    searchPulseBoxes.value = rawRects.map((r, i) => {
+      const box = relativeBox(r)
+      return {
+        key: `pulse-${seq}-${i}`,
+        left: box.left,
+        top: box.top,
+        width: box.width,
+        height: box.height,
+      }
+    })
+  }
+  computeBoxes()
+  window.setTimeout(computeBoxes, 220)
+  searchPulseTimer = window.setTimeout(() => {
+    if (seq === searchPulseSeq) searchPulseBoxes.value = []
+    searchPulseTimer = undefined
+  }, 1850)
+}
+
+defineExpose({ scrollToNote, scrollToHeading, highlightSearchTerm, getBodyEl })
 </script>
 <template>
   <div v-if="frameworkOptions.length > 1" class="framework-bar" role="region" aria-label="版本切换">
@@ -1070,7 +1245,19 @@ defineExpose({ scrollToNote, scrollToHeading })
     </button>
   </div>
 
-  <div ref="host" class="annotated-snapshot" @mouseleave="scheduleHideHover">
+  <div v-if="reanchoringNote" class="reanchor-banner-dock" data-snapshot-ui="true">
+    <div class="reanchor-banner" role="status" aria-live="polite">
+      <div class="reanchor-banner-text">
+        <AppIcon name="highlighter" :size="14" />
+        <span>
+          正在为「{{ reanchoringNote.quote.slice(0, 26) }}{{ reanchoringNote.quote.length > 26 ? '…' : '' }}」重新划选位置 — 请在正文划选新文本或点击图片/公式，按 Esc 取消
+        </span>
+      </div>
+      <button type="button" class="btn-ghost btn-sm" @click="emit('cancel-reanchor')">取消</button>
+    </div>
+  </div>
+
+  <div ref="host" class="annotated-snapshot" :class="{ 'is-reanchoring': !!reanchoringNote }" @mouseleave="scheduleHideHover">
     <div class="highlight-layer" aria-hidden="true">
       <div
         v-for="r in highlights"
@@ -1084,6 +1271,20 @@ defineExpose({ scrollToNote, scrollToHeading })
           'is-cloze': r.cloze,
         }"
         :style="{ left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }"
+      />
+    </div>
+
+    <div v-if="searchPulseBoxes.length" class="search-pulse-layer" aria-hidden="true">
+      <div
+        v-for="r in searchPulseBoxes"
+        :key="r.key"
+        class="search-pulse-rect"
+        :style="{
+          left: Math.max(0, r.left - 3) + 'px',
+          top: Math.max(0, r.top - 2) + 'px',
+          width: r.width + 6 + 'px',
+          height: r.height + 4 + 'px',
+        }"
       />
     </div>
 
@@ -1416,8 +1617,13 @@ defineExpose({ scrollToNote, scrollToHeading })
       :query="dictionaryCard.query"
       :anchor-rect="dictionaryCard.anchorRect"
       :preferred-accent="dictionaryConfig.accent"
+      :source-id="sourceId ?? page?.sourceId ?? null"
+      :page-id="page?.id ?? null"
+      :page-title="page?.title || title"
+      :context-snippet="dictionaryCard.contextSnippet"
       @close="dictionaryCard = null"
       @append-to-note="emit('append-to-note', $event)"
+      @vocab-change="emit('vocab-change')"
     />
   </div>
 </template>

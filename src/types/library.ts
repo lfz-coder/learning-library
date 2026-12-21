@@ -12,7 +12,7 @@ export interface SourceConfig extends Source { readonly crawlPattern:string; rea
 export interface ImportMetrics { requests:number; pages:number; assets:number; errors:number; warnings?:number; workers:number; queueDepth:number; tasks:number; retentionDays?:number }
 export type ImportTaskStatus = 'queued'|'running'|'waiting_login'|'cancelling'|'succeeded'|'failed'|'cancelled'|'needs_reimport'
 export interface ImportTask { id:string; sourceId:string; status:ImportTaskStatus; startedAt?:string; finishedAt?:string; createdAt?:string; updatedAt?:string; attempt?:number; progress:number; message:string; error?:string }
-export interface ContentPage { readonly edited?:boolean; readonly revision?:number; readonly snapshotFolder?:string; readonly deletedAt?:string; readonly id:string; readonly sourceId:string; readonly parentId:string|null; readonly title:string; readonly slug:string; readonly order:number; readonly pageType:PageType; readonly originalUrl:string; readonly localPath?:string }
+export interface ContentPage { readonly edited?:boolean; readonly revision?:number; readonly historyCount?:number; readonly explicitParent?:boolean; readonly snapshotFolder?:string; readonly deletedAt?:string; readonly id:string; readonly sourceId:string; readonly parentId:string|null; readonly title:string; readonly slug:string; readonly order:number; readonly pageType:PageType; readonly originalUrl:string; readonly localPath?:string }
 export type NoteColor = 'amber' | 'sage' | 'sky' | 'rose';
 export type NoteStyle = 'highlight' | 'underline' | 'wavy';
 export interface PageState { pageId:string; progress:number; favorite:boolean; note:string; bookmarked?:boolean; review_flag?:boolean; updatedAt:string }
@@ -39,4 +39,143 @@ export interface EmptyTrashResult {
   purgedChapters: number
   freedBytes: number
   skipped: Array<{ type: string; id: string; reason: string }>
+}
+
+export type ChapterHistoryOrigin = 'manual' | 'mcp' | 'import_baseline' | 'restore_history' | 'restore_backup' | string
+
+export interface ChapterHistoryItem {
+  id: number
+  sourceId: string
+  pageId: string
+  title: string
+  origin: ChapterHistoryOrigin
+  revision: number
+  charCount: number
+  createdAt: string
+}
+
+export interface ChapterHistoryDetail extends ChapterHistoryItem {
+  body: string
+}
+
+export interface OrphanMediaFile {
+  relPath: string
+  name: string
+  bytes: number
+  mtime: string
+}
+
+export interface OrphanMediaGroup {
+  scope: string
+  label: string
+  count: number
+  bytes: number
+  files: OrphanMediaFile[]
+}
+
+export interface OrphanMediaScanResult {
+  scannedFiles: number
+  orphanCount: number
+  orphanBytes: number
+  graceSeconds: number
+  protected: {
+    recentFiles: number
+    activeSources: string[]
+    bundledDemoProtected: boolean
+    trashAndHistoryProtected: boolean
+  }
+  groups: OrphanMediaGroup[]
+}
+
+export interface OrphanMediaCleanResult {
+  deletedCount: number
+  freedBytes: number
+  skippedCount: number
+}
+
+export type ReviewItemType = 'cloze' | 'chapter' | 'vocab'
+export type ReviewRating = 'again' | 'hard' | 'good'
+
+export interface ReviewSchedule {
+  intervalDays: number
+  easeFactor: number
+  reps: number
+  lapses: number
+  dueAt: string
+  lastReviewedAt: string | null
+  lastRating: ReviewRating | null
+}
+
+export interface ReviewSummary {
+  dueTotal: number
+  dueCloze: number
+  dueChapter: number
+  dueVocab: number
+  totalCloze: number
+  totalChapter: number
+  totalVocab: number
+}
+
+export interface VocabMeaning {
+  pos: string
+  text: string
+}
+
+export interface VocabItem {
+  id: string
+  word: string
+  wordLower: string
+  phonetic: string
+  meanings: VocabMeaning[]
+  tags: string[]
+  lemma: string | null
+  lemmaHint: string | null
+  sourceId: string | null
+  sourceName: string
+  pageId: string | null
+  pageTitle: string
+  contextSnippet: string
+  note: string
+  lookupCount: number
+  mastered: boolean
+  canJump: boolean
+  isDue: boolean
+  dueAt: string
+  schedule: ReviewSchedule
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ReviewQueueItem {
+  itemType: ReviewItemType
+  itemId: string
+  sourceId: string | null
+  sourceName: string
+  pageId: string | null
+  pageTitle: string
+  canJump: boolean
+  isDue: boolean
+  dueAt: string
+  schedule: ReviewSchedule
+  updatedAt: string
+  // cloze fields
+  quote?: string
+  content?: string
+  anchor?: SelectionAnchor | null
+  color?: NoteColor
+  style?: NoteStyle
+  tags?: string[]
+  // chapter fields
+  note?: string
+  notePreview?: string
+  progress?: number
+  bookmarked?: boolean
+  // vocab fields
+  word?: string
+  phonetic?: string
+  meanings?: VocabMeaning[]
+  lemma?: string | null
+  lemmaHint?: string | null
+  contextSnippet?: string
+  lookupCount?: number
 }

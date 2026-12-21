@@ -305,7 +305,7 @@ onBeforeUnmount(() => {
               ref="mdInput"
               :model-value="modelValue"
               aria-label="我的学习笔记（浮窗编辑）"
-              placeholder="尽情记录你的推导、代码总结与思考（支持 Markdown 实时着色、代码块高亮、$ 自动配对公式、\\ 或中文补全、/ 快捷排版）…"
+              placeholder="尽情记录你的推导、代码总结与思考（支持 Markdown 实时着色、代码块高亮、$ 自动配对公式、\ 或中文补全、/ 快捷排版）…"
               @update:model-value="handleUpdate"
             />
           </FormulaTools>

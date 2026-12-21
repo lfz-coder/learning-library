@@ -21,6 +21,15 @@ def _chapter_request(method, tail, data, store, chapters):
             res = chapters.change(source_id, None, "create", data)
             invalidate_source_frameworks_cache(source_id)
             return 201, res
+    if len(tail) == 3 and tail[2] == "reorder" and method == "PUT":
+        res = chapters.reorder(
+            source_id,
+            data.get("pageId"),
+            data.get("parentId"),
+            data.get("siblingIds"),
+        )
+        invalidate_source_frameworks_cache(source_id)
+        return 200, res
     if len(tail) == 3:
         if method == "GET":
             return 200, chapters.body(source_id, tail[2])
@@ -35,6 +44,25 @@ def _chapter_request(method, tail, data, store, chapters):
         return 200, res
     if len(tail) == 4 and tail[3] == "purge" and method == "DELETE":
         return 200, chapters.purge(source_id, tail[2])
+    if len(tail) == 4 and tail[3] == "history" and method == "GET":
+        return 200, chapters.list_history(source_id, tail[2])
+    if len(tail) == 5 and tail[3] == "history" and method == "GET":
+        try:
+            history_id = int(tail[4])
+        except ValueError as exc:
+            raise ValueError("无效的历史版本 ID") from exc
+        return 200, chapters.get_history_entry(source_id, tail[2], history_id)
+    if len(tail) == 6 and tail[3] == "history" and tail[5] == "restore" and method == "POST":
+        try:
+            history_id = int(tail[4])
+        except ValueError as exc:
+            raise ValueError("无效的历史版本 ID") from exc
+        expected_rev = None
+        if isinstance(data, dict) and "revision" in data and data["revision"] is not None:
+            if isinstance(data["revision"], bool) or not isinstance(data["revision"], int):
+                raise ValueError("revision 应为整数")
+            expected_rev = data["revision"]
+        return 200, chapters.restore_history(source_id, tail[2], history_id, expected_revision=expected_rev)
 
 
 def _has_local_copy(root, source_id: str) -> bool:

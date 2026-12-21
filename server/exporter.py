@@ -181,10 +181,16 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
         return "\n".join(lines)
 
     def render_table(table: Tag) -> str:
+        def format_cell(cell: Tag) -> str:
+            text = inline_children(cell).strip()
+            text = re.sub(r"[ \t]*\n[ \t]*", "<br>", text)
+            text = re.sub(r"[ \t]+", " ", text)
+            return text.replace("|", "\\|")
+
         rows = []
         for tr in table.find_all("tr"):
             cells = [
-                re.sub(r"\s+", " ", inline_children(cell).strip()).replace("|", "\\|")
+                format_cell(cell)
                 for cell in tr.find_all(["th", "td"], recursive=False)
             ]
             if cells:

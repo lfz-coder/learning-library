@@ -62,6 +62,11 @@ export function resolveParentMap(pages: ContentPage[]): Map<string, string | nul
     }
 
     for (const p of siblings) {
+      // Respect user-explicit parent placement (e.g. dragged to top-level or another folder).
+      if (p.explicitParent) {
+        effective.set(p.id, groupParent)
+        continue
+      }
       let inferred: ContentPage | undefined
       const sec = extractSectionNumber(p.title)
       if (sec && sec.includes('.')) {

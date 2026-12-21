@@ -501,6 +501,7 @@ class DocumentPublisher:
         }
         # The manifest rename is the publication marker, exactly like the crawler.
         publish(folder / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode())
+        self.store._notify_search("sync_chapter", source.id, record["id"])
         return record
 
     def _drop_unusable_images(self, body, folder: Path, task_id: str) -> None:

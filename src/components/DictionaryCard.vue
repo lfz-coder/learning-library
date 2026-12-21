@@ -9,6 +9,11 @@ import {
   type DictionaryAccent,
   type DictionaryLookupResult,
 } from '../lib/dictionary'
+import {
+  deleteVocabulary,
+  fetchVocabularyStatus,
+  saveVocabulary,
+} from '../lib/reviewApi'
 import { useToast } from '../composables/useToast'
 import AppIcon from './AppIcon.vue'
 
@@ -25,11 +30,16 @@ const props = defineProps<{
   query: string
   anchorRect: AnchorRect
   preferredAccent: DictionaryAccent
+  sourceId?: string | null
+  pageId?: string | null
+  pageTitle?: string
+  contextSnippet?: string
 }>()
 
 const emit = defineEmits<{
   close: []
   'append-to-note': [markdown: string]
+  'vocab-change': []
 }>()
 
 const { showToast } = useToast()
@@ -42,6 +52,8 @@ const entry = ref<DictionaryLookupResult | null>(null)
 const playingAccent = ref<DictionaryAccent | null>(null)
 const copied = ref(false)
 const noted = ref(false)
+const vocabId = ref<string | null>(null)
+const vocabBusy = ref(false)
 const hasScrollOverflow = ref(false)
 const scrolledToBottom = ref(true)
 
@@ -123,13 +135,26 @@ async function fetchEntry(q: string) {
   error.value = ''
   copied.value = false
   noted.value = false
+  vocabId.value = null
   stopSpeaking()
   playingAccent.value = null
 
+  const vocabStatusPromise = fetchVocabularyStatus(q, controller.signal).catch(() => ({ saved: false, item: null }))
+
   try {
-    const res = await lookupDictionary(q, controller.signal)
+    const [res, vocabStatus] = await Promise.all([
+      lookupDictionary(q, controller.signal),
+      vocabStatusPromise,
+    ])
     if (abortController !== controller) return
     entry.value = res
+    vocabId.value = vocabStatus.saved && vocabStatus.item ? vocabStatus.item.id : null
+    if (!vocabId.value && res.word && res.word.toLowerCase() !== q.trim().toLowerCase()) {
+      const altStatus = await fetchVocabularyStatus(res.word, controller.signal).catch(() => ({ saved: false, item: null }))
+      if (abortController === controller && altStatus.saved && altStatus.item) {
+        vocabId.value = altStatus.item.id
+      }
+    }
   } catch (err) {
     if (abortController !== controller || (err instanceof DOMException && err.name === 'AbortError')) return
     error.value = err instanceof Error ? err.message : '查词失败，请稍后重试'
@@ -195,6 +220,45 @@ function saveToNote() {
   noted.value = true
   if (noteTimer) window.clearTimeout(noteTimer)
   noteTimer = window.setTimeout(() => { noted.value = false }, 1800)
+}
+
+async function toggleVocabulary() {
+  const word = displayWord.value.trim()
+  if (!word || vocabBusy.value) return
+  const currentVocabId = vocabId.value
+  vocabBusy.value = true
+  try {
+    if (currentVocabId) {
+      await deleteVocabulary(currentVocabId)
+      if (displayWord.value.trim() === word) {
+        vocabId.value = null
+      }
+      emit('vocab-change')
+      showToast('已从生词本移除', 'info')
+    } else {
+      const res = await saveVocabulary({
+        word,
+        phonetic: entry.value?.phonetic || '',
+        meanings: entry.value?.meanings || [],
+        tags: entry.value?.tags || [],
+        lemma: entry.value?.lemma ?? null,
+        lemmaHint: entry.value?.lemmaHint ?? null,
+        sourceId: props.sourceId ?? null,
+        pageId: props.pageId ?? null,
+        pageTitle: props.pageTitle || '',
+        contextSnippet: props.contextSnippet || '',
+      })
+      if (displayWord.value.trim() === word) {
+        vocabId.value = res.item.id
+      }
+      emit('vocab-change')
+      showToast('已加入生词本', 'success')
+    }
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '生词本操作失败', 'error')
+  } finally {
+    vocabBusy.value = false
+  }
 }
 
 function onGlobalPointerDown(event: PointerEvent) {
@@ -345,9 +409,21 @@ onBeforeUnmount(() => {
       </div>
 
       <footer class="dict-card-foot">
-        <button type="button" class="dict-foot-btn" @click="copyEntry">
+        <button type="button" class="dict-foot-btn dict-foot-btn-copy" @click="copyEntry">
           <AppIcon :name="copied ? 'check' : 'copy'" :size="13" />
           <span>{{ copied ? '已复制' : '复制' }}</span>
+        </button>
+        <button
+          type="button"
+          class="dict-foot-btn dict-foot-btn-vocab"
+          :class="{ saved: !!vocabId }"
+          :disabled="vocabBusy"
+          :aria-pressed="!!vocabId"
+          :title="vocabId ? '点击从生词本移除' : '加入生词本并参与复习'"
+          @click="toggleVocabulary"
+        >
+          <AppIcon :name="vocabId ? 'check' : 'bookmark'" :size="13" />
+          <span>{{ vocabId ? '已在生词本' : '生词本' }}</span>
         </button>
         <button type="button" class="dict-foot-btn dict-foot-btn-primary" @click="saveToNote">
           <AppIcon :name="noted ? 'check' : 'sticky-note'" :size="13" />

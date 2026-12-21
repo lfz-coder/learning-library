@@ -83,6 +83,16 @@ class ExporterTests(unittest.TestCase):
         expected = r"$100 and \$100 and C:\tmp" + "\n\n```\n" + r"\(x\) $100" + "\n```"
         self.assertEqual(html_to_markdown(source), expected)
 
+    def test_html_table_br_preserved_and_roundtrip(self) -> None:
+        from server.mcp_server import render_markdown_to_html
+
+        md_src = "| 列1 | 列2 |\n| --- | --- |\n| 第一行<br>第二行 | A \\| B<br>C |"
+        html = render_markdown_to_html(md_src)
+        self.assertIn("<td>第一行<br />第二行</td>", html)
+        self.assertIn("<td>A | B<br />C</td>", html)
+        md_out = html_to_markdown(html)
+        self.assertEqual(md_out, "| 列1 | 列2 |\n| --- | --- |\n| 第一行<br>第二行 | A \\| B<br>C |")
+
     def test_export_chapter_markdown(self) -> None:
         filename, md = export_chapter_markdown(self.store, self.chapters, "ml-book", "ch1")
         self.assertTrue(filename.endswith(".md"))

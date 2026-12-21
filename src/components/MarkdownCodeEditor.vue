@@ -22,6 +22,13 @@ import {
   type LatexSnippet,
 } from '../lib/editorCompletions'
 import { formulaPreview } from '../lib/math'
+import {
+  computeScrollRatio,
+  getScrollMetrics,
+  normalizeBlockSample,
+  setScrollTop,
+  type ViewportAnchor,
+} from '../lib/viewportAnchor'
 
 const props = withDefaults(
   defineProps<{
@@ -312,7 +319,147 @@ function scrollToLine(lineNumber: number) {
   view.focus()
 }
 
-defineExpose({ insertWrap, insertSnippet, focus, scrollToLine })
+function stripMdLine(raw: string): string {
+  return normalizeBlockSample(
+    raw
+      .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/, '')
+      .replace(/[*`~_[\]]+/g, '')
+      .replace(/\([^)]*\)/g, ''),
+    60,
+  )
+}
+
+function scrollToAnchor(anchor: ViewportAnchor) {
+  if (!view || !hostRef.value) return
+  const stage = hostRef.value.closest<HTMLElement>('.center-stage')
+  const lines = view.state.doc.toString().replace(/\r\n?/g, '\n').split('\n')
+
+  let targetLine = 0
+  let inFence = false
+  const headings: Array<{ line: number; text: string }> = []
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim()
+    if (/^(```|~~~|、、、|｀｀｀)/.test(trimmed)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    const m = trimmed.match(/^(#{1,4})\s+(.+)$/)
+    if (m) {
+      headings.push({ line: i + 1, text: normalizeBlockSample(m[2].replace(/[*`~_]+/g, ''), 80) })
+    }
+  }
+
+  let sectionStartLine = 1
+  let sectionEndLine = lines.length
+  if (anchor.headingText) {
+    const normTarget = normalizeBlockSample(anchor.headingText, 80).toLocaleLowerCase()
+    let matchedIdx = -1
+    if (typeof anchor.headingIndex === 'number' && anchor.headingIndex >= 0 && anchor.headingIndex < headings.length) {
+      if (headings[anchor.headingIndex].text.toLocaleLowerCase() === normTarget) {
+        matchedIdx = anchor.headingIndex
+      }
+    }
+    if (matchedIdx < 0) {
+      matchedIdx = headings.findIndex(h => h.text.toLocaleLowerCase() === normTarget)
+    }
+    if (matchedIdx >= 0) {
+      targetLine = headings[matchedIdx].line
+      sectionStartLine = headings[matchedIdx].line
+      sectionEndLine = headings[matchedIdx + 1] ? headings[matchedIdx + 1].line - 1 : lines.length
+    }
+  }
+
+  if (anchor.blockText) {
+    const targetBlock = normalizeBlockSample(anchor.blockText, 60).toLocaleLowerCase()
+    const probe = targetBlock.slice(0, Math.min(20, targetBlock.length))
+    if (probe.length >= 4) {
+      const scanRange = (fromLine: number, toLine: number) => {
+        for (let ln = fromLine; ln <= toLine; ln++) {
+          const clean = stripMdLine(lines[ln - 1] || '').toLocaleLowerCase()
+          if (clean && (clean.startsWith(probe) || targetBlock.startsWith(clean) || clean.includes(probe))) {
+            return ln
+          }
+        }
+        return 0
+      }
+      const inSec = scanRange(sectionStartLine, sectionEndLine)
+      const found = inSec || scanRange(1, lines.length)
+      if (found) targetLine = found
+    }
+  }
+
+  if (targetLine > 0) {
+    const clamped = Math.max(1, Math.min(view.state.doc.lines, targetLine))
+    const line = view.state.doc.line(clamped)
+    view.dispatch({ selection: { anchor: line.from } })
+    const metrics = getScrollMetrics(stage)
+    const contentRect = view.contentDOM.getBoundingClientRect()
+    const lineBlock = view.lineBlockAt(line.from)
+    const absTop = contentRect.top - metrics.containerTop + metrics.scrollTop + lineBlock.top
+    setScrollTop(stage, Math.max(0, absTop - 112))
+    return
+  }
+
+  const metrics = getScrollMetrics(stage)
+  const maxScroll = Math.max(0, metrics.scrollHeight - metrics.clientHeight)
+  setScrollTop(stage, Math.round(anchor.scrollRatio * maxScroll))
+}
+
+function captureViewportAnchor(framework?: string): ViewportAnchor {
+  const stage = hostRef.value?.closest<HTMLElement>('.center-stage') ?? null
+  const scrollRatio = computeScrollRatio(stage)
+  if (!view) return { scrollRatio, ...(framework ? { framework } : {}) }
+
+  const metrics = getScrollMetrics(stage)
+  const contentRect = view.contentDOM.getBoundingClientRect()
+  const viewportTop = metrics.containerTop + 112
+  const relY = Math.max(0, viewportTop - contentRect.top)
+  const block = view.lineBlockAtHeight(relY)
+  const topLineNo = view.state.doc.lineAt(block.from).number
+  const lines = view.state.doc.toString().replace(/\r\n?/g, '\n').split('\n')
+
+  let inFence = false
+  let headingIdx = -1
+  let headingText: string | undefined
+  let headingIndex: number | undefined
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim()
+    if (/^(```|~~~|、、、|｀｀｀)/.test(trimmed)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    const m = trimmed.match(/^(#{1,4})\s+(.+)$/)
+    if (m) {
+      headingIdx++
+      if (i + 1 <= topLineNo) {
+        headingText = normalizeBlockSample(m[2].replace(/[*`~_]+/g, ''), 80)
+        headingIndex = headingIdx
+      }
+    }
+  }
+
+  let blockText: string | undefined
+  for (let ln = topLineNo; ln <= Math.min(lines.length, topLineNo + 6); ln++) {
+    const raw = (lines[ln - 1] || '').trim()
+    if (!raw || /^(```|~~~|、、、|｀｀｀|---+$|\*\*\*+$)/.test(raw)) continue
+    const clean = stripMdLine(raw)
+    if (clean.length >= 4) {
+      blockText = clean
+      break
+    }
+  }
+
+  return {
+    ...(headingText ? { headingText, headingIndex } : {}),
+    ...(blockText ? { blockText } : {}),
+    scrollRatio,
+    ...(framework ? { framework } : {}),
+  }
+}
+
+defineExpose({ insertWrap, insertSnippet, focus, scrollToLine, scrollToAnchor, captureViewportAnchor })
 </script>
 <template>
   <div class="cm-editor-shell">

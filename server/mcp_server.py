@@ -25,6 +25,8 @@ from .file_import import markdown_wrapper
 from .framework_scope import FrameworkSelectionRequired
 from .import_queue import ImportConflict, ImportQueue
 from .models import SourceConfig
+from .review_service import ReviewService
+from .search_index import SearchIndex
 from .task_store import NoteConflict, TaskStore, utc_now
 from .trash import list_source_trash
 
@@ -332,6 +334,7 @@ def render_markdown_to_html(source: str) -> str:
         text = re.sub(r"(^|\s)_([^_\n]+)_(?=\s|$|[.,!?;:。，！？；：])", r"\1<em>\2</em>", text)
         text = re.sub(r"~~([^~\n]+)~~", r"<del>\1</del>", text)
         text = re.sub(r"&lt;(sup|sub)&gt;([^<>\n]{1,40})&lt;/\1&gt;", r"<\1>\2</\1>", text)
+        text = re.sub(r"&lt;br\s*/?&gt;", "<br />", text, flags=re.IGNORECASE)
         text = re.sub(r"\uE000ICODE(\d+)\uE001", lambda m: inline_codes[int(m.group(1))], text)
         text = re.sub(r"\uE000MATH(\d+)\uE001", lambda m: _esc_html(math_tokens[int(m.group(1))]), text)
         return text
@@ -614,6 +617,9 @@ class McpRuntime:
     chapters: Chapters
     imports: ImportQueue
     root: Path
+    search: SearchIndex | None = None
+    dictionary: Any = None
+    review: ReviewService | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -896,48 +902,77 @@ def _tool_get_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _get_search_index(rt: McpRuntime) -> SearchIndex:
+    idx = rt.search or getattr(rt.store, "search_index", None)
+    if idx is None:
+        idx = SearchIndex(rt.store, rt.chapters, rt.root)
+        rt.store.search_index = idx
+        rt.search = idx
+    if not idx.is_ready() and not idx.status().get("building"):
+        idx.ensure_ready_sync()
+    return idx
+
+
 def _tool_search_library(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
     query = str(args.get("query") or "").strip()
     if not query:
         raise ValueError("query 不能为空")
-    needle = query.lower()
     source_filter = args.get("source_id")
+    if source_filter:
+        _require_active_source(rt, source_filter)
+    group_filter = args.get("group_id")
+    if group_filter is not None and not isinstance(group_filter, str):
+        raise ValueError("group_id 应为文本")
     limit = max(1, min(100, int(args.get("limit") or 20)))
 
-    if source_filter:
-        sources = [_require_active_source(rt, source_filter)]
+    raw_types = args.get("types")
+    if raw_types is None:
+        types: list[str] | str = ["chapter"]
+    elif isinstance(raw_types, (list, str)):
+        types = raw_types
     else:
-        sources = rt.store.list_sources(archived=False)
+        raise ValueError("types 应为字符串列表")
+
+    cloze_only = bool(args.get("cloze_only", False))
+    tag = args.get("tag")
+    if tag is not None and not isinstance(tag, str):
+        raise ValueError("tag 应为文本")
+    color = args.get("color")
+    if color is not None and not isinstance(color, str):
+        raise ValueError("color 应为文本")
+
+    idx = _get_search_index(rt)
+    res = idx.search(
+        query,
+        types=types,
+        source_id=source_filter or None,
+        group_id=group_filter or None,
+        cloze_only=cloze_only,
+        tag=tag or None,
+        color=color or None,
+        limit=limit,
+    )
 
     matches: list[dict[str, Any]] = []
-    for src in sources:
-        sid = src["id"]
-        pages = rt.chapters.list(sid)["pages"]
-        for page in pages:
-            title = str(page.get("title") or "")
-            raw_html = _extract_chapter_raw_html(rt.chapters, sid, page)
-            text = _strip_text(raw_html)
-            title_hit = needle in title.lower()
-            body_idx = text.lower().find(needle)
-            if not title_hit and body_idx < 0:
-                continue
-            if body_idx >= 0:
-                start = max(0, body_idx - 80)
-                end = min(len(text), body_idx + len(query) + 120)
-                snippet = text[start:end].replace("\n", " ").strip()
-            else:
-                snippet = text[:200].replace("\n", " ").strip()
-            matches.append({
-                "sourceId": sid,
-                "sourceName": src.get("name", sid),
-                "pageId": page["id"],
-                "title": title,
-                "parentId": page.get("parentId"),
-                "matchedIn": "title+body" if (title_hit and body_idx >= 0) else ("title" if title_hit else "body"),
-                "snippet": snippet,
-            })
-            if len(matches) >= limit:
-                return {"query": query, "count": len(matches), "matches": matches}
+    for item in res["items"]:
+        entry: dict[str, Any] = {
+            "sourceId": item["sourceId"],
+            "sourceName": item["sourceName"],
+            "pageId": item["pageId"],
+            "title": item["title"],
+            "parentId": item["parentId"],
+            "matchedIn": item["matchedIn"],
+            "snippet": item["snippet"],
+            "docType": item["docType"],
+            "score": item["score"],
+        }
+        if item["docType"] == "note":
+            meta = item.get("meta") or {}
+            entry["noteId"] = meta.get("noteId") or item.get("itemId")
+            entry["tags"] = meta.get("tags") or []
+            entry["color"] = meta.get("color") or "amber"
+            entry["cloze"] = bool(meta.get("cloze"))
+        matches.append(entry)
     return {"query": query, "count": len(matches), "matches": matches}
 
 
@@ -1078,7 +1113,7 @@ def _tool_update_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]
         payload["afterId"] = args["after_id"]
     if not payload:
         raise ValueError("请至少提供一个要更新的字段（title/content/parent_id/after_id）")
-    res = rt.chapters.change(source_id, page_id, "update", payload)
+    res = rt.chapters.change(source_id, page_id, "update", payload, origin="mcp")
     invalidate_source_frameworks_cache(source_id)
     return {"id": res["id"], "sourceId": source_id, "updated": True}
 
@@ -1109,7 +1144,7 @@ def _tool_append_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]
     else:
         raise ValueError("format 参数仅支持 'markdown' 或 'html'")
 
-    res = rt.chapters.change(source_id, page_id, "update", {"body": new_body})
+    res = rt.chapters.change(source_id, page_id, "update", {"body": new_body}, origin="mcp")
     invalidate_source_frameworks_cache(source_id)
     return {"id": res["id"], "sourceId": source_id, "appended": True, "format": fmt}
 
@@ -1155,16 +1190,34 @@ def _tool_update_reading_state(rt: McpRuntime, args: dict[str, Any]) -> dict[str
     return rt.chapters.reading_state(source_id, page_id, changes)
 
 
+def _get_review_service(rt: McpRuntime) -> ReviewService:
+    if rt.review is not None:
+        return rt.review
+    svc = ReviewService(rt.store, rt.chapters, rt.dictionary)
+    rt.review = svc
+    return svc
+
+
 def _tool_list_annotations(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
-    source_id = args["source_id"]
-    _require_active_source(rt, source_id)
-    page_id = args.get("page_id")
+    raw_source = args.get("source_id")
+    if raw_source is not None and not isinstance(raw_source, str):
+        raise ValueError("source_id 应为文本")
+    source_id = (raw_source or "").strip() or None
+    if source_id:
+        _require_active_source(rt, source_id)
+    page_id = args.get("page_id") or None
     color = args.get("color") or None
     tag = args.get("tag") or None
     query = args.get("query") or None
-    notes = rt.store.list_source_notes(source_id, color=color, tag=tag, query=query)
-    if page_id:
-        notes = [n for n in notes if n["page_id"] == page_id]
+    cloze_only = bool(args.get("cloze_only", False))
+    notes = rt.store.list_notes_filtered(
+        source_id=source_id,
+        page_id=page_id,
+        color=color,
+        tag=tag,
+        query=query,
+        cloze_only=cloze_only,
+    )
     return {"sourceId": source_id, "count": len(notes), "annotations": notes}
 
 
@@ -1218,6 +1271,156 @@ def _tool_delete_annotation(rt: McpRuntime, args: dict[str, Any]) -> dict[str, A
     annotation_id = args["annotation_id"]
     rt.store.delete_note(annotation_id)
     return {"deleted": True, "id": annotation_id}
+
+
+def _tool_batch_create_annotations(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    _require_active_source(rt, source_id)
+    items = args.get("items")
+    if not isinstance(items, list) or not items:
+        raise ValueError("items 必须是非空数组")
+    on_conflict = str(args.get("on_conflict") or "skip").strip().lower()
+    if on_conflict not in ("skip", "merge", "error"):
+        raise ValueError("on_conflict 仅支持 skip、merge 或 error")
+
+    pages = rt.chapters.list(source_id)["pages"]
+    page_titles = {p["id"]: p["title"] for p in pages}
+
+    results: list[dict[str, Any]] = []
+    created_count = 0
+    merged_count = 0
+    skipped_count = 0
+    error_count = 0
+
+    with rt.imports.lock:
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                if on_conflict == "error":
+                    raise ValueError(f"第 {idx} 项标注必须是对象")
+                error_count += 1
+                results.append({"index": idx, "status": "error", "error": "标注项必须是对象"})
+                continue
+            page_id = str(item.get("page_id") or "").strip()
+            quote = item.get("quote")
+            if not page_id or not isinstance(quote, str) or not quote.strip():
+                msg = "每条标注必须包含非空 page_id 与 quote"
+                if on_conflict == "error":
+                    raise ValueError(f"第 {idx} 项：{msg}")
+                error_count += 1
+                results.append({"index": idx, "status": "error", "error": msg})
+                continue
+            try:
+                rt.chapters.require_visible(source_id, page_id)
+                page_title = item.get("page_title") or page_titles.get(page_id, "")
+                note_id = item.get("id") or f"note-{uuid.uuid4()}"
+                note_payload = {
+                    "id": note_id,
+                    "source_id": source_id,
+                    "page_id": page_id,
+                    "page_title": page_title,
+                    "quote": quote,
+                    "content": item.get("content", ""),
+                    "color": item.get("color", "amber"),
+                    "style": item.get("style", "highlight"),
+                    "tags": item.get("tags", []),
+                    "cloze": item.get("cloze", False),
+                    "anchor": item.get("anchor"),
+                }
+                saved = rt.store.save_note(note_payload, allow_anchor_merge=(on_conflict == "merge"))
+                status = "merged" if (on_conflict == "merge" and saved["id"] != note_id) else "created"
+                if status == "merged":
+                    merged_count += 1
+                else:
+                    created_count += 1
+                results.append({"index": idx, "status": status, "annotation": saved})
+            except NoteConflict as exc:
+                if on_conflict == "skip":
+                    skipped_count += 1
+                    results.append({"index": idx, "status": "skipped", "error": str(exc)})
+                elif on_conflict == "error":
+                    raise
+                else:
+                    error_count += 1
+                    results.append({"index": idx, "status": "error", "error": str(exc)})
+            except (ValueError, LookupError, ChapterConflict) as exc:
+                if on_conflict == "error":
+                    raise
+                error_count += 1
+                results.append({"index": idx, "status": "error", "error": str(exc)})
+
+    return {
+        "sourceId": source_id,
+        "createdCount": created_count,
+        "mergedCount": merged_count,
+        "skippedCount": skipped_count,
+        "errorCount": error_count,
+        "results": results,
+    }
+
+
+def _tool_list_review_queue(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    raw_source = args.get("source_id")
+    if raw_source is not None and not isinstance(raw_source, str):
+        raise ValueError("source_id 应为文本")
+    source_id = (raw_source or "").strip() or None
+    if source_id:
+        _require_active_source(rt, source_id)
+    types = args.get("types")
+    due_only = bool(args.get("due_only", True))
+    limit = max(1, min(500, int(args.get("limit") or 50)))
+    return _get_review_service(rt).list_queue(
+        source_id=source_id,
+        types=types,
+        due_only=due_only,
+        limit=limit,
+    )
+
+
+def _tool_submit_review_result(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    return _get_review_service(rt).submit_review(
+        args["item_type"],
+        args["item_id"],
+        args["rating"],
+    )
+
+
+def _tool_list_vocabulary(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    query = args.get("query") or None
+    source_id = args.get("source_id") or None
+    mastered = args.get("mastered")
+    if mastered is not None and not isinstance(mastered, bool):
+        raise ValueError("mastered 参数应为布尔值")
+    limit = max(1, min(500, int(args.get("limit") or 100)))
+    return _get_review_service(rt).list_vocabulary(
+        query=query,
+        source_id=source_id,
+        mastered=mastered,
+        limit=limit,
+    )
+
+
+def _tool_save_vocabulary(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    return _get_review_service(rt).save_vocabulary(
+        args["word"],
+        phonetic=args.get("phonetic"),
+        meanings=args.get("meanings"),
+        tags=args.get("tags"),
+        lemma=args.get("lemma"),
+        lemma_hint=args.get("lemma_hint"),
+        source_id=args.get("source_id"),
+        page_id=args.get("page_id"),
+        page_title=args.get("page_title"),
+        context_snippet=args.get("context_snippet"),
+        note=args.get("note"),
+        mastered=args.get("mastered"),
+    )
+
+
+def _tool_delete_vocabulary(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    return _get_review_service(rt).delete_vocabulary(
+        vocab_id=args.get("vocab_id"),
+        word=args.get("word"),
+    )
 
 
 def _tool_upload_asset_base64(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
@@ -1540,13 +1743,22 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="search_library",
         category="chapters",
-        description="跨资料源或单资料源全文关键词检索，返回匹配章节与上下文摘要。",
+        description="基于 FTS5 的跨资料源或单资料源全文检索引擎（支持中英文混合、符号词如 C++、BM25 相关性排序），可同时检索章节正文、划词标注/挖空与章节学习笔记。",
         input_schema={
             "type": "object",
             "required": ["query"],
             "properties": {
-                "query": {"type": "string", "description": "检索关键词"},
+                "query": {"type": "string", "description": "检索关键词（支持多词、中文短语、英文前缀与 C++/PyTorch 等符号词）"},
+                "types": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["chapter", "note", "page_note"]},
+                    "description": "可选：检索对象类型列表（默认仅 ['chapter']，支持 chapter / note / page_note）",
+                },
                 "source_id": {"type": "string", "description": "可选：限定在某个资料源内检索"},
+                "group_id": {"type": "string", "description": "可选：限定在某个书架分组内检索（传 'ungrouped' 表示未分组资料源）"},
+                "cloze_only": {"type": "boolean", "description": "可选：仅返回挖空自测标注（仅对 note 类型生效）"},
+                "tag": {"type": "string", "description": "可选：按标注标签筛选（仅对 note 类型生效）"},
+                "color": {"type": "string", "enum": ["amber", "sage", "sky", "rose"], "description": "可选：按标注颜色筛选（仅对 note 类型生效）"},
                 "limit": {"type": "integer", "description": "返回最大条数（1-100，默认 20）"},
             },
         },
@@ -1689,16 +1901,16 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="list_annotations",
         category="annotations",
-        description="列出单章或整本资料源的高亮/下划线/便利贴/挖空标注，支持按颜色、标签、关键词筛选。",
+        description="列出单章、整本资料源或跨全库的高亮/下划线/便利贴/挖空标注，支持按颜色、标签、关键词与仅挖空筛选。",
         input_schema={
             "type": "object",
-            "required": ["source_id"],
             "properties": {
-                "source_id": {"type": "string"},
+                "source_id": {"type": "string", "description": "可选：限定在某个资料源内；省略则跨全部活跃资料源查询"},
                 "page_id": {"type": "string"},
                 "color": {"type": "string", "enum": ["amber", "sage", "sky", "rose"]},
                 "tag": {"type": "string"},
                 "query": {"type": "string"},
+                "cloze_only": {"type": "boolean", "description": "可选：为 true 时仅返回挖空复习卡，默认 false"},
             },
         },
         handler=_tool_list_annotations,
@@ -1755,7 +1967,124 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         },
         handler=_tool_delete_annotation,
     ),
-    # 4. Media, import, export & guide
+    # 4. Review SRS & Vocabulary
+    ToolSpec(
+        name="list_review_queue",
+        category="review",
+        description="读取今日到期或全部待复习队列（涵盖挖空卡 cloze、待复习章节 chapter 与学习中生词 vocab），附带汇总统计与完整内容上下文，便于 AI 辅助复习与出题。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "source_id": {"type": "string", "description": "可选：限定在某个资料源内"},
+                "types": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["cloze", "chapter", "vocab"]},
+                    "description": "可选：筛选复习对象类型，默认包含全部三类",
+                },
+                "due_only": {"type": "boolean", "description": "是否仅返回今日到期项，默认 true"},
+                "limit": {"type": "integer", "description": "返回最大条数（1-500，默认 50）"},
+            },
+        },
+        handler=_tool_list_review_queue,
+    ),
+    ToolSpec(
+        name="submit_review_result",
+        category="review",
+        description="提交单条复习评分（again 忘掉 / hard 模糊 / good 记得），按轻量 SM-2 规则推进下次复习时间。",
+        input_schema={
+            "type": "object",
+            "required": ["item_type", "item_id", "rating"],
+            "properties": {
+                "item_type": {"type": "string", "enum": ["cloze", "chapter", "vocab"]},
+                "item_id": {"type": "string", "description": "cloze 为标注 ID，chapter 为 '<sourceId>:<pageId>'，vocab 为生词 ID"},
+                "rating": {"type": "string", "enum": ["again", "hard", "good"]},
+            },
+        },
+        handler=_tool_submit_review_result,
+    ),
+    ToolSpec(
+        name="batch_create_annotations",
+        category="review",
+        description="在指定资料源下批量创建多条标注或挖空复习卡，支持冲突策略（skip/merge/error）并返回逐条结果。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "items"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "on_conflict": {"type": "string", "enum": ["skip", "merge", "error"], "description": "默认 skip"},
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["page_id", "quote"],
+                        "properties": {
+                            "page_id": {"type": "string"},
+                            "quote": {"type": "string"},
+                            "content": {"type": "string"},
+                            "color": {"type": "string", "enum": ["amber", "sage", "sky", "rose"]},
+                            "style": {"type": "string", "enum": ["highlight", "underline", "wavy"]},
+                            "tags": {"type": "array", "items": {"type": "string"}},
+                            "cloze": {"type": "boolean"},
+                            "page_title": {"type": "string"},
+                            "anchor": {"type": "object"},
+                        },
+                    },
+                },
+            },
+        },
+        handler=_tool_batch_create_annotations,
+    ),
+    ToolSpec(
+        name="list_vocabulary",
+        category="review",
+        description="查询个人生词本（支持按关键词、来源资料源、是否已掌握筛选，返回音标、释义、出处与 SRS 调度状态）。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "可选：搜索单词、释义、例句或笔记"},
+                "source_id": {"type": "string", "description": "可选：按出处资料源筛选"},
+                "mastered": {"type": "boolean", "description": "可选：true 仅看已掌握，false 仅看学习中"},
+                "limit": {"type": "integer", "description": "返回最大条数（1-500，默认 100）"},
+            },
+        },
+        handler=_tool_list_vocabulary,
+    ),
+    ToolSpec(
+        name="save_vocabulary",
+        category="review",
+        description="向生词本加入或更新英文生词（按小写自动去重并累加查询次数；仅传 word 时会自动查离线词典补全音标与中文释义）。",
+        input_schema={
+            "type": "object",
+            "required": ["word"],
+            "properties": {
+                "word": {"type": "string", "description": "英文单词或短语"},
+                "phonetic": {"type": "string"},
+                "meanings": {"type": "array", "items": {"type": "object"}},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+                "page_title": {"type": "string"},
+                "context_snippet": {"type": "string"},
+                "note": {"type": "string"},
+                "mastered": {"type": "boolean"},
+            },
+        },
+        handler=_tool_save_vocabulary,
+    ),
+    ToolSpec(
+        name="delete_vocabulary",
+        category="review",
+        description="从生词本永久删除指定生词（支持传 vocab_id 或 word，并同步清理其复习调度）。",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "vocab_id": {"type": "string"},
+                "word": {"type": "string"},
+            },
+        },
+        handler=_tool_delete_vocabulary,
+    ),
+    # 5. Media, import, export & guide
     ToolSpec(
         name="upload_asset_base64",
         category="media_io",

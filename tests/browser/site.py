@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     build_sqlite_from_csv(sample_dict_csv, root / "db" / "ecdict.db")
     from server import fetching
-    from server.import_server import Handler, IMPORTS, STORE
+    from server.import_server import Handler, IMPORTS, SEARCH, STORE
     from server.models import ImportProgress
     fetching.BrowserSession = partial(fetching.BrowserSession, headless=True)
     verified = threading.Event()
@@ -55,6 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
         {"id":"page","title":"选区检查","local_path":"page.html","original_url":"https://example.org/page.html"},
         {"id":"next","title":"下一节","local_path":"second.html","original_url":"https://example.org/second.html"},
     ]}))
+    SEARCH.rebuild_all()
 
     class App(Handler):
         def fixture(self, path):

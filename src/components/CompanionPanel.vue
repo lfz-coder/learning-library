@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { ContentPage, NoteColor, PageState, SelectionNote } from '../types/library'
 import type { TocItem } from '../lib/chapterTree'
+import type { AnchorStatus } from '../lib/selectionAnchor'
 import { NOTE_COLORS, noteStyleLabel } from '../lib/noteMeta'
 import { useConfirm } from '../composables/useConfirm'
 import FormulaTools from './FormulaTools.vue'
@@ -35,6 +36,8 @@ const props = defineProps<{
   activeVariant?: string
   variantOptions?: string[]
   noteVariants?: Record<string, string>
+  anchorStatuses?: Record<string, AnchorStatus>
+  reanchoringNoteId?: string | null
   activeTab: CompanionTab
   noteExpanded?: boolean
 }>()
@@ -55,6 +58,8 @@ const emit = defineEmits<{
   'download-notes': []
   'select-note': [note: SelectionNote]
   'annotate-note': [note: SelectionNote]
+  'reanchor-note': [note: SelectionNote]
+  'cancel-reanchor': []
   'delete-note': [note: SelectionNote]
 }>()
 
@@ -227,7 +232,7 @@ async function clearNote() {
                 :model-value="state?.note || ''"
                 enable-markdown-shortcuts
                 aria-label="我的学习笔记"
-                placeholder="记录自己的理解、疑问和行动（输入 $ 自动配对公式、\\ 补全符号）"
+                placeholder="记录自己的理解、疑问和行动（输入 $ 自动配对公式、公式内输入 \ 补全符号）"
                 @update:model-value="emit('note', $event)"
               />
             </label>
@@ -415,7 +420,12 @@ async function clearNote() {
             tabindex="0"
             class="annotation-card"
             :data-color="n.color || 'amber'"
-            :class="{ active: activeNoteId === n.id, 'is-pure-highlight': !n.content.trim() }"
+            :class="{
+              active: activeNoteId === n.id,
+              'is-pure-highlight': !n.content.trim(),
+              'is-orphaned': annotationScope === 'page' && anchorStatuses?.[n.id] === 'orphaned',
+              'is-reanchoring': reanchoringNoteId === n.id,
+            }"
             :aria-current="activeNoteId === n.id ? 'true' : undefined"
             @click="emit('select-note', n)"
             @keydown.enter.self="emit('select-note', n)"
@@ -430,12 +440,23 @@ async function clearNote() {
             </div>
             <div class="annotation-card-footer">
               <div class="annotation-card-tags">
+                <span v-if="annotationScope === 'page' && anchorStatuses?.[n.id] === 'orphaned'" class="annotation-orphan-badge">原文已变更</span>
                 <span v-if="n.cloze" class="annotation-cloze-badge">挖空</span>
                 <span v-if="!n.content.trim()" class="annotation-kind-badge">{{ noteStyleLabel(n.style) }}</span>
                 <span v-if="annotationScope === 'page' && noteVariants?.[n.id]" class="annotation-variant-badge">{{ noteVariants[n.id] }}</span>
                 <span v-for="t in (n.tags || [])" :key="t" class="tag-pill">#{{ t }}</span>
               </div>
               <div class="annotation-card-controls">
+                <button
+                  v-if="annotationScope === 'page' && anchorStatuses?.[n.id] === 'orphaned'"
+                  type="button"
+                  class="annotation-reanchor-btn"
+                  :class="{ active: reanchoringNoteId === n.id }"
+                  @click.stop="reanchoringNoteId === n.id ? emit('cancel-reanchor') : emit('reanchor-note', n)"
+                >
+                  <AppIcon name="highlighter" :size="11" />
+                  <span>{{ reanchoringNoteId === n.id ? '取消重绑' : '重新划选' }}</span>
+                </button>
                 <button
                   v-if="!n.content.trim()"
                   type="button"

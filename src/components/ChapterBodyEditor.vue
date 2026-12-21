@@ -41,6 +41,14 @@ import {
   type RichMathSelectPayload,
 } from '../lib/tiptapExtensions'
 import { DEFAULT_MERMAID_CODE } from '../lib/mermaid'
+import {
+  captureEditorAnchor,
+  findAnchorElement,
+  resolveAnchorScrollTop,
+  setScrollTop,
+  stabilizeScrollAnchor,
+  type ViewportAnchor,
+} from '../lib/viewportAnchor'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import FormulaTools from './FormulaTools.vue'
@@ -734,6 +742,43 @@ const editor = useEditor({
     syncToolbarState()
   },
 })
+
+let cancelAnchorStabilize: (() => void) | undefined
+
+function scrollToAnchor(anchor: ViewportAnchor) {
+  const ed = editor.value
+  if (!ed) return
+  cancelAnchorStabilize?.()
+  const dom = ed.view.dom as HTMLElement
+  const stage = dom.closest<HTMLElement>('.center-stage')
+  const applyScroll = () => resolveAnchorScrollTop(dom, stage, anchor, 112)
+  cancelAnchorStabilize = stabilizeScrollAnchor(stage, dom, applyScroll, 600)
+
+  const found = findAnchorElement(dom, anchor)
+  if (found) {
+    try {
+      const pos = ed.view.posAtDOM(found.el, 0)
+      const safePos = Math.max(0, Math.min(pos, ed.state.doc.content.size))
+      const tr = ed.state.tr.setSelection(TextSelection.near(ed.state.doc.resolve(safePos)))
+      ed.view.dispatch(tr)
+      focusWithoutScroll(ed)
+    } catch {
+      /* ignore detached DOM */
+    }
+  }
+}
+
+function captureViewportAnchor(framework?: string): ViewportAnchor {
+  const dom = editor.value?.view.dom as HTMLElement | undefined
+  const stage = dom?.closest<HTMLElement>('.center-stage') ?? null
+  return captureEditorAnchor(dom, stage, framework)
+}
+
+onBeforeUnmount(() => {
+  cancelAnchorStabilize?.()
+})
+
+defineExpose({ scrollToAnchor, captureViewportAnchor })
 
 const currentBlockStyle = computed(() => {
   const ed = editor.value

@@ -385,7 +385,7 @@ defineExpose({
           v-model="draft"
           enable-markdown-shortcuts
           aria-label="便利贴内容"
-          placeholder="支持 Markdown、$ 自动配对公式、\\ 补全符号、/ 快捷排版，或直接粘贴图片（Cmd/Ctrl+Enter 保存）。"
+          placeholder="支持 Markdown、$ 自动配对公式、\ 补全符号、/ 快捷排版，或直接粘贴图片（Cmd/Ctrl+Enter 保存）。"
           @paste="paste"
           @keydown.ctrl.enter.prevent="submitSave()"
           @keydown.meta.enter.prevent="submitSave()"

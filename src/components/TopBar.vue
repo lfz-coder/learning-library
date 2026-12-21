@@ -31,11 +31,14 @@ const dictionary = defineModel<DictionarySettings>('dictionary', { required: tru
 const emit = defineEmits<{
   'toggle-left': []
   'toggle-right': []
+  'open-palette': []
   edit: []
   'cancel-edit': []
   'open-manager': []
   'reset-appearance': []
 }>()
+
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
 </script>
 <template>
   <header class="app-bar">
@@ -66,6 +69,18 @@ const emit = defineEmits<{
     </div>
 
     <div class="bar-actions">
+      <button
+        type="button"
+        class="top-search-pill"
+        aria-label="全库搜索与快捷命令"
+        :title="`全库搜索与快捷命令 (${isMac ? '⌘K' : 'Ctrl+K'})`"
+        @click="emit('open-palette')"
+      >
+        <AppIcon name="search" :size="14" />
+        <span class="top-search-label">搜索…</span>
+        <kbd class="top-search-kbd">{{ isMac ? '⌘K' : 'Ctrl K' }}</kbd>
+      </button>
+
       <button
         v-if="editing"
         type="button"

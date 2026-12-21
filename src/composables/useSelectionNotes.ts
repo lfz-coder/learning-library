@@ -121,7 +121,7 @@ export function useSelectionNotes() {
 
   function updateMeta(
     note: SelectionNote,
-    patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze' | 'content'>>,
+    patch: Partial<Pick<SelectionNote, 'color' | 'style' | 'tags' | 'cloze' | 'content' | 'quote' | 'anchor'>>,
   ): Promise<SelectionNote> {
     const id = note.id
     const current = notes.value.find(n => n.id === id) ?? note
@@ -137,18 +137,25 @@ export function useSelectionNotes() {
       .catch(() => notes.value.find(n => n.id === id) ?? current)
       .then(async () => {
         const latest = notes.value.find(n => n.id === id) ?? optimistic
-        const saved = await updateSyncedNote(id, {
-          ...patch,
-          previousUpdate: latest.synced ? latest.updatedAt : undefined,
-        })
-        revision++
-        const after = notes.value.find(n => n.id === id)
-        // Preserve any newer optimistic edits made while this request was in flight.
-        const merged: SelectionNote = after
-          ? { ...after, updatedAt: saved.updatedAt, synced: true }
-          : saved
-        commit([...notes.value.filter(n => n.id !== id), merged])
-        return merged
+        try {
+          const saved = await updateSyncedNote(id, {
+            ...patch,
+            previousUpdate: latest.synced ? latest.updatedAt : undefined,
+          })
+          revision++
+          const after = notes.value.find(n => n.id === id)
+          // Preserve any newer optimistic edits made while this request was in flight.
+          const merged: SelectionNote = after
+            ? { ...after, updatedAt: saved.updatedAt, synced: true }
+            : saved
+          commit([...notes.value.filter(n => n.id !== id), merged])
+          return merged
+        } catch (err) {
+          // Roll back optimistic state on server rejection (e.g. 409 NoteConflict).
+          revision++
+          commit([...notes.value.filter(n => n.id !== id), current])
+          throw err
+        }
       })
     pendingUpdates.set(id, next)
     void next.finally(() => {

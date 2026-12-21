@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -12,6 +13,8 @@ from typing import Any, Iterator
 
 from .content_schema import initialize_content_tables
 from .models import ACTIVE_IMPORT_STATUSES, ImportProgress, SourceConfig
+
+logger = logging.getLogger(__name__)
 
 
 DIAGNOSTICS_RETENTION_DAYS = 7
@@ -49,7 +52,7 @@ def _chunked(items: list[Any], size: int = 400) -> Iterator[list[Any]]:
         yield items[idx:idx + size]
 
 
-class NoteConflict(Exception):
+class NoteConflict(ValueError):
     pass
 
 
@@ -106,6 +109,7 @@ class TaskStore:
     def __init__(self, path: Path):
         self.path = path
         self.lock = threading.RLock()
+        self.search_index: Any = None
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as conn:
             conn.executescript(
@@ -167,8 +171,21 @@ class TaskStore:
                 conn.execute("ALTER TABLE chapter_edits ADD COLUMN sort_order REAL")
             if "deleted_at" not in edit_cols:
                 conn.execute("ALTER TABLE chapter_edits ADD COLUMN deleted_at TEXT")
+            if "explicit_parent" not in edit_cols:
+                conn.execute("ALTER TABLE chapter_edits ADD COLUMN explicit_parent INTEGER NOT NULL DEFAULT 0")
             # Backfill legacy soft-deleted chapters with current timestamp for a full grace period.
             conn.execute("UPDATE chapter_edits SET deleted_at=? WHERE deleted=1 AND deleted_at IS NULL", (now,))
+            conn.execute("""CREATE TABLE IF NOT EXISTS chapter_edit_history(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id TEXT NOT NULL,
+                page_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                origin TEXT NOT NULL DEFAULT 'manual',
+                revision INTEGER NOT NULL DEFAULT 1,
+                char_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL)""")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_chapter_history_lookup ON chapter_edit_history(source_id, page_id, id DESC)")
             conn.execute("""CREATE TABLE IF NOT EXISTS reading_states(
                 source_id TEXT NOT NULL,page_id TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',
                 progress INTEGER NOT NULL DEFAULT 0,bookmarked INTEGER NOT NULL DEFAULT 0,
@@ -190,6 +207,47 @@ class TaskStore:
             if "cloze" not in note_columns:
                 conn.execute("ALTER TABLE notes ADD COLUMN cloze INTEGER NOT NULL DEFAULT 0")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_note_selection ON notes(source_id,page_id,anchor) WHERE anchor IS NOT NULL")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS review_schedules(
+                    item_type TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    source_id TEXT NOT NULL DEFAULT '',
+                    interval_days REAL NOT NULL DEFAULT 0,
+                    ease_factor REAL NOT NULL DEFAULT 2.5,
+                    reps INTEGER NOT NULL DEFAULT 0,
+                    lapses INTEGER NOT NULL DEFAULT 0,
+                    due_at TEXT NOT NULL,
+                    last_reviewed_at TEXT,
+                    last_rating TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(item_type, item_id)
+                )"""
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_review_due ON review_schedules(due_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_review_source ON review_schedules(source_id, item_type)")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS vocabulary(
+                    id TEXT PRIMARY KEY,
+                    word_lower TEXT UNIQUE NOT NULL,
+                    word TEXT NOT NULL,
+                    phonetic TEXT NOT NULL DEFAULT '',
+                    meanings_json TEXT NOT NULL DEFAULT '[]',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    lemma TEXT,
+                    lemma_hint TEXT,
+                    source_id TEXT,
+                    page_id TEXT,
+                    page_title TEXT NOT NULL DEFAULT '',
+                    context_snippet TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '',
+                    lookup_count INTEGER NOT NULL DEFAULT 1,
+                    mastered INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )"""
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_vocab_source ON vocabulary(source_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_vocab_mastered ON vocabulary(mastered, updated_at DESC)")
             initialize_content_tables(conn)
             conn.execute("UPDATE media SET local_path = '_media/' || substr(local_path, 7) WHERE local_path LIKE 'media/%'")
             columns = {row[1] for row in conn.execute("PRAGMA table_info(import_tasks)")}
@@ -210,10 +268,20 @@ class TaskStore:
             conn.row_factory = sqlite3.Row
             yield conn
 
+    def _notify_search(self, method: str, *args: Any, **kwargs: Any) -> None:
+        idx = self.search_index
+        if idx is None:
+            return
+        try:
+            getattr(idx, method)(*args, **kwargs)
+        except Exception:
+            logger.warning("Search index sync %s failed", method, exc_info=True)
+
     def save_source(self, source: SourceConfig) -> None:
         now = utc_now()
         with self.lock, self.db() as conn:
             conn.execute("INSERT INTO sources(id,payload,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at", (source.id, json.dumps(source.as_dict(), ensure_ascii=False), now, now))
+        self._notify_search("sync_source_metadata", source.id)
 
     @staticmethod
     def _source_row(row: sqlite3.Row, *, include_archived_at: bool = False) -> dict[str, Any]:
@@ -356,6 +424,7 @@ class TaskStore:
             )
             ungrouped_count = int(cur.rowcount or 0)
             conn.execute("DELETE FROM source_groups WHERE id=?", (group_id,))
+        self._notify_search("clear_group", group_id)
         return {"id": group_id, "ungroupedCount": ungrouped_count}
 
     def set_source_pinned(self, source_id: str, pinned: Any) -> dict[str, Any]:
@@ -398,6 +467,7 @@ class TaskStore:
                 "SELECT payload, archived, archived_at, group_id, pinned, pinned_at FROM sources WHERE id=?",
                 (source_id,),
             ).fetchone()
+        self._notify_search("sync_source_metadata", source_id)
         return self._source_row(updated)
 
     def set_archived(self, source_id: str, archived: bool) -> None:
@@ -410,6 +480,10 @@ class TaskStore:
             )
             if not result.rowcount:
                 raise LookupError("资料源不存在或状态已改变")
+        if archived:
+            self._notify_search("delete_source", source_id)
+        else:
+            self._notify_search("rebuild_source", source_id)
 
     def purge_source_records(self, source_id: str) -> list[str]:
         """Atomically delete all database records belonging to an archived source."""
@@ -425,13 +499,17 @@ class TaskStore:
                 conn.execute(f"DELETE FROM diagnostics WHERE task_id IN ({placeholders})", batch)
             conn.execute("DELETE FROM import_tasks WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM chapter_edits WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM chapter_edit_history WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM review_schedules WHERE source_id=? AND item_type IN ('cloze','chapter')", (source_id,))
+            conn.execute("UPDATE vocabulary SET source_id=NULL, page_id=NULL WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM notes WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM reading_states WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM imported_pages WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM page_versions WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM imported_assets WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM sources WHERE id=?", (source_id,))
-            return task_ids
+        self._notify_search("delete_source", source_id)
+        return task_ids
 
     def is_archived(self, source_id):
         with self.db() as conn:
@@ -703,15 +781,70 @@ class TaskStore:
         color: str | None = None,
         tag: str | None = None,
         query: str | None = None,
+        cloze_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        return self.list_notes_filtered(
+            source_id=source_id,
+            color=color,
+            tag=tag,
+            query=query,
+            cloze_only=cloze_only,
+        )
+
+    def list_notes_filtered(
+        self,
+        *,
+        source_id: str | None = None,
+        page_id: str | None = None,
+        color: str | None = None,
+        tag: str | None = None,
+        query: str | None = None,
+        cloze_only: bool = False,
     ) -> list[dict[str, Any]]:
         if color:
             color = normalize_note_color(color)
         with self.db() as conn:
-            rows = conn.execute(
-                "SELECT * FROM notes WHERE source_id=? ORDER BY updated_at DESC",
-                (source_id,),
-            ).fetchall()
+            if source_id:
+                if page_id:
+                    rows = conn.execute(
+                        "SELECT * FROM notes WHERE source_id=? AND page_id=? ORDER BY updated_at DESC",
+                        (source_id, page_id),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM notes WHERE source_id=? ORDER BY updated_at DESC",
+                        (source_id,),
+                    ).fetchall()
+            else:
+                if page_id:
+                    rows = conn.execute(
+                        """SELECT n.*
+                           FROM notes n
+                           JOIN sources s ON s.id = n.source_id
+                           WHERE s.archived = 0
+                             AND n.page_id = ?
+                             AND NOT EXISTS (
+                               SELECT 1 FROM chapter_edits ce
+                               WHERE ce.source_id = n.source_id AND ce.id = n.page_id AND ce.deleted = 1
+                             )
+                           ORDER BY n.updated_at DESC""",
+                        (page_id,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """SELECT n.*
+                           FROM notes n
+                           JOIN sources s ON s.id = n.source_id
+                           WHERE s.archived = 0
+                             AND NOT EXISTS (
+                               SELECT 1 FROM chapter_edits ce
+                               WHERE ce.source_id = n.source_id AND ce.id = n.page_id AND ce.deleted = 1
+                             )
+                           ORDER BY n.updated_at DESC"""
+                    ).fetchall()
         notes = [self._note_row(row) for row in rows]
+        if cloze_only:
+            notes = [n for n in notes if n["cloze"]]
         if color:
             notes = [n for n in notes if n["color"] == color]
         if tag:
@@ -751,7 +884,7 @@ class TaskStore:
             raise ValueError("选区位置无效")
         return json.dumps({k: anchor[k] for k in ("start", "exact", "prefix", "suffix")}, ensure_ascii=False)
 
-    def save_note(self, note: dict[str, Any]) -> dict[str, Any]:
+    def save_note(self, note: dict[str, Any], *, allow_anchor_merge: bool = True) -> dict[str, Any]:
         anchor = note.get("anchor")
         encoded = self._encode_anchor(anchor)
         content = note.get("content", "")
@@ -778,7 +911,11 @@ class TaskStore:
                     "SELECT id,created_at,color,style,tags,cloze FROM notes WHERE source_id=? AND page_id=? AND anchor=?",
                     (note["source_id"], note["page_id"], encoded),
                 ).fetchone()
-                if existing:
+                if existing and existing["id"] != note["id"]:
+                    if not allow_anchor_merge:
+                        raise NoteConflict("目标选区已存在其他批注，请调整划选范围或先处理已有批注。")
+                    note = {**note, "id": existing["id"], "created_at": existing["created_at"]}
+                elif existing:
                     note = {**note, "id": existing["id"], "created_at": existing["created_at"]}
             prev = existing or saved
             color = normalize_note_color(
@@ -827,8 +964,15 @@ class TaskStore:
                     cloze,
                 ),
             )
+            if not cloze:
+                conn.execute(
+                    "DELETE FROM review_schedules WHERE item_type='cloze' AND item_id=?",
+                    (note["id"],),
+                )
             row = conn.execute("SELECT * FROM notes WHERE id=?", (note["id"],)).fetchone()
-            return self._note_row(row)
+            saved_note = self._note_row(row)
+        self._notify_search("sync_note", saved_note["id"])
+        return saved_note
 
     def update_note(self, note_id: str, changes: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
@@ -856,11 +1000,13 @@ class TaskStore:
                     "created_at": current["created_at"],
                     "updated_at": changes.get("updated_at") or utc_now(),
                 }
-            return self.save_note(merged)
+            return self.save_note(merged, allow_anchor_merge=False)
 
     def delete_note(self, note_id: str) -> None:
         with self.lock, self.db() as conn:
+            conn.execute("DELETE FROM review_schedules WHERE item_type='cloze' AND item_id=?", (note_id,))
             conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
+        self._notify_search("delete_note", note_id)
 
     def get_meta(self, key: str, default: str | None = None) -> str | None:
         with self.db() as conn:

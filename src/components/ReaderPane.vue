@@ -4,7 +4,7 @@ import type { ContentPage, ImportTask, NoteColor, NoteStyle, SelectionNote, Sour
 import type { DictionarySettings, ObjectAnnotateSettings } from '../composables/useTheme'
 import { useLivePreview } from '../composables/useLivePreview'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
-import type { Passage } from '../lib/selectionAnchor'
+import type { AnchorStatus, Passage } from '../lib/selectionAnchor'
 import { adjacentChapters, type TocItem } from '../lib/chapterTree'
 import AnnotatedSnapshot from './AnnotatedSnapshot.vue'
 import AppIcon from './AppIcon.vue'
@@ -28,6 +28,8 @@ const props = defineProps<{
   dictionary?: DictionarySettings
   importingChapter?: boolean
   chapterImportStatus?: string
+  reanchoringNote?: SelectionNote | null
+  anchorStatuses?: Record<string, AnchorStatus>
   followLink: (url: URL, body: HTMLElement) => boolean
 }>()
 
@@ -39,13 +41,18 @@ const emit = defineEmits<{
   'clear-notes': [notes: SelectionNote[]]
   'quote-to-note': [markdown: string]
   'append-to-note': [markdown: string]
+  'vocab-change': []
   'open-note': [note: SelectionNote]
   'toc-change': [items: TocItem[]]
   'snapshot-ready': [pageId: string, body: HTMLElement]
   'variant-change': [payload: { active: string; options: string[]; noteVariants: Record<string, string> }]
+  'anchor-status-change': [statuses: Record<string, AnchorStatus>]
+  'reanchor-select': [payload: { note: SelectionNote; passage: Passage }]
+  'cancel-reanchor': []
   'select-page': [page: ContentPage]
   'toggle-bookmark': []
   'toggle-review': []
+  'open-history': []
   'mark-done': []
   'new-chapter': []
   'import-chapter': []
@@ -63,8 +70,12 @@ const selfTestMode = ref(false)
 const revealedClozeIds = ref<Set<string>>(new Set())
 
 const clozeNotes = computed(() => props.notes.filter(n => n.cloze))
-const clozeCount = computed(() => clozeNotes.value.length)
-const revealedCount = computed(() => clozeNotes.value.filter(n => revealedClozeIds.value.has(n.id)).length)
+const activeClozeNotes = computed(() =>
+  clozeNotes.value.filter(n => props.anchorStatuses?.[n.id] !== 'orphaned'),
+)
+const orphanedClozeCount = computed(() => clozeNotes.value.length - activeClozeNotes.value.length)
+const clozeCount = computed(() => activeClozeNotes.value.length)
+const revealedCount = computed(() => activeClozeNotes.value.filter(n => revealedClozeIds.value.has(n.id)).length)
 
 watch(
   () => props.page?.id,
@@ -74,7 +85,7 @@ watch(
   },
 )
 
-watch(clozeNotes, list => {
+watch(activeClozeNotes, list => {
   const valid = new Set(list.map(n => n.id))
   const next = new Set(Array.from(revealedClozeIds.value).filter(id => valid.has(id)))
   if (next.size !== revealedClozeIds.value.size) {
@@ -86,6 +97,7 @@ watch(clozeNotes, list => {
 })
 
 function toggleSelfTestMode() {
+  if (!clozeCount.value) return
   selfTestMode.value = !selfTestMode.value
   revealedClozeIds.value = new Set()
 }
@@ -98,7 +110,7 @@ function toggleClozeReveal(noteId: string) {
 }
 
 function revealAllCloze() {
-  revealedClozeIds.value = new Set(clozeNotes.value.map(n => n.id))
+  revealedClozeIds.value = new Set(activeClozeNotes.value.map(n => n.id))
 }
 
 function hideAllCloze() {
@@ -147,14 +159,20 @@ const retryableTask = computed(() => props.task && props.source?.homepage && can
 const { livePage, liveLoading, liveError, previewUrl, retryPreview, followLiveLink } =
   useLivePreview(props, taskError)
 
-function scrollToNote(note: SelectionNote) {
-  snapshotRef.value?.scrollToNote(note)
+function scrollToNote(note: SelectionNote): boolean {
+  return snapshotRef.value?.scrollToNote(note) ?? false
 }
 function scrollToHeading(id: string) {
   snapshotRef.value?.scrollToHeading(id)
 }
+function highlightSearchTerm(query: string, snippet?: string) {
+  snapshotRef.value?.highlightSearchTerm(query, snippet)
+}
+function getSnapshotEl(): HTMLElement | undefined {
+  return snapshotRef.value?.getBodyEl()
+}
 
-defineExpose({ scrollToNote, scrollToHeading })
+defineExpose({ scrollToNote, scrollToHeading, highlightSearchTerm, getSnapshotEl })
 </script>
 <template>
   <div class="reading-progress-bar" aria-hidden="true">
@@ -221,10 +239,23 @@ defineExpose({ scrollToNote, scrollToHeading })
             <AppIcon name="flag" :size="13" />
             <span>{{ reviewFlag ? '待复习' : '标记复习' }}</span>
           </button>
+          <button
+            v-if="(page.historyCount ?? 0) > 0"
+            type="button"
+            class="chapter-pill-btn is-history"
+            title="查看本章编辑历史并支持一键回滚"
+            @click="emit('open-history')"
+          >
+            <AppIcon name="rotate-ccw" :size="13" />
+            <span>历史 ({{ page.historyCount }})</span>
+          </button>
+          <span v-if="orphanedClozeCount > 0" class="cloze-orphan-hint" role="status">
+            另有 {{ orphanedClozeCount }} 处挖空原文已变更
+          </span>
         </div>
       </div>
 
-      <div v-if="clozeCount > 0" class="cloze-sticky-dock">
+      <div v-if="clozeCount > 0 && !reanchoringNote" class="cloze-sticky-dock">
         <div
           class="cloze-control-bar"
           :class="{ 'is-active': selfTestMode }"
@@ -232,6 +263,7 @@ defineExpose({ scrollToNote, scrollToHeading })
           aria-label="挖空自测控制"
         >
           <button
+            v-if="clozeCount > 0"
             type="button"
             class="chapter-pill-btn is-cloze-toggle"
             :class="{ active: selfTestMode }"
@@ -242,7 +274,7 @@ defineExpose({ scrollToNote, scrollToHeading })
             <AppIcon :name="selfTestMode ? 'eye' : 'eye-off'" :size="13" />
             <span>{{ selfTestMode ? '退出自测' : `自测模式 (${clozeCount})` }}</span>
           </button>
-          <template v-if="selfTestMode">
+          <template v-if="selfTestMode && clozeCount > 0">
             <span class="cloze-progress-pill" role="status">
               已揭晓 {{ revealedCount }} / {{ clozeCount }}
             </span>
@@ -272,6 +304,7 @@ defineExpose({ scrollToNote, scrollToHeading })
       <AnnotatedSnapshot
         v-else
         ref="snapshotRef"
+        :source-id="source?.id ?? null"
         :title="page.title"
         :page="page"
         :pages="pages"
@@ -282,6 +315,7 @@ defineExpose({ scrollToNote, scrollToHeading })
         :dictionary="dictionary"
         :self-test-mode="selfTestMode"
         :revealed-cloze-ids="revealedClozeIds"
+        :reanchoring-note="reanchoringNote"
         :follow-link="followLink"
         @snapshot-ready="(id, body) => emit('snapshot-ready', id, body)"
         @annotate="emit('annotate', $event)"
@@ -291,10 +325,14 @@ defineExpose({ scrollToNote, scrollToHeading })
         @clear-notes="emit('clear-notes', $event)"
         @quote-to-note="emit('quote-to-note', $event)"
         @append-to-note="emit('append-to-note', $event)"
+        @vocab-change="emit('vocab-change')"
         @open-note="emit('open-note', $event)"
         @toggle-cloze-reveal="toggleClozeReveal"
         @toc-change="emit('toc-change', $event)"
         @variant-change="emit('variant-change', $event)"
+        @anchor-status-change="emit('anchor-status-change', $event)"
+        @reanchor-select="emit('reanchor-select', $event)"
+        @cancel-reanchor="emit('cancel-reanchor')"
       />
       <p v-if="!reading && !html" class="companion-empty">尚未加载本页快照，可以点击顶部「编辑章节」开始撰写。</p>
 

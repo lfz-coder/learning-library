@@ -6,6 +6,7 @@ import json
 import os
 import select
 import socket
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,10 +22,20 @@ from .asset_upload import (
     parse_multipart_upload,
     save_source_asset,
 )
+from .backup import (
+    build_backup_payload,
+    create_backup_zip,
+    get_max_backup_bytes,
+    restore_backup_json,
+    restore_backup_zip,
+)
 from .chapters import ChapterConflict, Chapters
+from .media_gc import clean_orphan_media, scan_orphan_media
+from .models import ACTIVE_IMPORT_STATUSES, SourceConfig
 from .convert_formats import MAX_UPLOAD_BYTES, capabilities, formats_payload
 from .convert_jobs import ConvertJobError, ConvertJobService
 from .dictionary import DictionaryService
+from .review_service import ReviewService
 from .exporter import (
     export_chapter_markdown,
     export_source_markdown,
@@ -54,7 +65,7 @@ from .mcp_server import (
     handle_mcp_jsonrpc,
     list_tool_descriptors_for_ui,
 )
-from .models import SourceConfig
+from .search_index import SearchIndex
 from .task_store import (
     NoteConflict,
     TaskStore,
@@ -76,6 +87,9 @@ FILE_IMPORTS = FileImportService(STORE, ROOT, IMPORTS)
 CONVERT_JOBS = ConvertJobService()
 TRASH_CLEANER = TrashCleaner(STORE, CHAPTERS, IMPORTS)
 DICTIONARY = DictionaryService(DATA)
+REVIEW = ReviewService(STORE, CHAPTERS, DICTIONARY)
+SEARCH = SearchIndex(STORE, CHAPTERS, ROOT)
+STORE.search_index = SEARCH
 METRICS = {"requests": 0}
 # A 50 MB file is ~67 MB of base64, so the JSON envelope gets a little headroom.
 MAX_JSON_BYTES = int(MAX_UPLOAD_BYTES * 4 / 3) + 1024 * 1024
@@ -269,7 +283,16 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
         record_mcp_call(STORE)
-        rt = McpRuntime(STORE, CHAPTERS, IMPORTS, ROOT)
+        active_search = STORE.search_index if getattr(STORE, "search_index", None) is not None else (SEARCH if SEARCH.store is STORE else None)
+        rt = McpRuntime(
+            STORE,
+            CHAPTERS,
+            IMPORTS,
+            ROOT,
+            search=active_search,
+            dictionary=DICTIONARY,
+            review=self._review_service(),
+        )
         status, resp_payload = handle_mcp_jsonrpc(rt, rpc_payload)
         self.send_json(status, resp_payload, extra_headers=cors)
         return True
@@ -480,10 +503,121 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
         return True
 
+    def _review_service(self) -> ReviewService:
+        if REVIEW.store is STORE and REVIEW.chapters is CHAPTERS and REVIEW.dictionary is DICTIONARY:
+            return REVIEW
+        return ReviewService(STORE, CHAPTERS, DICTIONARY)
+
+    def handle_review(self, method: str) -> bool:
+        path_only, _, query = self.path.partition("?")
+        if not (path_only.startswith("/api/review") or path_only.startswith("/api/vocabulary")):
+            return False
+        params = dict(parse_qsl(query))
+        review = self._review_service()
+        try:
+            if path_only == "/api/review/summary" and method == "GET":
+                source_id = params.get("sourceId") or params.get("source_id") or None
+                self.send_json(200, review.get_summary(source_id=source_id))
+                return True
+            if path_only == "/api/review/queue" and method == "GET":
+                source_id = params.get("sourceId") or params.get("source_id") or None
+                types_raw = params.get("types") or None
+                due_raw = (params.get("dueOnly") or params.get("due_only") or "1").strip().lower()
+                due_only = due_raw not in ("0", "false", "no")
+                limit_raw = params.get("limit")
+                limit = int(limit_raw) if limit_raw not in (None, "") else 50
+                self.send_json(
+                    200,
+                    review.list_queue(
+                        source_id=source_id,
+                        types=types_raw,
+                        due_only=due_only,
+                        limit=limit,
+                    ),
+                )
+                return True
+            if path_only == "/api/review/submit" and method == "POST":
+                data = self.read_json()
+                item_type = data.get("itemType") or data.get("item_type") or ""
+                item_id = data.get("itemId") or data.get("item_id") or ""
+                rating = data.get("rating") or ""
+                self.send_json(200, review.submit_review(item_type, item_id, rating))
+                return True
+            if path_only == "/api/review/reset" and method == "POST":
+                data = self.read_json()
+                item_type = data.get("itemType") or data.get("item_type") or ""
+                item_id = data.get("itemId") or data.get("item_id") or ""
+                self.send_json(200, review.reset_review(item_type, item_id))
+                return True
+
+            if path_only == "/api/vocabulary/status" and method == "GET":
+                word = params.get("word") or params.get("q") or ""
+                self.send_json(200, review.lookup_status(word))
+                return True
+            if path_only == "/api/vocabulary" and method == "GET":
+                q = params.get("q") or params.get("query") or None
+                source_id = params.get("sourceId") or params.get("source_id") or None
+                mastered_raw = (params.get("mastered") or "").strip().lower()
+                mastered: bool | None = None
+                if mastered_raw in ("1", "true", "yes"):
+                    mastered = True
+                elif mastered_raw in ("0", "false", "no"):
+                    mastered = False
+                limit_raw = params.get("limit")
+                limit = int(limit_raw) if limit_raw not in (None, "") else 200
+                self.send_json(
+                    200,
+                    review.list_vocabulary(
+                        query=q,
+                        source_id=source_id,
+                        mastered=mastered,
+                        limit=limit,
+                    ),
+                )
+                return True
+            if path_only == "/api/vocabulary" and method == "POST":
+                data = self.read_json()
+                res = review.save_vocabulary(
+                    data.get("word"),
+                    phonetic=data.get("phonetic"),
+                    meanings=data.get("meanings"),
+                    tags=data.get("tags"),
+                    lemma=data.get("lemma"),
+                    lemma_hint=data.get("lemmaHint") if "lemmaHint" in data else data.get("lemma_hint"),
+                    source_id=data.get("sourceId") if "sourceId" in data else data.get("source_id"),
+                    page_id=data.get("pageId") if "pageId" in data else data.get("page_id"),
+                    page_title=data.get("pageTitle") if "pageTitle" in data else data.get("page_title"),
+                    context_snippet=data.get("contextSnippet") if "contextSnippet" in data else data.get("context_snippet"),
+                    note=data.get("note"),
+                    mastered=data.get("mastered"),
+                )
+                self.send_json(201 if res["created"] else 200, res)
+                return True
+            if path_only.startswith("/api/vocabulary/"):
+                vocab_id = unquote(path_only.removeprefix("/api/vocabulary/")).strip()
+                if not vocab_id or "/" in vocab_id:
+                    return False
+                if method == "PUT":
+                    data = self.read_json()
+                    self.send_json(200, review.update_vocabulary(vocab_id, data))
+                    return True
+                if method == "DELETE":
+                    self.send_json(200, review.delete_vocabulary(vocab_id=vocab_id))
+                    return True
+            return False
+        except LookupError as exc:
+            self.send_json(404, {"error": str(exc)})
+            return True
+        except (KeyError, TypeError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+            return True
+
     def do_POST(self) -> None:
         if self.handle_mcp_endpoint("POST"):
             return
         if self.handle_mcp_admin("POST"):
+            return
+        if self.handle_review("POST"):
             return
         if self.handle_import("POST"):
             return
@@ -495,147 +629,29 @@ class Handler(BaseHTTPRequestHandler):
             return
         if manage(self, "POST", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
+        if self.path.partition("?")[0] == "/api/backup/restore":
+            self._handle_backup_restore()
+            return
+        if self.path.partition("?")[0] == "/api/storage/orphans/clean":
+            try:
+                data = self.read_json()
+                active_ids = {t.source_id for t in STORE.recover() if t.status in ACTIVE_IMPORT_STATUSES}
+                result = clean_orphan_media(
+                    STORE,
+                    ROOT,
+                    data.get("relPaths"),
+                    active_import_source_ids=active_ids,
+                )
+                self.send_json(200, result)
+            except PayloadTooLarge as exc:
+                self.send_json(413, {"error": str(exc)})
+            except (KeyError, TypeError, ValueError) as exc:
+                self.send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
         try:
             data = self.read_json()
-            if self.path == "/api/backup/restore":
-                if not isinstance(data, dict) or not any(
-                    k in data for k in ("sourceGroups", "sources", "archivedSources", "chapterEdits", "readingStates", "notes")
-                ):
-                    return self.send_json(400, {"error": "备份文件格式无效"})
-                counts = {"groups": 0, "sources": 0, "chapters": 0, "states": 0, "notes": 0}
-                now = utc_now()
-                with STORE.lock, STORE.db() as conn:
-                    for grp in data.get("sourceGroups") or []:
-                        if not isinstance(grp, dict) or not grp.get("id") or not isinstance(grp.get("name"), str) or not grp["name"].strip():
-                            continue
-                        conn.execute(
-                            """INSERT INTO source_groups(id,name,sort_order,created_at,updated_at) VALUES(?,?,?,?,?)
-                               ON CONFLICT(id) DO UPDATE SET name=excluded.name,sort_order=excluded.sort_order,updated_at=excluded.updated_at""",
-                            (
-                                str(grp["id"]),
-                                grp["name"].strip()[:40],
-                                int(grp.get("sortOrder") if grp.get("sortOrder") is not None else (grp.get("sort_order") or 0)),
-                                grp.get("createdAt") or grp.get("created_at") or now,
-                                grp.get("updatedAt") or grp.get("updated_at") or now,
-                            ),
-                        )
-                        counts["groups"] += 1
-                    valid_group_ids = {r[0] for r in conn.execute("SELECT id FROM source_groups").fetchall()}
-                    for archived_flag, key in ((0, "sources"), (1, "archivedSources")):
-                        for src in data.get(key) or []:
-                            if not isinstance(src, dict) or not src.get("id") or not src.get("name"):
-                                continue
-                            clean = {
-                                k: v for k, v in src.items()
-                                if k not in ("imported", "archivedAt", "archived_at", "diskBytes", "retentionDays", "groupId", "group_id", "pinned", "pinnedAt", "pinned_at")
-                            }
-                            archived_at = (src.get("archivedAt") or src.get("archived_at") or now) if archived_flag else None
-                            raw_group_id = src.get("groupId") if "groupId" in src else src.get("group_id")
-                            group_id = raw_group_id if isinstance(raw_group_id, str) and raw_group_id in valid_group_ids else None
-                            pinned_flag = int(bool(src.get("pinned", 0)))
-                            pinned_at = (src.get("pinnedAt") or src.get("pinned_at") or now) if pinned_flag else None
-                            conn.execute(
-                                """INSERT INTO sources(id,payload,created_at,updated_at,archived,archived_at,group_id,pinned,pinned_at) VALUES(?,?,?,?,?,?,?,?,?)
-                                   ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,
-                                     archived=excluded.archived,archived_at=excluded.archived_at,
-                                     group_id=excluded.group_id,pinned=excluded.pinned,pinned_at=excluded.pinned_at""",
-                                (
-                                    clean["id"],
-                                    json.dumps(clean, ensure_ascii=False),
-                                    clean.get("createdAt") or now,
-                                    clean.get("updatedAt") or now,
-                                    archived_flag,
-                                    archived_at,
-                                    group_id,
-                                    pinned_flag,
-                                    pinned_at,
-                                ),
-                            )
-                            counts["sources"] += 1
-                    for ch in data.get("chapterEdits") or []:
-                        if not isinstance(ch, dict) or not ch.get("source_id") or not ch.get("id"):
-                            continue
-                        deleted_flag = int(bool(ch.get("deleted", 0)))
-                        deleted_at = (ch.get("deleted_at") or ch.get("deletedAt") or now) if deleted_flag else None
-                        conn.execute(
-                            """INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,deleted_at,revision,sort_order)
-                               VALUES(?,?,?,?,?,?,?,?,?)
-                               ON CONFLICT(source_id,id) DO UPDATE SET
-                                 title=excluded.title,parent_id=excluded.parent_id,body=excluded.body,
-                                 deleted=excluded.deleted,deleted_at=excluded.deleted_at,
-                                 revision=MAX(chapter_edits.revision,excluded.revision),
-                                 sort_order=COALESCE(excluded.sort_order,chapter_edits.sort_order)""",
-                            (
-                                ch["source_id"], ch["id"], ch.get("title") or "未命名章节", ch.get("parent_id"),
-                                ch.get("body"), deleted_flag, deleted_at, int(ch.get("revision") or 1), ch.get("sort_order"),
-                            ),
-                        )
-                        counts["chapters"] += 1
-                    for st in data.get("readingStates") or []:
-                        if not isinstance(st, dict) or not st.get("source_id") or not st.get("page_id"):
-                            continue
-                        bookmarked = int(bool(st.get("bookmarked", 0)))
-                        review_flag = int(bool(st.get("review_flag", 0)))
-                        conn.execute(
-                            """INSERT INTO reading_states(source_id,page_id,note,progress,bookmarked,review_flag)
-                               VALUES(?,?,?,?,?,?)
-                               ON CONFLICT(source_id,page_id) DO UPDATE SET
-                                 note=excluded.note,progress=excluded.progress,
-                                 bookmarked=excluded.bookmarked,review_flag=excluded.review_flag""",
-                            (
-                                st["source_id"],
-                                st["page_id"],
-                                st.get("note") or "",
-                                int(st.get("progress") or 0),
-                                bookmarked,
-                                review_flag,
-                            ),
-                        )
-                        counts["states"] += 1
-                    for note in data.get("notes") or []:
-                        if not isinstance(note, dict) or not note.get("id") or not note.get("source_id") or not note.get("page_id"):
-                            continue
-                        anchor = note.get("anchor")
-                        if isinstance(anchor, dict):
-                            try:
-                                anchor = STORE._encode_anchor(anchor)
-                            except ValueError:
-                                anchor = json.dumps(anchor, ensure_ascii=False)
-                        try:
-                            color = normalize_note_color(note.get("color"))
-                        except ValueError:
-                            color = "amber"
-                        try:
-                            style = normalize_note_style(note.get("style"))
-                        except ValueError:
-                            style = "highlight"
-                        try:
-                            tags_json = json.dumps(normalize_note_tags(note.get("tags")), ensure_ascii=False)
-                        except ValueError:
-                            tags_json = "[]"
-                        cloze = int(bool(note.get("cloze", 0)))
-                        conn.execute(
-                            """INSERT OR REPLACE INTO notes(id,source_id,page_id,page_title,quote,content,anchor,color,style,tags,cloze,created_at,updated_at)
-                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                            (
-                                note["id"],
-                                note["source_id"],
-                                note["page_id"],
-                                note.get("page_title") or "",
-                                note.get("quote") or "",
-                                note.get("content") or "",
-                                anchor,
-                                color,
-                                style,
-                                tags_json,
-                                cloze,
-                                note.get("created_at") or now,
-                                note.get("updated_at") or now,
-                            ),
-                        )
-                        counts["notes"] += 1
-                invalidate_source_frameworks_cache()
-                return self.send_json(200, {"restored": counts})
             if self.path == "/api/media":
                 raw = data["data"]
                 if not isinstance(raw, str) or not raw.strip():
@@ -675,6 +691,54 @@ class Handler(BaseHTTPRequestHandler):
         except (ChapterConflict, NoteConflict) as exc:
             self.send_json(409, {"error":str(exc)})
         except (KeyError, TypeError, ValueError, base64.binascii.Error) as exc:
+            self.send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            self.send_json(500, {"error": str(exc)})
+
+    def _handle_backup_restore(self) -> None:
+        content_type = (self.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        is_zip = content_type in ("application/zip", "application/x-zip-compressed", "application/octet-stream")
+        try:
+            if is_zip:
+                max_bytes = get_max_backup_bytes()
+                try:
+                    length = int(self.headers.get("content-length", "0") or 0)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("无效的 Content-Length") from exc
+                if length <= 0:
+                    raise ValueError("上传的备份文件不能为空")
+                if length > max_bytes:
+                    raise PayloadTooLarge(f"备份文件超过 {max_bytes // (1024 * 1024)}MB 上限")
+                fd, tmp_name = tempfile.mkstemp(prefix="ll-restore-upload-", suffix=".zip")
+                os.close(fd)
+                tmp_path = Path(tmp_name)
+                try:
+                    remaining = length
+                    with tmp_path.open("wb") as out:
+                        while remaining > 0:
+                            chunk = self.rfile.read(min(256 * 1024, remaining))
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            remaining -= len(chunk)
+                    if remaining > 0:
+                        raise ValueError("备份上传中断，文件不完整")
+                    result = restore_backup_zip(STORE, ROOT, tmp_path)
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+            else:
+                data = self.read_json()
+                counts = restore_backup_json(STORE, data)
+                result = {"restored": counts}
+
+            invalidate_source_frameworks_cache()
+            active_search = STORE.search_index if getattr(STORE, "search_index", None) is not None else (SEARCH if SEARCH.store is STORE else None)
+            if active_search is not None:
+                active_search.rebuild_all()
+            self.send_json(200, result)
+        except PayloadTooLarge as exc:
+            self.send_json(413, {"error": str(exc)})
+        except (KeyError, TypeError, ValueError) as exc:
             self.send_json(400, {"error": str(exc)})
         except Exception as exc:
             self.send_json(500, {"error": str(exc)})
@@ -741,11 +805,55 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return False
 
+    def handle_search(self, method: str) -> bool:
+        path_only, _, query = self.path.partition("?")
+        if path_only not in ("/api/search", "/api/search/status"):
+            return False
+        if method != "GET":
+            self.send_json(405, {"error": "Method Not Allowed"})
+            return True
+        active_search = STORE.search_index if getattr(STORE, "search_index", None) is not None else (
+            SEARCH if SEARCH.store is STORE else SearchIndex(STORE, CHAPTERS, ROOT)
+        )
+        if path_only == "/api/search/status":
+            self.send_json(200, active_search.status())
+            return True
+        params = dict(parse_qsl(query))
+        q = params.get("q") or ""
+        types_raw = params.get("types") or None
+        source_id = params.get("sourceId") or params.get("source_id") or None
+        group_id = params.get("groupId") or params.get("group_id") or None
+        cloze_raw = (params.get("clozeOnly") or params.get("cloze_only") or "").strip().lower()
+        cloze_only = cloze_raw in ("1", "true", "yes")
+        tag = params.get("tag") or None
+        color = params.get("color") or None
+        limit_raw = params.get("limit")
+        try:
+            limit = int(limit_raw) if limit_raw not in (None, "") else 30
+            result = active_search.search(
+                q,
+                types=types_raw,
+                source_id=source_id,
+                group_id=group_id,
+                cloze_only=cloze_only,
+                tag=tag,
+                color=color,
+                limit=limit,
+            )
+            self.send_json(200, result)
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+        return True
+
     def do_GET(self) -> None:
         METRICS["requests"] += 1
         if self.handle_mcp_endpoint("GET"):
             return
         if self.handle_mcp_admin("GET"):
+            return
+        if self.handle_search("GET"):
+            return
+        if self.handle_review("GET"):
             return
         if self.handle_dictionary("GET"):
             return
@@ -848,26 +956,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, [{**s, "imported": has_local_copy(s["id"])} for s in STORE.list_sources()])
             return
         if path_only == "/api/backup":
-            with STORE.lock, STORE.db() as conn:
-                group_rows = conn.execute(
-                    "SELECT id, name, sort_order, created_at, updated_at FROM source_groups ORDER BY sort_order ASC, created_at ASC"
-                ).fetchall()
-                active_rows = conn.execute(
-                    "SELECT payload, archived_at, group_id, pinned, pinned_at FROM sources WHERE archived=0 ORDER BY created_at"
-                ).fetchall()
-                archived_rows = conn.execute(
-                    "SELECT payload, archived_at, group_id, pinned, pinned_at FROM sources WHERE archived=1 ORDER BY created_at"
-                ).fetchall()
-                payload = {
-                    "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "sourceGroups": [STORE._group_row(r) for r in group_rows],
-                    "sources": [STORE._source_row(r, include_archived_at=False) for r in active_rows],
-                    "archivedSources": [STORE._source_row(r, include_archived_at=True) for r in archived_rows],
-                    "chapterEdits": [dict(r) for r in conn.execute("SELECT * FROM chapter_edits").fetchall()],
-                    "readingStates": [dict(r) for r in conn.execute("SELECT * FROM reading_states").fetchall()],
-                    "notes": [dict(r) for r in conn.execute("SELECT * FROM notes").fetchall()],
-                }
-            self.send_json(200, payload)
+            params = dict(parse_qsl(query))
+            fmt = (params.get("format") or "json").strip().lower()
+            if fmt == "zip":
+                tmp_path: Path | None = None
+                try:
+                    tmp_path, filename, _meta = create_backup_zip(STORE, ROOT)
+                    self.send_file(tmp_path, "application/zip", filename)
+                except Exception as exc:
+                    self.send_json(500, {"error": f"打包完整备份失败：{exc}"})
+                finally:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+                return
+            self.send_json(200, build_backup_payload(STORE))
+            return
+        if path_only == "/api/storage/orphans":
+            active_ids = {t.source_id for t in STORE.recover() if t.status in ACTIVE_IMPORT_STATUSES}
+            self.send_json(200, scan_orphan_media(STORE, ROOT, active_import_source_ids=active_ids))
             return
         if self.path.startswith("/api/notes"):
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
@@ -882,6 +988,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(404, {"error": "Not found"})
 
     def do_DELETE(self) -> None:
+        if self.handle_review("DELETE"):
+            return
         if self.handle_import("DELETE"):
             return
         if self.handle_convert("DELETE"):
@@ -902,6 +1010,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self) -> None:
         if self.handle_mcp_admin("PUT"):
+            return
+        if self.handle_review("PUT"):
             return
         if self.handle_import("PUT"):
             return
@@ -938,5 +1048,6 @@ if __name__ == "__main__":
     TRASH_CLEANER.run_once(force=True)
     TRASH_CLEANER.start_background()
     IMPORTS.start_workers()
+    SEARCH.ensure_ready_background()
     print(f"Listening on http://127.0.0.1:{http.server_port}", flush=True)
     http.serve_forever()

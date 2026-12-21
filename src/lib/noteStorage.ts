@@ -1,4 +1,4 @@
-import type { NoteColor, NoteStyle, SelectionNote } from '../types/library'
+import type { NoteColor, NoteStyle, SelectionAnchor, SelectionNote } from '../types/library'
 import { normalizeColor, normalizeStyle, normalizeTags } from './noteMeta'
 
 const KEY = 'learning-library:selection-notes'
@@ -88,6 +88,8 @@ export async function updateSyncedNote(
   id: string,
   patch: Partial<{
     content: string
+    quote: string
+    anchor: SelectionAnchor
     color: NoteColor
     style: NoteStyle
     tags: string[]

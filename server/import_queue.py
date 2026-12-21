@@ -218,6 +218,7 @@ class ImportQueue:
                     task.status, task.progress, task.message = "succeeded", 100, "导入完成"
                     task.error, task.finished_at = None, utc_now()
                     self._save(task)
+                    self.store._notify_search("rebuild_source", source.id)
                     return
                 task.attempt += 1
                 task.progress = min(task.progress, 99)
@@ -383,6 +384,7 @@ class ImportQueue:
             crawler.run(adapter_for(source.homepage, source.crawlPattern, source.adapter))
         except Exception as exc:
             failure = str(exc) or type(exc).__name__
+        succeeded = False
         with self.lock:
             if event.is_set():
                 task.status, task.message = "cancelled", "已取消"
@@ -391,9 +393,12 @@ class ImportQueue:
                 self.store.add_diagnostic(task.task_id, "error", "import_failed", failure, {"sourceId": source.id})
             else:
                 task.status, task.progress, task.message = "succeeded", 100, "导入完成"
+                succeeded = True
             task.finished_at = utc_now()
             self._save(task)
             del self._active[source.id]
+        if succeeded:
+            self.store._notify_search("rebuild_source", source.id)
 
     def run_next(self) -> None:
         job = self._work.take()

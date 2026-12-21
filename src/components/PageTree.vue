@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ContentPage } from '../types/library'
-import { ancestorIds, buildTreeRows } from '../lib/chapterTree'
+import { ancestorIds, buildTreeRows, resolveParentMap } from '../lib/chapterTree'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
@@ -20,11 +20,214 @@ const emit = defineEmits<{
   'add-child': [page: ContentPage]
   edit: [page: ContentPage]
   remove: [page: ContentPage]
+  reorder: [payload: { pageId: string; parentId: string | null; siblingIds: string[] }]
 }>()
 
+const DRAG_MIME = 'application/x-learning-chapter-id'
 const navRef = ref<HTMLElement>()
 const collapsed = ref(new Set<string>())
 const rows = computed(() => buildTreeRows(props.pages, collapsed.value, !!props.searching))
+const dragEnabled = computed(() => !props.searching && !props.loading)
+
+type DropZone = 'before' | 'inside' | 'after'
+const draggedId = ref<string | null>(null)
+const dropTarget = ref<{ id: string; zone: DropZone } | null>(null)
+let autoExpandTimer: number | undefined
+let autoExpandId: string | null = null
+let edgeScrollRaf = 0
+let edgeScrollDelta = 0
+
+function clearAutoExpand() {
+  if (autoExpandTimer !== undefined) {
+    window.clearTimeout(autoExpandTimer)
+    autoExpandTimer = undefined
+  }
+  autoExpandId = null
+}
+
+function stopEdgeScroll() {
+  edgeScrollDelta = 0
+  if (edgeScrollRaf) {
+    cancelAnimationFrame(edgeScrollRaf)
+    edgeScrollRaf = 0
+  }
+}
+
+function stepEdgeScroll() {
+  const nav = navRef.value
+  if (!nav || !edgeScrollDelta || !draggedId.value) {
+    stopEdgeScroll()
+    return
+  }
+  nav.scrollTop += edgeScrollDelta
+  edgeScrollRaf = requestAnimationFrame(stepEdgeScroll)
+}
+
+function updateEdgeScroll(clientY: number) {
+  const nav = navRef.value
+  if (!nav || !draggedId.value) {
+    stopEdgeScroll()
+    return
+  }
+  const rect = nav.getBoundingClientRect()
+  const edge = 32
+  if (clientY < rect.top + edge) {
+    edgeScrollDelta = -Math.max(2, Math.round(((rect.top + edge - clientY) / edge) * 9))
+  } else if (clientY > rect.bottom - edge) {
+    edgeScrollDelta = Math.max(2, Math.round(((clientY - (rect.bottom - edge)) / edge) * 9))
+  } else {
+    stopEdgeScroll()
+    return
+  }
+  if (!edgeScrollRaf) {
+    edgeScrollRaf = requestAnimationFrame(stepEdgeScroll)
+  }
+}
+
+function resetDragState() {
+  draggedId.value = null
+  dropTarget.value = null
+  clearAutoExpand()
+  stopEdgeScroll()
+}
+
+function isInvalidDropTarget(sourceId: string, targetId: string): boolean {
+  if (sourceId === targetId) return true
+  return ancestorIds(props.pages, targetId).includes(sourceId)
+}
+
+function onRowDragStart(event: DragEvent, page: ContentPage) {
+  if (!dragEnabled.value) {
+    event.preventDefault()
+    return
+  }
+  const origin = event.target as HTMLElement | null
+  if (origin?.closest('.tree-actions, .tree-toggle')) {
+    event.preventDefault()
+    return
+  }
+  draggedId.value = page.id
+  dropTarget.value = null
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData(DRAG_MIME, page.id)
+    event.dataTransfer.setData('text/plain', page.title)
+  }
+}
+
+function onRowDragOver(event: DragEvent, row: { page: ContentPage; folder: boolean; expanded: boolean }) {
+  if (!dragEnabled.value || !draggedId.value) return
+  if (isInvalidDropTarget(draggedId.value, row.page.id)) {
+    dropTarget.value = null
+    clearAutoExpand()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+    return
+  }
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  updateEdgeScroll(event.clientY)
+
+  const el = event.currentTarget as HTMLElement
+  const rect = el.getBoundingClientRect()
+  const ratio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5
+  const zone: DropZone = ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'inside'
+
+  if (!dropTarget.value || dropTarget.value.id !== row.page.id || dropTarget.value.zone !== zone) {
+    dropTarget.value = { id: row.page.id, zone }
+  }
+
+  if (zone === 'inside' && row.folder && !row.expanded) {
+    if (autoExpandId !== row.page.id) {
+      clearAutoExpand()
+      autoExpandId = row.page.id
+      autoExpandTimer = window.setTimeout(() => {
+        const next = new Set(collapsed.value)
+        next.delete(row.page.id)
+        collapsed.value = next
+        autoExpandTimer = undefined
+        autoExpandId = null
+      }, 450)
+    }
+  } else {
+    clearAutoExpand()
+  }
+}
+
+function onRowDragLeave(event: DragEvent, pageId: string) {
+  const current = event.currentTarget as HTMLElement | null
+  const related = event.relatedTarget as Node | null
+  if (current && related && current.contains(related)) return
+  if (dropTarget.value?.id === pageId) {
+    dropTarget.value = null
+  }
+  if (autoExpandId === pageId) {
+    clearAutoExpand()
+  }
+}
+
+function onRowDrop(event: DragEvent, targetPage: ContentPage) {
+  event.preventDefault()
+  const sourceId = draggedId.value || event.dataTransfer?.getData(DRAG_MIME) || null
+  const currentDrop = dropTarget.value
+  resetDragState()
+  if (!dragEnabled.value || !sourceId || !currentDrop || currentDrop.id !== targetPage.id) return
+  if (isInvalidDropTarget(sourceId, targetPage.id)) return
+
+  const parentMap = resolveParentMap(props.pages)
+  const currentParent = parentMap.get(sourceId) ?? null
+  let nextParent: string | null
+  let siblingIds: string[]
+
+  if (currentDrop.zone === 'inside') {
+    nextParent = targetPage.id
+    const existingChildren = props.pages
+      .filter(p => (parentMap.get(p.id) ?? null) === nextParent && p.id !== sourceId)
+      .map(p => p.id)
+    siblingIds = [...existingChildren, sourceId]
+    if (collapsed.value.has(targetPage.id)) {
+      const next = new Set(collapsed.value)
+      next.delete(targetPage.id)
+      collapsed.value = next
+    }
+  } else {
+    nextParent = parentMap.get(targetPage.id) ?? null
+    const siblings = props.pages
+      .filter(p => (parentMap.get(p.id) ?? null) === nextParent && p.id !== sourceId)
+      .map(p => p.id)
+    const targetIdx = siblings.indexOf(targetPage.id)
+    if (targetIdx < 0) return
+    const insertIdx = currentDrop.zone === 'before' ? targetIdx : targetIdx + 1
+    siblingIds = [...siblings.slice(0, insertIdx), sourceId, ...siblings.slice(insertIdx)]
+  }
+
+  // Skip no-op drops
+  if (nextParent === currentParent) {
+    const oldSiblings = props.pages
+      .filter(p => (parentMap.get(p.id) ?? null) === currentParent)
+      .map(p => p.id)
+    if (
+      oldSiblings.length === siblingIds.length &&
+      oldSiblings.every((id, idx) => id === siblingIds[idx])
+    ) {
+      return
+    }
+  }
+
+  emit('reorder', { pageId: sourceId, parentId: nextParent, siblingIds })
+}
+
+function onNavDragLeave(event: DragEvent) {
+  const nav = navRef.value
+  const related = event.relatedTarget as Node | null
+  if (nav && related && nav.contains(related)) return
+  dropTarget.value = null
+  clearAutoExpand()
+  stopEdgeScroll()
+}
+
+onBeforeUnmount(() => {
+  resetDragState()
+})
 
 function toggle(id: string) {
   const next = new Set(collapsed.value)
@@ -64,7 +267,7 @@ watch(
 )
 </script>
 <template>
-  <nav ref="navRef" class="tree" aria-label="资料目录">
+  <nav ref="navRef" class="tree" aria-label="资料目录" @dragleave="onNavDragLeave">
     <p v-if="loading" class="tree-empty">正在加载目录…</p>
     <div v-else-if="error" class="tree-error">
       <strong>暂时无法打开这个资料源</strong>
@@ -87,13 +290,38 @@ watch(
         :key="row.page.id"
         :data-page-id="row.page.id"
         class="tree-row"
-        :class="{ selected: selected?.id === row.page.id, folder: row.folder }"
-        :style="{ paddingLeft: (6 + row.depth * 14) + 'px' }"
+        :class="{
+          selected: selected?.id === row.page.id,
+          folder: row.folder,
+          'is-draggable': dragEnabled,
+          'is-dragging': draggedId === row.page.id,
+          'drop-before': dropTarget?.id === row.page.id && dropTarget.zone === 'before',
+          'drop-inside': dropTarget?.id === row.page.id && dropTarget.zone === 'inside',
+          'drop-after': dropTarget?.id === row.page.id && dropTarget.zone === 'after',
+        }"
+        :style="{
+          paddingLeft: (6 + row.depth * 14) + 'px',
+          '--drop-indent': (10 + row.depth * 14) + 'px',
+        }"
+        :draggable="dragEnabled"
+        @dragstart="onRowDragStart($event, row.page)"
+        @dragover="onRowDragOver($event, row)"
+        @dragleave="onRowDragLeave($event, row.page.id)"
+        @drop="onRowDrop($event, row.page)"
+        @dragend="resetDragState"
       >
+        <span
+          v-if="dropTarget?.id === row.page.id && dropTarget.zone !== 'inside'"
+          class="tree-drop-dot"
+          :class="'is-' + dropTarget.zone"
+          :style="{ left: (7 + row.depth * 14) + 'px' }"
+          aria-hidden="true"
+        />
         <button
           v-if="row.folder"
           type="button"
           class="tree-toggle"
+          draggable="false"
           :aria-label="(row.expanded ? '折叠' : '展开') + row.page.title"
           :aria-expanded="row.expanded"
           @click.stop="toggle(row.page.id)"
@@ -131,7 +359,7 @@ watch(
           />
         </span>
 
-        <div class="tree-actions">
+        <div class="tree-actions" draggable="false">
           <button
             type="button"
             class="tree-act-btn"

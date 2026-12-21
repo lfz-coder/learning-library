@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onMounted, ref, watch, watchEffect } from 'vue'
 import type { ContentPage } from '../types/library'
+import type { ViewportAnchor } from '../lib/viewportAnchor'
 import { api } from '../lib/request'
 import { chapterUrl } from '../lib/catalog'
 import { extractMarkdownSource, hasComplexRichHtml, htmlToMarkdown, renderMarkdownToHtml, wrapMarkdownSnapshot } from '../lib/markdown'
@@ -28,11 +29,14 @@ const props = defineProps<{
   html: string
   anchorPage?: ContentPage | null
   mode: 'create' | 'edit'
+  initialAnchor?: ViewportAnchor | null
+  initialFramework?: string
 }>()
 
 const emit = defineEmits<{
   saved: [id: string]
   cancel: []
+  'open-history': []
   'dirty-change': [dirty: boolean]
   'outline-change': [items: OutlineItem[]]
 }>()
@@ -61,7 +65,11 @@ const parentId = ref(
 )
 const fwDetected = initial.mode === 'rich' ? detectChapterFrameworks(initial.content) : { frameworks: [], defaultFramework: '' }
 const chapterFrameworks = ref<string[]>(fwDetected.frameworks)
-const activeFramework = ref<string>(fwDetected.defaultFramework)
+const activeFramework = ref<string>(
+  props.initialFramework && fwDetected.frameworks.includes(props.initialFramework)
+    ? props.initialFramework
+    : fwDetected.defaultFramework,
+)
 const fullRichBacking = ref<string>(initial.mode === 'rich' ? initial.content : '')
 let slotOriginals = new Map<string, string>()
 
@@ -82,6 +90,7 @@ const saving = ref(false)
 const error = ref('')
 
 const mdInput = ref<InstanceType<typeof MarkdownCodeEditor>>()
+const richEditorRef = ref<InstanceType<typeof ChapterBodyEditor>>()
 const previewEl = ref<HTMLElement>()
 const dictRef = ref<InstanceType<typeof CommandDictionaryModal>>()
 const formEl = ref<HTMLFormElement>()
@@ -158,7 +167,29 @@ function jumpToOutline(item: OutlineItem) {
   }
 }
 
-defineExpose({ jumpToOutline })
+function captureViewportAnchor(): ViewportAnchor {
+  const fw = activeFramework.value && activeFramework.value !== '__all__' ? activeFramework.value : undefined
+  if (editorMode.value === 'markdown') {
+    return mdInput.value?.captureViewportAnchor(fw) ?? { scrollRatio: 0, ...(fw ? { framework: fw } : {}) }
+  }
+  return richEditorRef.value?.captureViewportAnchor(fw) ?? { scrollRatio: 0, ...(fw ? { framework: fw } : {}) }
+}
+
+onMounted(() => {
+  if (props.mode !== 'edit' || !props.initialAnchor) return
+  const targetAnchor = props.initialAnchor
+  void nextTick(() => {
+    requestAnimationFrame(() => {
+      if (editorMode.value === 'markdown') {
+        mdInput.value?.scrollToAnchor(targetAnchor)
+      } else {
+        richEditorRef.value?.scrollToAnchor(targetAnchor)
+      }
+    })
+  })
+})
+
+defineExpose({ jumpToOutline, captureViewportAnchor })
 
 function insertFromDictionary(snippet: LatexSnippet) {
   mdInput.value?.insertSnippet(snippet)
@@ -402,6 +433,17 @@ async function save() {
       </div>
 
       <div class="manage-actions">
+        <button
+          v-if="mode === 'edit' && page"
+          type="button"
+          class="btn-ghost"
+          :disabled="saving"
+          title="查看本章历史版本并支持一键回滚"
+          @click="emit('open-history')"
+        >
+          <AppIcon name="rotate-ccw" :size="14" />
+          <span>历史版本</span>
+        </button>
         <button type="button" class="btn-ghost" :disabled="saving" @click="handleCancel">取消</button>
         <button type="submit" class="btn-primary" :disabled="saving">
           <AppIcon name="check" :size="15" />
@@ -412,13 +454,13 @@ async function save() {
 
     <p v-if="error" role="alert">{{ error }}</p>
 
-    <div class="editor-meta">
-      <label>
-        章节标题
+    <div class="editor-meta" :class="{ 'is-compact-edit': mode === 'edit' }">
+      <label class="editor-meta-title">
+        <span class="editor-meta-label">章节标题</span>
         <input v-model="title" required placeholder="输入章节标题…" />
       </label>
-      <label>
-        上级目录
+      <label class="editor-meta-parent">
+        <span class="editor-meta-label">上级目录</span>
         <AppSelect v-model="parentId" aria-label="上级目录" :options="parentSelectOptions" />
       </label>
     </div>
@@ -532,7 +574,7 @@ async function save() {
               ref="mdInput"
               v-model="markdownBody"
               aria-label="章节正文"
-              placeholder="支持 Markdown 实时着色、代码块语法高亮、$ 自动配对公式、\\ 或中文补全、/ 快捷排版（Cmd/Ctrl+S 快速保存）…"
+              placeholder="支持 Markdown 实时着色、代码块语法高亮、$ 自动配对公式、\ 或中文补全、/ 快捷排版（Cmd/Ctrl+S 快速保存）…"
             />
           </FormulaTools>
           <div v-if="showPreview" ref="previewEl" class="editor-preview snapshot" aria-label="Markdown 预览" />
@@ -540,7 +582,7 @@ async function save() {
       </div>
     </template>
 
-    <ChapterBodyEditor v-else :key="page?.id || 'new-rich'" v-model="richBody" :source-id="sourceId" />
+    <ChapterBodyEditor v-else ref="richEditorRef" :key="page?.id || 'new-rich'" v-model="richBody" :source-id="sourceId" />
     <CommandDictionaryModal ref="dictRef" @insert="insertFromDictionary" />
   </form>
 </template>

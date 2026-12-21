@@ -205,5 +205,40 @@ export function useLibrary() {
     }
   }
 
-  return { pages, trash, reading, selected, localHtml, query, loading, error, filtered, load, refreshCatalog, select, followLink, snapshotReady, onReaderEntered }
+  async function reloadCurrent(sourceId: string, pageId: string) {
+    if (!sourceId || !pageId) return
+    const revision = ++generation
+    navigation?.controller.abort()
+    request?.abort()
+    const controller = new AbortController()
+    request = controller
+    try {
+      const catalog = await fetchCatalog(sourceId)
+      if (revision !== generation || controller.signal.aborted) return
+      const target = catalog.pages.find(p => p.id === pageId) ?? catalog.pages[0] ?? null
+      let html = ''
+      if (target && (target.localPath || target.edited)) {
+        html = target.edited
+          ? await editedSnapshot(target, controller.signal)
+          : await fetchSnapshot(target.snapshotFolder ?? target.sourceId, target.localPath!, controller.signal, target.originalUrl)
+      }
+      if (revision !== generation || controller.signal.aborted) return
+      trash.value = catalog.trash
+      pages.value = catalog.pages
+      selected.value = target
+      if (target) saveLastPage(target.sourceId, target.id)
+      localHtml.value = html
+      error.value = ''
+    } catch (cause) {
+      if (revision === generation && !controller.signal.aborted) {
+        error.value = cause instanceof Error ? cause.message : '章节刷新失败'
+      }
+    }
+  }
+
+  function hasPendingNavigation(): boolean {
+    return !!navigation
+  }
+
+  return { pages, trash, reading, selected, localHtml, query, loading, error, filtered, load, reloadCurrent, refreshCatalog, select, followLink, snapshotReady, onReaderEntered, hasPendingNavigation }
 }

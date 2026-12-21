@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { ContentPage, ImportMetrics, ImportTask, SourceConfig, SourceGroup, SourceInput } from '../types/library'
+import type { ContentPage, ImportMetrics, ImportTask, OrphanMediaScanResult, SourceConfig, SourceGroup, SourceInput } from '../types/library'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
+import { cleanOrphanMedia as cleanOrphanMediaApi, scanOrphanMedia as scanOrphanMediaApi } from '../lib/sourceStorage'
 import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
 import SourceManager from './SourceManager.vue'
 import AdminPanel from './AdminPanel.vue'
 import McpSettingsPanel from './McpSettingsPanel.vue'
@@ -55,9 +57,69 @@ const emit = defineEmits<{
 }>()
 
 const { confirm } = useConfirm()
+const { showToast } = useToast()
 const dialog = ref<HTMLDialogElement>()
 const tab = ref<ManagerTab>('sources')
 const onlyActiveTasks = ref(false)
+
+// Orphan media scanner & safe cleanup (inside Trash tab, preserving 5-tab 0px height)
+const orphanScan = ref<OrphanMediaScanResult | null>(null)
+const scanningOrphans = ref(false)
+const cleaningOrphans = ref(false)
+const orphanError = ref('')
+
+async function runOrphanScan() {
+  if (scanningOrphans.value) return
+  scanningOrphans.value = true
+  orphanError.value = ''
+  try {
+    orphanScan.value = await scanOrphanMediaApi()
+  } catch (e) {
+    orphanError.value = e instanceof Error ? e.message : '扫描孤立媒体失败'
+  } finally {
+    scanningOrphans.value = false
+  }
+}
+
+async function confirmCleanOrphans() {
+  const result = orphanScan.value
+  if (!result || !result.orphanCount || cleaningOrphans.value) return
+  const relPaths = result.groups.flatMap(g => g.files.map(f => f.relPath))
+  const sizeLabel = formatBytes(result.orphanBytes) || `${result.orphanBytes} B`
+  const ok = await confirm({
+    title: '清理孤立媒体文件',
+    message: `确定永久清理 ${result.orphanCount} 个未被引用的本地媒体文件（预计释放约 ${sizeLabel}）？清理前系统会再次复核引用，回收站章节、历史版本、内置示例及近 10 分钟新上传文件均受保护。`,
+    confirmText: '确认清理',
+    danger: true,
+  })
+  if (!ok) return
+  cleaningOrphans.value = true
+  orphanError.value = ''
+  try {
+    const res = await cleanOrphanMediaApi(relPaths)
+    const freed = formatBytes(res.freedBytes)
+    showToast(
+      res.deletedCount > 0
+        ? `已清理 ${res.deletedCount} 个孤立媒体${freed ? `，释放 ${freed}` : ''}`
+        : '没有需要清理的孤立媒体文件',
+      'success',
+    )
+    await runOrphanScan()
+  } catch (e) {
+    orphanError.value = e instanceof Error ? e.message : '清理孤立媒体失败'
+    showToast(orphanError.value, 'error')
+  } finally {
+    cleaningOrphans.value = false
+  }
+}
+
+function formatShortTime(iso: string): string {
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return iso
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
 
 const sourceNameMap = computed(() => new Map([...props.sourceTrash, ...props.sources].map(s => [s.id, s.name])))
 const hasActiveTasks = computed(() => props.tasks.some(isActiveImport))
@@ -440,6 +502,85 @@ defineExpose({ open, close })
                   <AppIcon name="trash" :size="13" />
                   <span>彻底删除</span>
                 </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="trash-section orphan-media-section">
+            <div class="orphan-media-head">
+              <div>
+                <h3>孤立媒体清理</h3>
+                <p class="orphan-media-subtitle">
+                  查找未被引用的本地图片与媒体文件。已自动保护回收站章节、历史版本、内置示例及近 10 分钟新上传文件。
+                </p>
+              </div>
+              <div class="trash-row-actions">
+                <button
+                  type="button"
+                  class="btn-sm"
+                  :disabled="scanningOrphans || cleaningOrphans"
+                  @click="runOrphanScan"
+                >
+                  <AppIcon name="search" :size="13" />
+                  <span>{{ scanningOrphans ? '正在扫描…' : orphanScan ? '重新扫描' : '扫描孤立媒体' }}</span>
+                </button>
+                <button
+                  v-if="orphanScan && orphanScan.orphanCount > 0"
+                  type="button"
+                  class="btn-danger btn-sm"
+                  :disabled="cleaningOrphans || scanningOrphans"
+                  @click="confirmCleanOrphans"
+                >
+                  <AppIcon name="trash" :size="13" />
+                  <span>{{ cleaningOrphans ? '正在清理…' : `一键清理 (${orphanScan.orphanCount})` }}</span>
+                </button>
+              </div>
+            </div>
+
+            <p v-if="orphanError" role="alert" class="task-error">{{ orphanError }}</p>
+
+            <p v-else-if="!orphanScan && !scanningOrphans" class="trash-empty-hint">
+              点击右侧「扫描孤立媒体」即可只读检查本地媒体占用，不会自动删除任何文件。
+            </p>
+
+            <div v-else-if="orphanScan" class="orphan-media-result">
+              <div class="orphan-media-summary">
+                <span>已扫描 {{ orphanScan.scannedFiles.toLocaleString() }} 个媒体文件</span>
+                <span class="trash-dot" aria-hidden="true">·</span>
+                <strong v-if="orphanScan.orphanCount > 0">
+                  发现 {{ orphanScan.orphanCount }} 个孤立文件（可释放 {{ formatBytes(orphanScan.orphanBytes) || `${orphanScan.orphanBytes} B` }}）
+                </strong>
+                <span v-else>未发现孤立媒体文件，空间整洁</span>
+                <template v-if="orphanScan.protected.recentFiles > 0">
+                  <span class="trash-dot" aria-hidden="true">·</span>
+                  <span>已保护 {{ orphanScan.protected.recentFiles }} 个近期上传</span>
+                </template>
+              </div>
+
+              <div v-if="orphanScan.groups.length" class="orphan-media-groups">
+                <details
+                  v-for="group in orphanScan.groups"
+                  :key="group.scope"
+                  class="orphan-group"
+                  :open="orphanScan.groups.length <= 3"
+                >
+                  <summary class="orphan-group-summary">
+                    <span class="orphan-group-name">{{ group.label }}</span>
+                    <span class="orphan-group-meta">
+                      {{ group.count }} 个文件 · {{ formatBytes(group.bytes) || `${group.bytes} B` }}
+                    </span>
+                  </summary>
+                  <ul class="orphan-file-list">
+                    <li v-for="file in group.files" :key="file.relPath" class="orphan-file-row">
+                      <span class="orphan-file-name" :title="file.relPath">{{ file.name }}</span>
+                      <span class="orphan-file-meta">
+                        <span>{{ formatBytes(file.bytes) || `${file.bytes} B` }}</span>
+                        <span class="trash-dot" aria-hidden="true">·</span>
+                        <span>{{ formatShortTime(file.mtime) }}</span>
+                      </span>
+                    </li>
+                  </ul>
+                </details>
               </div>
             </div>
           </div>
