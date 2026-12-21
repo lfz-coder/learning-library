@@ -138,8 +138,15 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
     }
   }
 
-  function update(change: Partial<Fields>) {
-    const page = selected.value
+  function update(change: Partial<Fields>, targetPageKey?: string) {
+    let page: ContentPage | null = selected.value
+    if (targetPageKey && (!page || key(page) !== targetPageKey)) {
+      const sep = targetPageKey.indexOf('/')
+      if (sep <= 0 || sep >= targetPageKey.length - 1) return
+      const sourceId = targetPageKey.slice(0, sep)
+      const pageId = targetPageKey.slice(sep + 1)
+      page = { id: pageId, sourceId, title: '', order: 0 } as ContentPage
+    }
     if (!page) return
     const id = key(page)
     revisions.set(id, (revisions.get(id) ?? 0) + 1)

@@ -406,6 +406,27 @@ class ReadingPlanUnitTests(unittest.TestCase):
             finally:
                 zip_path.unlink(missing_ok=True)
 
+    def test_evidence_url_rejects_encoded_path_traversal(self) -> None:
+        items = normalize_plan_items(
+            [
+                {
+                    "title": "安全校验",
+                    "priority": "core",
+                    "evidence": [
+                        {"kind": "image", "url": "/content/_media/%2e%2e/secret.png"},
+                        {"kind": "image", "url": "/content/_media/%252e%252e/secret.png"},
+                        {"kind": "image", "url": "/content/_media/sub%5c..%5cevil.png"},
+                        {"kind": "image", "url": "/content/_media/null%00byte.png"},
+                        {"kind": "image", "url": "/content/book/assets/%2e%2e/manifest.json"},
+                        {"kind": "image", "url": "/content/_media/valid-shot.png"},
+                        {"kind": "image", "url": "/content/book/assets/valid-fig.png"},
+                    ],
+                }
+            ]
+        )
+        urls = [ev["url"] for ev in items[0]["evidence"]]
+        self.assertEqual(urls, ["/content/_media/valid-shot.png", "/content/book/assets/valid-fig.png"])
+
 
 if __name__ == "__main__":
     unittest.main()

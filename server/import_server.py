@@ -696,6 +696,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(500, {"error": str(exc)})
 
     def _handle_backup_restore(self) -> None:
+        active_tasks = [t for t in STORE.recover() if t.status in ACTIVE_IMPORT_STATUSES]
+        if active_tasks:
+            self.send_json(409, {"error": "当前有正在进行的导入任务，请等待完成或取消后再恢复备份"})
+            return
         content_type = (self.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
         is_zip = content_type in ("application/zip", "application/x-zip-compressed", "application/octet-stream")
         try:

@@ -1167,6 +1167,46 @@ def _tool_restore_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any
     return {"id": res["id"], "sourceId": source_id, "restored": True}
 
 
+def _tool_reorder_chapters(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    _require_active_source(rt, source_id)
+    parent_id = args.get("parent_id")
+    sibling_ids = args.get("sibling_ids")
+    if not isinstance(sibling_ids, list) or not all(isinstance(s, str) for s in sibling_ids):
+        raise ValueError("sibling_ids 必须是章节 ID 字符串数组")
+    res = rt.chapters.reorder(source_id, page_id, parent_id, sibling_ids)
+    invalidate_source_frameworks_cache(source_id)
+    return {"sourceId": source_id, **res}
+
+
+def _tool_list_chapter_history(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    _require_active_source(rt, source_id)
+    data = rt.chapters.list_history(source_id, page_id)
+    return {
+        "sourceId": source_id,
+        "pageId": page_id,
+        "count": len(data["items"]),
+        "items": data["items"],
+    }
+
+
+def _tool_restore_chapter_history(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = args["source_id"]
+    page_id = args["page_id"]
+    _require_active_source(rt, source_id)
+    raw_hid = args.get("history_id")
+    if type(raw_hid) is not int or raw_hid <= 0:
+        raise ValueError("history_id 必须是正整数")
+    raw_rev = args.get("revision")
+    if raw_rev is not None and type(raw_rev) is not int:
+        raise ValueError("revision 必须是整数")
+    res = rt.chapters.restore_history(source_id, page_id, raw_hid, expected_revision=raw_rev)
+    return {"restored": True, **res}
+
+
 def _tool_get_reading_state(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
     source_id = args["source_id"]
     _require_active_source(rt, source_id)
@@ -1865,6 +1905,59 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         },
         handler=_tool_restore_chapter,
     ),
+    ToolSpec(
+        name="reorder_chapters",
+        category="chapters",
+        description="调整章节目录层级与同级排序（单事务重平衡 sort_order 并同步更新父级索引）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id", "sibling_ids"],
+            "properties": {
+                "source_id": {"type": "string", "description": "资料源 ID"},
+                "page_id": {"type": "string", "description": "要移动/重排的章节 ID"},
+                "parent_id": {
+                    "type": ["string", "null"],
+                    "description": "可选：目标上级章节 ID；传 null 或不传表示移至顶层",
+                },
+                "sibling_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "目标父级下的最终有序章节 ID 列表",
+                },
+            },
+        },
+        handler=_tool_reorder_chapters,
+    ),
+    ToolSpec(
+        name="list_chapter_history",
+        category="chapters",
+        description="查询指定章节的全部编辑历史快照列表（按时间倒序，含 id、title、origin、revision、charCount、createdAt）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id"],
+            "properties": {
+                "source_id": {"type": "string", "description": "资料源 ID"},
+                "page_id": {"type": "string", "description": "章节 ID"},
+            },
+        },
+        handler=_tool_list_chapter_history,
+    ),
+    ToolSpec(
+        name="restore_chapter_history",
+        category="chapters",
+        description="将指定章节回滚到某条历史快照（回滚前自动留存当前版本快照并同步刷新 FTS5 全文索引）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id", "history_id"],
+            "properties": {
+                "source_id": {"type": "string", "description": "资料源 ID"},
+                "page_id": {"type": "string", "description": "章节 ID"},
+                "history_id": {"type": "integer", "description": "目标历史快照 ID（来自 list_chapter_history）"},
+                "revision": {"type": "integer", "description": "可选：当前章节版本号乐观锁"},
+            },
+        },
+        handler=_tool_restore_chapter_history,
+    ),
     # 3. Reading state & annotations
     ToolSpec(
         name="get_reading_state",
@@ -1982,7 +2075,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="update_annotation",
         category="annotations",
-        description="更新已有标注的批注内容、颜色、样式、标签或挖空状态。",
+        description="更新已有标注的批注内容、颜色、样式、标签、挖空状态、章节标题或选区锚点。",
         input_schema={
             "type": "object",
             "required": ["annotation_id"],
@@ -1994,6 +2087,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "style": {"type": "string", "enum": ["highlight", "underline", "wavy"]},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "cloze": {"type": "boolean"},
+                "page_title": {"type": "string", "description": "可选：更新所属章节标题"},
+                "anchor": {"type": ["object", "null"], "description": "可选：更新选区锚点信息"},
             },
         },
         handler=_tool_update_annotation,
@@ -2103,6 +2198,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "phonetic": {"type": "string"},
                 "meanings": {"type": "array", "items": {"type": "object"}},
                 "tags": {"type": "array", "items": {"type": "string"}},
+                "lemma": {"type": "string", "description": "可选：词元原型（如 running -> run）"},
+                "lemma_hint": {"type": "string", "description": "可选：词形变化提示"},
                 "source_id": {"type": "string"},
                 "page_id": {"type": "string"},
                 "page_title": {"type": "string"},
@@ -2398,7 +2495,7 @@ def _handle_single_rpc(rt: McpRuntime, payload: Any) -> dict[str, Any] | None:
                 "1. 先调用 get_authoring_guide 确认 Mermaid、KaTeX、Callout 提示框与折叠块写法；\n"
                 "2. 调用 create_source 创建资料源；\n"
                 "3. 调用 batch_create_chapters 一次生成多级目录与章节，每个核心章节包含原理流程图（mermaid）、核心公式与 > [!theorem] / > [!tip] 提示框；\n"
-                "4. 为重点章节写入阅读导读笔记（update_reading_state）和关键概念挖空标注（create_annotation）。"
+                "4. 为重点章节调用 update_reading_state(note=..., plan=...) 写入阅读导读笔记与加权学习计划（core 核心×3 / important 重要×2 / optional 了解×1），并用 batch_create_annotations 批量创建关键概念高亮与挖空复习卡。"
             )
             return _jsonrpc_result(
                 req_id,
@@ -2412,8 +2509,8 @@ def _handle_single_rpc(rt: McpRuntime, payload: Any) -> dict[str, Any] | None:
             pid = pargs.get("page_id") or "<page_id>"
             text = (
                 f"请调用 get_chapter(source_id='{sid}', page_id='{pid}') 阅读章节全文，然后：\n"
-                "1. 使用 update_reading_state 写入结构化章节总结笔记，并视情况设置 bookmarked / review_flag；\n"
-                "2. 使用 create_annotation 为核心定义和易错点添加高亮、标签与挖空卡片。"
+                "1. 使用 update_reading_state(note=..., plan=...) 写入结构化章节总结笔记与分优先级加权学习计划（核心/重要/了解），并视情况设置 bookmarked / review_flag；\n"
+                "2. 使用 batch_create_annotations（或 create_annotation）批量为核心定义和易错点添加高亮、标签与挖空卡片。"
             )
             return _jsonrpc_result(
                 req_id,

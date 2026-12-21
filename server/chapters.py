@@ -717,8 +717,14 @@ class Chapters:
                 conn.execute("DELETE FROM page_versions WHERE source_id=? AND page_id=?", (source_id, page_id))
 
                 if candidate_assets and source_dir:
+                    from .media_gc import _resolve_folder, _scan_text_refs
+
                     still_referenced: set[str] = set()
                     scanned_paths: set[str] = set()
+                    ref_media: set[str] = set()
+                    ref_assets_full: set[str] = set()
+                    target_folders = {source_id, source_dir.name}
+
                     for r in conn.execute(
                         "SELECT local_path, asset_refs FROM imported_pages WHERE source_id=?",
                         (source_id,),
@@ -745,10 +751,32 @@ class Chapters:
                                 except OSError:
                                     pass
                     for r in conn.execute(
-                        "SELECT body FROM chapter_edits WHERE source_id=? AND body IS NOT NULL",
-                        (source_id,),
+                        "SELECT source_id, body FROM chapter_edits WHERE body IS NOT NULL",
                     ):
-                        still_referenced |= self._extract_asset_refs(r["body"])
+                        folder = _resolve_folder(self.root, r["source_id"])
+                        _scan_text_refs(r["body"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets_full)
+                    for r in conn.execute(
+                        "SELECT source_id, body FROM chapter_edit_history WHERE body IS NOT NULL",
+                    ):
+                        folder = _resolve_folder(self.root, r["source_id"])
+                        _scan_text_refs(r["body"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets_full)
+                    for r in conn.execute(
+                        "SELECT source_id, quote, content FROM notes",
+                    ):
+                        folder = _resolve_folder(self.root, r["source_id"])
+                        _scan_text_refs(r["quote"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets_full)
+                        _scan_text_refs(r["content"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets_full)
+                    for r in conn.execute(
+                        "SELECT source_id, note, plan_json FROM reading_states "
+                        "WHERE note != '' OR (plan_json IS NOT NULL AND plan_json != '' AND plan_json != '[]')",
+                    ):
+                        folder = _resolve_folder(self.root, r["source_id"])
+                        _scan_text_refs(r["note"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets_full)
+                        _scan_text_refs(r["plan_json"], default_folder=folder, ref_media=ref_media, ref_assets=ref_assets_full)
+                    for full_ref in ref_assets_full:
+                        sid_part, sep, asset_part = full_ref.partition("/")
+                        if sep and sid_part in target_folders and asset_part.startswith("assets/"):
+                            still_referenced.add(asset_part)
                     for item in manifest_pages:
                         lp = item.get("local_path") or item.get("localPath")
                         if lp and lp not in scanned_paths:

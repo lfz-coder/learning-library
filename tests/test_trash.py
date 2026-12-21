@@ -332,6 +332,80 @@ class TrashManagementTests(unittest.TestCase):
         self.assertEqual(reopened.list_sources(archived=False), [])
         self.assertEqual(reopened.list_sources(archived=True), [])
 
+    def test_purge_chapter_preserves_assets_referenced_by_plan_notes_and_history(self):
+        src_id = "shared-assets-book"
+        self.imports.save_source(SourceConfig(src_id, "共用图片测试", ""), edit=False)
+        assets_dir = self.content_root / src_id / "assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("plan_img.png", "note_img.png", "hist_img.png", "orphan.png"):
+            (assets_dir / name).write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode("utf-8"))
+
+        # Chapter 1 references all 4 assets in its body
+        p1 = self.chapters.change(
+            src_id,
+            None,
+            "create",
+            {
+                "title": "将被彻底删除的章节",
+                "body": (
+                    f'<p><img src="/content/{src_id}/assets/plan_img.png">'
+                    f'<img src="/content/{src_id}/assets/note_img.png">'
+                    f'<img src="/content/{src_id}/assets/hist_img.png">'
+                    f'<img src="/content/{src_id}/assets/orphan.png"></p>'
+                ),
+            },
+        )["id"]
+
+        # Chapter 2 initially references hist_img.png, then edits it away (leaving it ONLY in history)
+        p2 = self.chapters.change(
+            src_id,
+            None,
+            "create",
+            {
+                "title": "保留章节",
+                "body": f'<p><img src="/content/{src_id}/assets/hist_img.png"></p>',
+            },
+        )["id"]
+        self.chapters.change(src_id, p2, "update", {"title": "保留章节", "body": "<p>已移除旧图</p>"})
+
+        # Chapter 2 learning plan references plan_img.png
+        self.chapters.reading_state(
+            src_id,
+            p2,
+            {
+                "plan": [
+                    {
+                        "id": "plan-1",
+                        "title": "核对实验图",
+                        "priority": "core",
+                        "done": False,
+                        "evidence": [{"kind": "image", "url": f"/content/{src_id}/assets/plan_img.png"}],
+                    }
+                ]
+            },
+        )
+        # Chapter 2 annotation note references note_img.png
+        self.store.save_note(
+            {
+                "id": "note-shared-img",
+                "source_id": src_id,
+                "page_id": p2,
+                "page_title": "保留章节",
+                "quote": "关键图",
+                "content": f"![引用](/content/{src_id}/assets/note_img.png)",
+            }
+        )
+
+        # Soft-delete and purge Chapter 1
+        self.chapters.change(src_id, p1, "delete", {})
+        self.chapters.purge(src_id, p1)
+
+        # Assets still referenced by p2's plan, note, or edit history MUST survive; orphan MUST be removed
+        self.assertTrue((assets_dir / "plan_img.png").is_file())
+        self.assertTrue((assets_dir / "note_img.png").is_file())
+        self.assertTrue((assets_dir / "hist_img.png").is_file())
+        self.assertFalse((assets_dir / "orphan.png").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

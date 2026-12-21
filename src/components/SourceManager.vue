@@ -419,11 +419,28 @@ async function onBackupFilePicked(event: Event) {
     const srcCount = Array.isArray(parsed.sources) ? parsed.sources.length : 0
     const archivedCount = Array.isArray(parsed.archivedSources) ? parsed.archivedSources.length : 0
     const chCount = Array.isArray(parsed.chapterEdits) ? parsed.chapterEdits.length : 0
+    const historyCount = Array.isArray(parsed.chapterEditHistory) ? parsed.chapterEditHistory.length : 0
+    const importedPageCount = Array.isArray(parsed.importedPages) ? parsed.importedPages.length : 0
+    const importedAssetCount = Array.isArray(parsed.importedAssets) ? parsed.importedAssets.length : 0
+    const mediaCount = Array.isArray(parsed.media) ? parsed.media.length : 0
     const noteCount = Array.isArray(parsed.notes) ? parsed.notes.length : 0
     const stateCount = Array.isArray(parsed.readingStates) ? parsed.readingStates.length : 0
     const vocabCount = Array.isArray(parsed.vocabulary) ? parsed.vocabulary.length : 0
     const schedCount = Array.isArray(parsed.reviewSchedules) ? parsed.reviewSchedules.length : 0
-    if (!groupCount && !srcCount && !archivedCount && !chCount && !noteCount && !stateCount && !vocabCount && !schedCount) {
+    if (
+      !groupCount &&
+      !srcCount &&
+      !archivedCount &&
+      !chCount &&
+      !historyCount &&
+      !importedPageCount &&
+      !importedAssetCount &&
+      !mediaCount &&
+      !noteCount &&
+      !stateCount &&
+      !vocabCount &&
+      !schedCount
+    ) {
       showToast('所选 JSON 文件不包含有效的备份数据', 'error')
       return
     }

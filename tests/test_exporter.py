@@ -184,6 +184,85 @@ class ExporterTests(unittest.TestCase):
         self.assertEqual(source_frameworks(self.store, self.chapters, "ml-book"), ["PyTorch", "TensorFlow"])
         invalidate_source_frameworks_cache("ml-book")
 
+    def test_export_includes_learning_plan_and_bundles_media_images(self) -> None:
+        from server.exporter import materialize_chapter
+
+        media_dir = self.content / "_media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        plan_png = b"\x89PNG\r\n\x1a\nplan-evidence-bytes"
+        note_png = b"\x89PNG\r\n\x1a\nnote-image-bytes"
+        (media_dir / "plan-shot.png").write_bytes(plan_png)
+        (media_dir / "note-shot.png").write_bytes(note_png)
+
+        self.chapters.reading_state(
+            "ml-book",
+            "ch1",
+            {
+                "note": "章节总览\n\n![笔记截图](/content/_media/note-shot.png)",
+                "plan": [
+                    {
+                        "id": "p-core",
+                        "title": "推导反向传播",
+                        "priority": "core",
+                        "done": True,
+                        "completedAt": "2026-12-20T10:30:00+00:00",
+                        "note": "链式法则已手推完成",
+                        "evidence": [
+                            {"kind": "image", "url": "/content/_media/plan-shot.png", "caption": "手推草稿"},
+                            {"kind": "link", "url": "https://pytorch.org/docs/", "caption": "PyTorch 文档"},
+                        ],
+                    },
+                    {
+                        "id": "p-opt",
+                        "title": "扩展阅读附录",
+                        "priority": "optional",
+                        "done": False,
+                    },
+                ],
+            },
+        )
+        self.store.save_note(
+            {
+                "id": "sticky-media",
+                "source_id": "ml-book",
+                "page_id": "ch1",
+                "page_title": "第一章 导论",
+                "quote": "导论原文",
+                "content": "配图：![便利贴图](/content/_media/note-shot.png)",
+            }
+        )
+
+        # 1. Single chapter Markdown inlines _media images and includes plan
+        _, ch_md = export_chapter_markdown(self.store, self.chapters, "ml-book", "ch1")
+        self.assertIn("## 学习计划", ch_md)
+        self.assertIn("- [x] [核心] 推导反向传播 _(完成于 2026-12-20 10:30)_", ch_md)
+        self.assertIn("  > 链式法则已手推完成", ch_md)
+        self.assertIn("  - 参考链接：[PyTorch 文档](https://pytorch.org/docs/)", ch_md)
+        self.assertIn("- [ ] [了解] 扩展阅读附录", ch_md)
+        self.assertIn("data:image/png;base64," + __import__("base64").b64encode(plan_png).decode(), ch_md)
+        self.assertIn("data:image/png;base64," + __import__("base64").b64encode(note_png).decode(), ch_md)
+        self.assertNotIn("/content/_media/", ch_md)
+
+        # 2. Source ZIP bundles _media images and rewrites both chapter .md and root NOTES.md
+        _, raw_zip = export_source_zip(self.store, self.chapters, "ml-book")
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("assets/plan-shot.png", names)
+            self.assertIn("assets/note-shot.png", names)
+            zip_ch1 = zf.read("01-第一章 导论/README.md").decode("utf-8")
+            zip_notes = zf.read("NOTES.md").decode("utf-8")
+        self.assertIn("![手推草稿](../assets/plan-shot.png)", zip_ch1)
+        self.assertIn("![笔记截图](../assets/note-shot.png)", zip_ch1)
+        self.assertIn("## 学习计划", zip_notes)
+        self.assertIn("![手推草稿](assets/plan-shot.png)", zip_notes)
+        self.assertIn("![笔记截图](assets/note-shot.png)", zip_notes)
+
+        # 3. materialize_chapter stages _media assets for PDF/DOCX/EPUB conversion
+        _, mat_md, mat_assets = materialize_chapter(self.store, self.chapters, "ml-book", "ch1")
+        self.assertIn("assets/plan-shot.png", mat_assets)
+        self.assertIn("assets/note-shot.png", mat_assets)
+        self.assertIn("![手推草稿](assets/plan-shot.png)", mat_md)
+
 
 if __name__ == "__main__":
     unittest.main()

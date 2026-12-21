@@ -53,7 +53,7 @@ const emit = defineEmits<{
   'update:filterCurrentVariant': [value: boolean]
   'jump-heading': [id: string]
   progress: [value: number]
-  plan: [items: LearningPlanItem[]]
+  plan: [items: LearningPlanItem[], pageKey?: string]
   note: [value: string]
   'toggle-note-expand': []
   'retry-state': []
@@ -193,7 +193,7 @@ async function clearNote() {
           :plan-summary="state?.planSummary"
           :page-key="page ? `${page.sourceId}/${page.id}` : ''"
           @progress="emit('progress', $event)"
-          @plan="emit('plan', $event)"
+          @plan="(items, pageKey) => emit('plan', items, pageKey)"
         />
 
         <section class="companion-card">

@@ -381,8 +381,75 @@ def _load_page_html(store: TaskStore, chapters: Chapters, source_id: str, page: 
     return ""
 
 
-def _format_notes_section(state: dict, sticky_notes: list[dict]) -> str:
+_PLAN_PRIORITY_LABELS: dict[str, str] = {
+    "core": "核心",
+    "important": "重要",
+    "optional": "了解",
+}
+
+
+def _safe_notes_rewriter(asset_rewriter: Callable[[str], str] | None) -> Callable[[str], str] | None:
+    if not asset_rewriter:
+        return None
+
+    def _rewrite(url: str) -> str:
+        try:
+            return asset_rewriter(url)
+        except ValueError:
+            return url
+
+    return _rewrite
+
+
+def _format_notes_section(
+    state: dict,
+    sticky_notes: list[dict],
+    asset_rewriter: Callable[[str], str] | None = None,
+) -> str:
     sections: list[str] = []
+    plan_items = state.get("plan") if isinstance(state.get("plan"), list) else []
+    if plan_items:
+        plan_lines: list[str] = []
+        for item in plan_items:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            if not title:
+                continue
+            done = bool(item.get("done"))
+            checkbox = "x" if done else " "
+            priority_label = _PLAN_PRIORITY_LABELS.get(str(item.get("priority") or "important"), "重要")
+            completed_at = str(item.get("completedAt") or "").strip()
+            completed_suffix = (
+                f" _(完成于 {completed_at[:16].replace('T', ' ')})_"
+                if (done and completed_at)
+                else ""
+            )
+            plan_lines.append(f"- [{checkbox}] [{priority_label}] {title}{completed_suffix}")
+            item_note = str(item.get("note") or "").strip()
+            if item_note:
+                indented_note = "\n".join(
+                    f"  > {line}" if line.strip() else "  >"
+                    for line in item_note.splitlines()
+                )
+                plan_lines.append(indented_note)
+            evidences = item.get("evidence") if isinstance(item.get("evidence"), list) else []
+            for ev in evidences:
+                if not isinstance(ev, dict):
+                    continue
+                kind = str(ev.get("kind") or "").strip().lower()
+                url = str(ev.get("url") or "").strip()
+                caption = str(ev.get("caption") or "").strip()
+                if not url:
+                    continue
+                if kind == "image":
+                    alt = caption or "学习证据"
+                    plan_lines.append(f"  ![{alt}]({url})")
+                elif kind == "link":
+                    label = caption or url
+                    plan_lines.append(f"  - 参考链接：[{label}]({url})")
+        if plan_lines:
+            sections.append("## 学习计划\n\n" + "\n".join(plan_lines))
     page_note = (state.get("note") or "").strip()
     if page_note:
         sections.append(f"## 我的学习笔记\n\n{page_note}")
@@ -397,7 +464,11 @@ def _format_notes_section(state: dict, sticky_notes: list[dict]) -> str:
             block += content
             items.append(block.strip())
         sections.append("## 原文便利贴\n\n" + "\n\n".join(items))
-    return "\n\n---\n\n" + "\n\n".join(sections) if sections else ""
+    if not sections:
+        return ""
+    rendered = "\n\n---\n\n" + "\n\n".join(sections)
+    safe_rewriter = _safe_notes_rewriter(asset_rewriter)
+    return _rewrite_markdown_assets(rendered, safe_rewriter) if safe_rewriter else rendered
 
 
 def _build_frontmatter(title: str, source_name: str, progress: int = 0) -> str:
@@ -510,14 +581,15 @@ def export_chapter_markdown(store: TaskStore, chapters: Chapters, source_id: str
     raw_html = _load_page_html(store, chapters, source_id, page)
     raw_html = extract_framework_view(raw_html, framework, variant)
     stage = _AssetStage(chapters, source_id, inline=True)
-    body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
+    rewriter = stage.rewriter(page)
+    body_md = html_to_markdown(raw_html, asset_rewriter=rewriter)
     state = (chapters.reading_state(source_id, page_id) or {}).get("state") or {}
     sticky_notes = store.list_notes(source_id, page_id)
 
     title = page.get("title") or "未命名章节"
     frontmatter = _build_frontmatter(title, source.get("name") or source_id, int(state.get("progress") or 0))
     heading = "" if re.match(r"^#\s+", body_md) else f"# {title}\n\n"
-    notes_md = _format_notes_section(state, sticky_notes)
+    notes_md = _format_notes_section(state, sticky_notes, asset_rewriter=rewriter)
     full_md = f"{frontmatter}\n\n{heading}{body_md}{notes_md}\n"
     filename = f"{sanitize_filename(title, 'chapter')}.md"
     return filename, full_md
@@ -608,10 +680,11 @@ def export_source_markdown(store: TaskStore, chapters: Chapters, source_id: str,
         raw_html = _load_page_html(store, chapters, source_id, page)
         raw_html = extract_framework_view(raw_html, framework, variant)
         # Inline local images so the default single-file download is self-contained.
-        body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
+        rewriter = stage.rewriter(page)
+        body_md = html_to_markdown(raw_html, asset_rewriter=rewriter)
         state = (chapters.reading_state(source_id, page["id"]) or {}).get("state") or {}
         sticky_notes = store.list_notes(source_id, page["id"])
-        notes_md = _format_notes_section(state, sticky_notes)
+        notes_md = _format_notes_section(state, sticky_notes, asset_rewriter=rewriter)
         h_level = "#" * min(4, depth + 2)
         chapter_blocks.append(f"{h_level} {title}\n\n{body_md}{notes_md}")
 
@@ -699,13 +772,21 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
                 return _rewrite
 
             raw_html = _load_page_html(store, chapters, source_id, page)
-            body_md = html_to_markdown(raw_html, asset_rewriter=make_rewriter())
+            page_rewriter = make_rewriter()
+            body_md = html_to_markdown(raw_html, asset_rewriter=page_rewriter)
             state = (chapters.reading_state(source_id, page["id"]) or {}).get("state") or {}
             sticky_notes = store.list_notes(source_id, page["id"])
-            notes_md = _format_notes_section(state, sticky_notes)
+            notes_md = _format_notes_section(state, sticky_notes, asset_rewriter=page_rewriter)
 
-            if (state.get("note") or "").strip() or sticky_notes:
-                notes_digest.append(f"## [{title}]({md_rel})\n{notes_md.removeprefix(chr(10) + chr(10) + '---')}")
+            if (state.get("note") or "").strip() or sticky_notes or (state.get("plan") or []):
+                digest_notes_md = _format_notes_section(
+                    state,
+                    sticky_notes,
+                    asset_rewriter=make_rewriter(p=page, cur_dir=""),
+                )
+                notes_digest.append(
+                    f"## [{title}]({md_rel})\n{digest_notes_md.removeprefix(chr(10) + chr(10) + '---')}"
+                )
 
             frontmatter = _build_frontmatter(title, source_name, int(state.get("progress") or 0))
             heading = "" if re.match(r"^#\s+", body_md) else f"# {title}\n\n"
@@ -792,16 +873,17 @@ def materialize_chapter(store: TaskStore, chapters: Chapters, source_id: str, pa
         raise KeyError("章节不存在")
 
     stage = _AssetStage(chapters, source_id)
+    rewriter = stage.rewriter(page)
     raw_html = _load_page_html(store, chapters, source_id, page)
     raw_html = extract_framework_view(raw_html, framework, variant)
-    body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
+    body_md = html_to_markdown(raw_html, asset_rewriter=rewriter)
     state = (chapters.reading_state(source_id, page_id) or {}).get("state") or {}
     sticky_notes = store.list_notes(source_id, page_id)
 
     title = page.get("title") or "未命名章节"
     frontmatter = _build_frontmatter(title, source.get("name") or source_id, int(state.get("progress") or 0))
     heading = "" if re.match(r"^#\s+", body_md) else f"# {title}\n\n"
-    notes_md = _format_notes_section(state, sticky_notes)
+    notes_md = _format_notes_section(state, sticky_notes, asset_rewriter=rewriter)
     full_md = f"{frontmatter}\n\n{heading}{body_md}{notes_md}\n"
     return sanitize_filename(title, "chapter"), full_md, stage.assets
 
@@ -824,10 +906,11 @@ def materialize_source(store: TaskStore, chapters: Chapters, source_id: str, fra
         toc_lines.append(f"{'  ' * depth}- {title}")
         raw_html = _load_page_html(store, chapters, source_id, page)
         raw_html = extract_framework_view(raw_html, framework, variant)
-        body_md = html_to_markdown(raw_html, asset_rewriter=stage.rewriter(page))
+        rewriter = stage.rewriter(page)
+        body_md = html_to_markdown(raw_html, asset_rewriter=rewriter)
         state = (chapters.reading_state(source_id, page["id"]) or {}).get("state") or {}
         sticky_notes = store.list_notes(source_id, page["id"])
-        notes_md = _format_notes_section(state, sticky_notes)
+        notes_md = _format_notes_section(state, sticky_notes, asset_rewriter=rewriter)
         h_level = "#" * min(4, depth + 2)
         chapter_blocks.append(f"{h_level} {title}\n\n{body_md}{notes_md}")
 

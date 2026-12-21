@@ -36,7 +36,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   progress: [value: number]
-  plan: [items: LearningPlanItem[]]
+  plan: [items: LearningPlanItem[], pageKey?: string]
 }>()
 
 const { confirm } = useConfirm()
@@ -96,26 +96,27 @@ const linkUrlInputEl = ref<HTMLInputElement | null>(null)
 const lightboxEvidence = ref<LearningPlanEvidence | null>(null)
 
 watch(
-  () => props.pageKey,
-  () => {
-    composerOpen.value = false
-    editingId.value = null
-    editingTitle.value = ''
-    draftTitle.value = ''
-    expandedId.value = null
-    noteDraft.value = ''
-    linkFormOpen.value = false
-    linkUrl.value = ''
-    linkCaption.value = ''
-    linkError.value = ''
-    drawerFeedback.value = ''
-    lightboxEvidence.value = null
-  },
-)
-
-watch(
-  () => items.value,
-  nextItems => {
+  [() => props.pageKey, items],
+  ([nextKey, nextItems], [prevKey, prevItems]) => {
+    if (nextKey !== prevKey) {
+      if (expandedId.value && prevKey) {
+        commitNoteDraft(expandedId.value, prevItems, prevKey)
+      }
+      composerOpen.value = false
+      editingId.value = null
+      editingTitle.value = ''
+      draftTitle.value = ''
+      expandedId.value = null
+      noteDraft.value = ''
+      uploading.value = false
+      linkFormOpen.value = false
+      linkUrl.value = ''
+      linkCaption.value = ''
+      linkError.value = ''
+      drawerFeedback.value = ''
+      lightboxEvidence.value = null
+      return
+    }
     if (!expandedId.value) return
     const current = nextItems.find(i => i.id === expandedId.value)
     if (!current) {
@@ -144,6 +145,9 @@ watch(lightboxEvidence, val => {
 })
 
 onBeforeUnmount(() => {
+  if (expandedId.value) {
+    commitNoteDraft(expandedId.value, items.value, props.pageKey)
+  }
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onGlobalKeydown, true)
   }
@@ -292,17 +296,23 @@ function normalizeNoteValue(raw: string): string {
   return lines.join('\n').slice(0, MAX_PLAN_NOTE_CHARS)
 }
 
-function commitNoteDraft(id: string) {
-  const current = items.value.find(i => i.id === id)
+function commitNoteDraft(
+  id: string,
+  sourceItems: LearningPlanItem[] = items.value,
+  targetPageKey?: string,
+) {
+  const current = sourceItems.find(i => i.id === id)
   if (!current) return
   const normalized = normalizeNoteValue(noteDraft.value)
   const existing = normalizeNoteValue(current.note ?? '')
-  noteDraft.value = normalized
+  if (targetPageKey === undefined || targetPageKey === props.pageKey) {
+    noteDraft.value = normalized
+  }
   if (normalized === existing) return
-  const next = items.value.map(item =>
+  const next = sourceItems.map(item =>
     item.id === id ? { ...item, note: normalized } : item,
   )
-  emit('plan', next)
+  emit('plan', next, targetPageKey)
 }
 
 function toggleDrawer(item: LearningPlanItem) {
@@ -335,6 +345,7 @@ function onNoteKeydown(item: LearningPlanItem, event: KeyboardEvent) {
 }
 
 async function uploadImageFiles(item: LearningPlanItem, files: File[]) {
+  const originPageKey = props.pageKey
   const existing = itemEvidences(item)
   const remaining = MAX_PLAN_EVIDENCE - existing.length
   if (remaining <= 0) {
@@ -351,6 +362,7 @@ async function uploadImageFiles(item: LearningPlanItem, files: File[]) {
   try {
     for (const file of imageFiles) {
       const url = await uploadMedia(file, file.name || 'plan-evidence.png')
+      if (props.pageKey !== originPageKey) return
       if (url) {
         added.push({
           id: createEvidenceId(),
@@ -363,6 +375,8 @@ async function uploadImageFiles(item: LearningPlanItem, files: File[]) {
         failed += 1
       }
     }
+    if (props.pageKey !== originPageKey) return
+    if (!items.value.some(entry => entry.id === item.id)) return
     if (added.length) {
       const normalizedNote = expandedId.value === item.id ? normalizeNoteValue(noteDraft.value) : (item.note ?? '')
       const next = items.value.map(entry =>
@@ -380,7 +394,9 @@ async function uploadImageFiles(item: LearningPlanItem, files: File[]) {
       drawerFeedback.value = '部分图片上传失败，请检查本地服务连接'
     }
   } finally {
-    uploading.value = false
+    if (props.pageKey === originPageKey) {
+      uploading.value = false
+    }
   }
 }
 

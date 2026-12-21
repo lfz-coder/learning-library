@@ -1015,6 +1015,84 @@ flowchart LR
         self.assertTrue(v_del["deleted"])
         self.assertEqual(self._call_tool(token, "list_vocabulary")["total"], 0)
 
+    def test_mcp_reorder_and_chapter_history_tools_and_schema_updates(self):
+        token = self._get_token()
+
+        # Verify total tool count (42) and schema updates
+        st, listed, _ = self._mcp_rpc(token, "tools/list", req_id=301)
+        self.assertEqual(st, 200)
+        tools_by_name = {t["name"]: t for t in listed["result"]["tools"]}
+        self.assertEqual(len(tools_by_name), 42)
+        for new_tool in ("reorder_chapters", "list_chapter_history", "restore_chapter_history"):
+            self.assertIn(new_tool, tools_by_name)
+        vocab_props = tools_by_name["save_vocabulary"]["inputSchema"]["properties"]
+        self.assertIn("lemma", vocab_props)
+        self.assertIn("lemma_hint", vocab_props)
+        ann_props = tools_by_name["update_annotation"]["inputSchema"]["properties"]
+        self.assertIn("page_title", ann_props)
+        self.assertIn("anchor", ann_props)
+
+        # Verify prompts mention plan and batch_create_annotations
+        for prompt_name, pargs in (
+            ("create_knowledge_base", {"topic": "深度学习"}),
+            ("summarize_chapter_notes", {"source_id": "s1", "page_id": "p1"}),
+        ):
+            st, p_res, _ = self._mcp_rpc(token, "prompts/get", {"name": prompt_name, "arguments": pargs}, req_id=302)
+            self.assertEqual(st, 200)
+            prompt_text = p_res["result"]["messages"][0]["content"]["text"]
+            self.assertIn("plan=", prompt_text)
+            self.assertIn("batch_create_annotations", prompt_text)
+
+        # Create source & 3 chapters
+        self._call_tool(token, "create_source", {"id": "hist-book", "name": "重排与历史测试"})
+        ch1 = self._call_tool(token, "create_chapter", {"source_id": "hist-book", "title": "第一章", "content": "初版内容alpha"})["id"]
+        ch2 = self._call_tool(token, "create_chapter", {"source_id": "hist-book", "title": "第二章", "content": "第二章正文"})["id"]
+        ch3 = self._call_tool(token, "create_chapter", {"source_id": "hist-book", "title": "第三章", "content": "第三章正文"})["id"]
+
+        # 1. reorder_chapters: reverse order [ch3, ch2, ch1] at root, then nest ch2 under ch3
+        reordered = self._call_tool(
+            token,
+            "reorder_chapters",
+            {"source_id": "hist-book", "page_id": ch3, "parent_id": None, "sibling_ids": [ch3, ch2, ch1]},
+        )
+        self.assertEqual(reordered["siblingIds"], [ch3, ch2, ch1])
+        pages_after = self._call_tool(token, "list_chapters", {"source_id": "hist-book"})["pages"]
+        self.assertEqual([p["id"] for p in pages_after], [ch3, ch2, ch1])
+
+        nested = self._call_tool(
+            token,
+            "reorder_chapters",
+            {"source_id": "hist-book", "page_id": ch2, "parent_id": ch3, "sibling_ids": [ch2]},
+        )
+        self.assertEqual(nested["parentId"], ch3)
+        ch2_info = next(p for p in self._call_tool(token, "list_chapters", {"source_id": "hist-book"})["pages"] if p["id"] == ch2)
+        self.assertEqual(ch2_info["parentId"], ch3)
+
+        # 2. update_chapter + list_chapter_history + restore_chapter_history
+        self._call_tool(token, "update_chapter", {"source_id": "hist-book", "page_id": ch1, "title": "第一章（修订）", "content": "修订内容beta"})
+        hist = self._call_tool(token, "list_chapter_history", {"source_id": "hist-book", "page_id": ch1})
+        self.assertEqual(hist["count"], 1)
+        first_hid = hist["items"][0]["id"]
+        self.assertEqual(hist["items"][0]["title"], "第一章")
+
+        restored = self._call_tool(
+            token,
+            "restore_chapter_history",
+            {"source_id": "hist-book", "page_id": ch1, "history_id": first_hid},
+        )
+        self.assertTrue(restored["restored"])
+        self.assertEqual(restored["title"], "第一章")
+        ch1_after = self._call_tool(token, "get_chapter", {"source_id": "hist-book", "page_id": ch1})
+        self.assertEqual(ch1_after["title"], "第一章")
+        self.assertIn("初版内容alpha", ch1_after["markdown"])
+
+        # Rollback itself recorded a new history snapshot and synced FTS5
+        hist_after = self._call_tool(token, "list_chapter_history", {"source_id": "hist-book", "page_id": ch1})
+        self.assertEqual(hist_after["count"], 2)
+        self.assertEqual(hist_after["items"][0]["origin"], "restore_history")
+        search_res = self._call_tool(token, "search_library", {"query": "初版内容alpha", "source_id": "hist-book"})
+        self.assertEqual(search_res["count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

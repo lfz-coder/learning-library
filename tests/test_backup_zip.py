@@ -156,6 +156,48 @@ class BackupZipTests(unittest.TestCase):
             restore_backup_zip(self.store1, self.root1, bomb_zip, max_uncompressed_bytes=4096)
         self.assertFalse((self.root1 / "book-a" / "assets" / "big.txt").exists())
 
+    def test_backup_restore_http_returns_409_during_active_import(self) -> None:
+        import http.client
+        import threading
+        from http.server import ThreadingHTTPServer
+        from unittest import mock
+
+        from server import import_server
+        from server.models import ImportProgress
+
+        active_task = ImportProgress(
+            task_id="task-active-1",
+            source_id="book-a",
+            status="running",
+            message="抓取中",
+        )
+        self.store1.save(active_task)
+
+        with mock.patch.object(import_server, "STORE", self.store1), \
+             mock.patch.object(import_server, "ROOT", self.root1), \
+             mock.patch.object(import_server, "CHAPTERS", self.chapters1):
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), import_server.Handler)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                payload = json.dumps({"sources": []}).encode("utf-8")
+                conn.request(
+                    "POST",
+                    "/api/backup/restore",
+                    body=payload,
+                    headers={"Content-Type": "application/json", "Content-Length": str(len(payload))},
+                )
+                resp = conn.getresponse()
+                body = json.loads(resp.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(resp.status, 409)
+                self.assertIn("正在进行的导入任务", body["error"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .content_schema import initialize_content_tables
 from .models import ACTIVE_IMPORT_STATUSES, ImportProgress, SourceConfig
@@ -95,7 +95,17 @@ def _normalize_evidence_url(kind: str, raw_url: Any) -> str | None:
     if kind == "image":
         if not _PLAN_IMAGE_PATH_RE.match(url):
             return None
-        if ".." in url.split("/"):
+        decoded = url
+        for _ in range(3):
+            next_decoded = unquote(decoded)
+            if next_decoded == decoded:
+                break
+            decoded = next_decoded
+        if any(ord(ch) < 32 for ch in decoded) or "\\" in decoded:
+            return None
+        if ".." in decoded.split("/"):
+            return None
+        if not _PLAN_IMAGE_PATH_RE.match(decoded):
             return None
         return url[:1000]
     if kind == "link":

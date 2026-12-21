@@ -146,9 +146,12 @@ export async function uploadMedia(file: Blob, filename = 'pasted-image'): Promis
 export function downloadNotes(notes: SelectionNote[], pageTitle?: string): void {
   const markdown = notes
     .map(note => {
-      const tagLine = note.tags.length ? `\n\n标签：${note.tags.map(t => `#${t}`).join(' ')}` : ''
+      const metaParts: string[] = []
+      if (note.tags.length) metaParts.push(`标签：${note.tags.map(t => `#${t}`).join(' ')}`)
+      if (note.cloze) metaParts.push('[挖空]')
+      const metaLine = metaParts.length ? `\n\n${metaParts.join(' ')}` : ''
       const body = note.content.trim() ? `\n\n${note.content}` : ''
-      return `## ${note.pageTitle}\n\n> ${note.quote.replaceAll('\n', '\n> ')}${tagLine}${body}\n\n---`
+      return `## ${note.pageTitle}\n\n> ${note.quote.replaceAll('\n', '\n> ')}${metaLine}${body}\n\n---`
     })
     .join('\n\n')
   const blob = new Blob([`# 学习笔记\n\n${markdown}`], { type: 'text/markdown;charset=utf-8' })
