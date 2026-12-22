@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(WebScraperPlugin.class);
         registerPlugin(LanTransferPlugin.class);
         registerPlugin(AppUpdatePlugin.class);
+        registerPlugin(SystemUiPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

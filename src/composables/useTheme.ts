@@ -43,6 +43,41 @@ export const DEFAULT_OBJECT_ANNOTATE: Readonly<ObjectAnnotateSettings> = {
   media: false,
 }
 
+export const THEME_BG_COLORS: Record<ThemeMode, string> = {
+  light: '#ffffff',
+  eink: '#f4f4f1',
+  paper: '#faf8f3',
+  mist: '#eef3f7',
+  sage: '#eef4ee',
+  rose: '#faf2f3',
+  sepia: '#f4ead8',
+  forest: '#121f1a',
+  dark: '#161b18',
+  mocha: '#1d1815',
+  midnight: '#121822',
+  dusk: '#181622',
+}
+
+export const DARK_THEME_MODES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
+  'forest',
+  'dark',
+  'mocha',
+  'midnight',
+  'dusk',
+])
+
+function syncMetaThemeColor(mode: ThemeMode) {
+  if (typeof document === 'undefined') return
+  const color = THEME_BG_COLORS[mode] ?? '#faf8f3'
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (!meta) {
+    meta = document.createElement('meta')
+    meta.name = 'theme-color'
+    document.head.appendChild(meta)
+  }
+  meta.content = color
+}
+
 const VALID_THEMES: ReadonlySet<string> = new Set<ThemeMode>([
   'light',
   'eink',
@@ -124,6 +159,7 @@ export function useTheme() {
     value => {
       localStorage.setItem(THEME_KEY, value)
       document.documentElement.dataset.theme = value
+      syncMetaThemeColor(value)
     },
     { immediate: true },
   )
