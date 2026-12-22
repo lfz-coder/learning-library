@@ -23,6 +23,7 @@ import {
   updateVocabulary,
 } from '../lib/reviewApi'
 import { useToast } from '../composables/useToast'
+import { useStoragePaths } from '../composables/useStoragePaths'
 import AppIcon from './AppIcon.vue'
 import NoteBody from './NoteBody.vue'
 import QuoteText from './QuoteText.vue'
@@ -42,6 +43,7 @@ const emit = defineEmits<{
 }>()
 
 const { showToast } = useToast()
+const { showExportSuccessToast } = useStoragePaths()
 
 const dialog = ref<HTMLDialogElement>()
 const tabListRef = ref<HTMLElement>()
@@ -392,16 +394,24 @@ function handleJumpVocab(item: VocabItem) {
   })
 }
 
-function handleExportMarkdown() {
+async function handleExportMarkdown() {
   if (!filteredVocab.value.length) return
-  exportVocabularyMarkdown(filteredVocab.value)
-  showToast(`已导出 ${filteredVocab.value.length} 条生词为 Markdown`, 'success')
+  try {
+    const outcome = await exportVocabularyMarkdown(filteredVocab.value)
+    showExportSuccessToast(outcome, `已导出 ${filteredVocab.value.length} 条生词为 Markdown`)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '导出失败', 'error')
+  }
 }
 
-function handleExportTsv() {
+async function handleExportTsv() {
   if (!filteredVocab.value.length) return
-  exportVocabularyTsv(filteredVocab.value)
-  showToast(`已导出 ${filteredVocab.value.length} 条生词为 Anki TSV`, 'success')
+  try {
+    const outcome = await exportVocabularyTsv(filteredVocab.value)
+    showExportSuccessToast(outcome, `已导出 ${filteredVocab.value.length} 条生词为 Anki TSV`)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '导出失败', 'error')
+  }
 }
 
 function onDialogKeydown(event: KeyboardEvent) {

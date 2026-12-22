@@ -25,7 +25,7 @@ export function useToast() {
   function showToast(message: string, tone: ToastTone = 'info', action?: ToastAction) {
     const id = ++seq
     items.value = [...items.value.slice(-3), { id, message, tone, action }]
-    window.setTimeout(() => dismissToast(id), action ? 4200 : 2800)
+    window.setTimeout(() => dismissToast(id), action ? 6000 : 2800)
   }
 
   return { items, showToast, dismissToast }

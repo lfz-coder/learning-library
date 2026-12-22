@@ -14,6 +14,7 @@ import {
   type DonutSlice,
 } from '../lib/convertFormats'
 import { useToast } from './useToast'
+import { useStoragePaths } from './useStoragePaths'
 
 export type ExportScope = 'chapter' | 'source'
 export type ExportPhase = 'idle' | 'converting' | 'error'
@@ -32,15 +33,17 @@ export interface ExportContext {
 export interface ExportPopoverDeps {
   capabilities: Ref<ConvertCapabilities | null>
   exportContext: () => ExportContext
-  exportChapterMarkdown: (framework?: string) => Promise<void>
-  exportSourceMarkdown: (framework?: string) => Promise<void>
-  exportSourceZip: () => Promise<void>
+  exportChapterMarkdown: (framework?: string, forceBrowser?: boolean) => Promise<void>
+  exportSourceMarkdown: (framework?: string, forceBrowser?: boolean) => Promise<void>
+  exportSourceZip: (forceBrowser?: boolean) => Promise<void>
+  openStorageSettings?: () => void
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms))
 
 export function useExportPopover(deps: ExportPopoverDeps) {
   const { showToast } = useToast()
+  const storagePaths = useStoragePaths()
 
   const open = ref(false)
   const phase = ref<ExportPhase>('idle')
@@ -52,7 +55,12 @@ export function useExportPopover(deps: ExportPopoverDeps) {
   const loadingFrameworks = ref(false)
   const selectedFramework = ref<string>('all')
   const frameworkHint = ref('')
+  const forceBrowserDownload = ref(false)
   const rootEl = shallowRef<HTMLElement | null>(null)
+
+  const usingDefaultDir = computed(
+    () => storagePaths.exportMode.value === 'directory' && !forceBrowserDownload.value,
+  )
 
   const sourceFrameworkCache = new Map<string, string[]>()
   const inFlightFrameworks = new Map<string, Promise<string[]>>()
@@ -207,8 +215,20 @@ export function useExportPopover(deps: ExportPopoverDeps) {
       errorText.value = ''
     }
     syncSelectedFramework()
+    forceBrowserDownload.value = false
     open.value = true
+    void storagePaths.refresh(false)
     if (ctx.sourceId) void ensureSourceFrameworks(ctx.sourceId)
+  }
+
+  function toggleForceBrowser() {
+    if (busy.value) return
+    forceBrowserDownload.value = !forceBrowserDownload.value
+  }
+
+  function openExportPathSettings() {
+    close()
+    deps.openStorageSettings?.()
   }
 
   function togglePanel() {
@@ -301,7 +321,7 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     errorText.value = ''
     phase.value = 'converting'
     try {
-      await deps.exportSourceZip()
+      await deps.exportSourceZip(forceBrowserDownload.value)
       if (token === runToken) close()
     } catch (cause) {
       if (token !== runToken) return
@@ -348,8 +368,8 @@ export function useExportPopover(deps: ExportPopoverDeps) {
       const framework = fwList.length >= 2 ? (selectedFramework.value || 'all') : undefined
       const pageId = scope.value === 'chapter' ? ctx.pageId : null
       if (slice.mode === 'sync') {
-        if (pageId) await deps.exportChapterMarkdown(framework)
-        else await deps.exportSourceMarkdown(framework)
+        if (pageId) await deps.exportChapterMarkdown(framework, forceBrowserDownload.value)
+        else await deps.exportSourceMarkdown(framework, forceBrowserDownload.value)
         if (token === runToken) close()
         return
       }
@@ -362,8 +382,10 @@ export function useExportPopover(deps: ExportPopoverDeps) {
       })
       const done = await pollJob(job.id, token)
       const base = pageId ? ctx.chapterTitle || 'chapter' : ctx.sourceName || ctx.sourceId
-      const filename = await downloadConvertJob(done.id, `${base}.${id}`)
-      showToast(`已导出 ${filename}`, 'success')
+      const outcome = await downloadConvertJob(done.id, `${base}.${id}`, {
+        forceBrowser: forceBrowserDownload.value,
+      })
+      storagePaths.showExportSuccessToast(outcome)
       if (token === runToken) close()
     } catch (cause) {
       if (token !== runToken) return
@@ -487,6 +509,12 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     showFrameworkLoading,
     selectedFramework,
     frameworkHint,
+    defaultExportDir: storagePaths.defaultExportDir,
+    exportMode: storagePaths.exportMode,
+    forceBrowserDownload,
+    usingDefaultDir,
+    toggleForceBrowser,
+    openExportPathSettings,
     rootEl,
     hasSource,
     hasChapter,

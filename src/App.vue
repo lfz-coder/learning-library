@@ -11,6 +11,8 @@ import {
   type ViewportAnchor,
 } from './lib/viewportAnchor'
 import { clearReadingPosition, getReadingPosition, saveReadingPosition } from './lib/readingPosition'
+import { clearVideoProgressByPage, clearVideoProgressBySource } from './lib/videoProgress'
+import { dispatchVideoSeek } from './lib/videoStudy'
 import { formatBlockquote } from './lib/selectionMarkdown'
 import type { TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
@@ -31,6 +33,7 @@ import { useReadingState } from './composables/useReadingState'
 import { useTheme, type ThemeMode } from './composables/useTheme'
 import { useConfirm } from './composables/useConfirm'
 import { useToast } from './composables/useToast'
+import { useStoragePaths } from './composables/useStoragePaths'
 import type { SearchHit } from './lib/searchApi'
 import TopBar from './components/TopBar.vue'
 import CommandPalette, { type PaletteCommand } from './components/CommandPalette.vue'
@@ -57,6 +60,7 @@ const PageNoteEditor = defineAsyncComponent(() => import('./components/PageNoteE
 const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, resetAppearance } = useTheme()
 const { confirm } = useConfirm()
 const { showToast } = useToast()
+const { showExportSuccessToast } = useStoragePaths()
 
 const noteStore = useSelectionNotes()
 const library = useLibrary()
@@ -89,6 +93,7 @@ const {
   retry: retryTask,
   confirmLogin: confirmImportLogin,
   skipPage: skipImportPage,
+  fallbackQuality: fallbackImportQuality,
   refreshTasks,
   refreshSources,
 } = useSources()
@@ -308,7 +313,13 @@ const annotationQuery = ref('')
 const filterCurrentVariant = ref(false)
 const pendingJumpNote = shallowRef<{ note: SelectionNote; edit: boolean } | null>(null)
 const pendingJumpNoteId = shallowRef<{ sourceId: string; pageId: string; noteId: string } | null>(null)
-const pendingJumpSearch = shallowRef<{ sourceId: string; pageId: string; query: string; snippet?: string } | null>(null)
+const pendingJumpSearch = shallowRef<{
+  sourceId: string
+  pageId: string
+  query: string
+  snippet?: string
+  videoTimestamp?: number | null
+} | null>(null)
 let pendingPreferredPageId: string | undefined
 let preservePendingJump = false
 
@@ -449,10 +460,10 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
     },
     {
       id: 'open-manager-trash',
-      label: '打开回收站',
-      description: '恢复或彻底清理已删除的资料源与章节',
+      label: '打开回收站与存储路径',
+      description: '查看数据路径、配置默认导出目录，或恢复与清理回收站',
       icon: 'trash',
-      keywords: ['trash', 'bin', 'recycle', '回收站', '恢复'],
+      keywords: ['trash', 'bin', 'recycle', 'storage', 'path', 'export', '回收站', '恢复', '存储', '路径', '导出'],
       category: 'action',
     },
     {
@@ -761,6 +772,7 @@ async function handlePurgeSource(id: string) {
     if (importError.value) showToast(importError.value, 'error')
     return
   }
+  clearVideoProgressBySource(id)
   exportPopover.invalidateFrameworks(id)
   const freed = formatFreedBytes(result.freedBytes)
   showToast(freed ? `已彻底删除资料源，释放 ${freed}` : '已彻底删除资料源', 'success')
@@ -770,6 +782,7 @@ async function handlePurgeChapter(pageId: string) {
   if (!activeId.value) return
   try {
     const result = await purgeChapterApi(activeId.value, pageId)
+    clearVideoProgressByPage(activeId.value, pageId)
     exportPopover.invalidateFrameworks(activeId.value)
     const freed = formatFreedBytes(result.freedBytes)
     showToast(freed ? `已彻底删除章节，释放 ${freed}` : '已彻底删除章节', 'success')
@@ -781,10 +794,22 @@ async function handlePurgeChapter(pageId: string) {
 
 async function handleEmptyTrash() {
   const targetSourceId = activeId.value || undefined
+  const trashedSourceIds = sourceTrash.value.map(s => s.id)
+  const trashedChapterIds = targetSourceId ? chapterTrash.value.map(p => p.id) : []
   const result = await clearTrash(targetSourceId)
   if (!result) {
     if (importError.value) showToast(importError.value, 'error')
     return
+  }
+  const skippedSourceIds = new Set(result.skipped.filter(item => item.type === 'source').map(item => item.id))
+  const skippedChapterIds = new Set(result.skipped.filter(item => item.type === 'chapter').map(item => item.id))
+  for (const sid of trashedSourceIds) {
+    if (!skippedSourceIds.has(sid)) clearVideoProgressBySource(sid)
+  }
+  if (targetSourceId) {
+    for (const pid of trashedChapterIds) {
+      if (!skippedChapterIds.has(pid)) clearVideoProgressByPage(targetSourceId, pid)
+    }
   }
   exportPopover.invalidateFrameworks()
   if (activeId.value) {
@@ -928,8 +953,15 @@ async function handlePaletteHit(payload: { hit: SearchHit; query: string }) {
     !reading.value
 
   if (hit.docType === 'chapter') {
+    const videoTs = typeof hit.videoTimestamp === 'number' && Number.isFinite(hit.videoTimestamp)
+      ? hit.videoTimestamp
+      : null
     if (sameChapter) {
-      readerRef.value?.highlightSearchTerm(hitQuery, hit.snippet)
+      if (videoTs !== null) {
+        dispatchVideoSeek(videoTs, 0)
+      } else {
+        readerRef.value?.highlightSearchTerm(hitQuery, hit.snippet)
+      }
       return
     }
     pendingJumpSearch.value = {
@@ -937,6 +969,7 @@ async function handlePaletteHit(payload: { hit: SearchHit; query: string }) {
       pageId: hit.pageId,
       query: hitQuery,
       snippet: hit.snippet,
+      videoTimestamp: videoTs,
     }
     if (hit.sourceId !== activeId.value) preservePendingJump = true
     const switched = await switchSource(hit.sourceId, hit.pageId)
@@ -1070,7 +1103,11 @@ function handleSnapshotReady(pageId: string, snapshotEl: HTMLElement) {
     pendingJumpSearch.value = null
     pendingEditorReturnAnchor.value = null
     window.setTimeout(() => {
-      readerRef.value?.highlightSearchTerm(pendingSearch.query, pendingSearch.snippet)
+      if (typeof pendingSearch.videoTimestamp === 'number' && Number.isFinite(pendingSearch.videoTimestamp)) {
+        dispatchVideoSeek(pendingSearch.videoTimestamp, 0)
+      } else {
+        readerRef.value?.highlightSearchTerm(pendingSearch.query, pendingSearch.snippet)
+      }
     }, 80)
     return
   }
@@ -1137,21 +1174,38 @@ function handleSnapshotReady(pageId: string, snapshotEl: HTMLElement) {
   setScrollTop(centerStage.value, 0)
 }
 
-async function exportCurrentChapter(framework?: string) {
+async function exportCurrentChapter(framework?: string, forceBrowser?: boolean) {
   if (!activeId.value || !selected.value) return
-  const filename = await downloadExport(
+  const outcome = await downloadExport(
     exportChapterUrl(activeId.value, selected.value.id, framework),
     `${selected.value.title || 'chapter'}.md`,
+    { forceBrowser },
   )
-  showToast(`已导出 ${filename}`, 'success')
+  showExportSuccessToast(outcome)
 }
 
-async function exportActiveSource(format: 'zip' | 'md', framework?: string) {
+async function exportActiveSource(format: 'zip' | 'md', framework?: string, forceBrowser?: boolean) {
   if (!activeId.value) return
   const name = activeSource.value?.name || activeId.value
   showToast(format === 'zip' ? '正在打包资料源 ZIP…' : '正在生成合集 Markdown…', 'info')
-  const filename = await downloadExport(exportSourceUrl(activeId.value, format, framework), `${name}.${format}`)
-  showToast(`已导出 ${filename}`, 'success')
+  const outcome = await downloadExport(
+    exportSourceUrl(activeId.value, format, framework),
+    `${name}.${format}`,
+    { forceBrowser },
+  )
+  showExportSuccessToast(outcome)
+}
+
+async function handleDownloadNotes() {
+  try {
+    const title = annotationScope.value === 'source'
+      ? (activeSource.value?.name || selected.value?.title)
+      : selected.value?.title
+    const outcome = await noteStore.download(filteredScopedNotes.value, title)
+    showExportSuccessToast(outcome)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '导出笔记失败', 'error')
+  }
 }
 
 function openManager(tab: ManagerTab = 'sources') {
@@ -1280,8 +1334,9 @@ const exportPopover = useExportPopover({
     chapterVariants: variantOptions.value,
   }),
   exportChapterMarkdown: exportCurrentChapter,
-  exportSourceMarkdown: (framework?: string) => exportActiveSource('md', framework),
-  exportSourceZip: () => exportActiveSource('zip'),
+  exportSourceMarkdown: (framework?: string, forceBrowser?: boolean) => exportActiveSource('md', framework, forceBrowser),
+  exportSourceZip: (forceBrowser?: boolean) => exportActiveSource('zip', undefined, forceBrowser),
+  openStorageSettings: () => openManager('trash'),
 })
 
 const fileDrop = useFileDropConvert({
@@ -2060,6 +2115,7 @@ watch(tasks, (next, previous) => {
               @cancel-import="cancelImport(activeId)"
               @confirm-login="confirmImportLogin($event)"
               @skip-page="skipImportPage($event)"
+              @fallback-quality="fallbackImportQuality($event)"
               @show-tasks="openManager('tasks')"
             />
           </div>
@@ -2099,7 +2155,7 @@ watch(tasks, (next, previous) => {
         @note="updateState({ note: $event })"
         @toggle-note-expand="noteExpanded = !noteExpanded"
         @retry-state="retryState"
-        @download-notes="noteStore.download(filteredScopedNotes, annotationScope === 'source' ? (activeSource?.name || selected?.title) : selected?.title)"
+        @download-notes="handleDownloadNotes"
         @select-note="handleSelectCompanionNote($event, false)"
         @annotate-note="handleSelectCompanionNote($event, true)"
         @reanchor-note="startReanchorNote"
@@ -2184,6 +2240,7 @@ watch(tasks, (next, previous) => {
       @retry-task="retryTask($event)"
       @confirm-login="confirmImportLogin($event)"
       @skip-page="skipImportPage($event)"
+      @fallback-quality="fallbackImportQuality($event)"
       @remove-task="removeTask($event)"
       @clear-tasks="handleClearTasks"
       @clear-diagnostics="handleClearDiagnostics"

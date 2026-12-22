@@ -18,6 +18,7 @@ import {
   type DonutSlice,
 } from '../lib/convertFormats'
 import { useToast } from './useToast'
+import { useStoragePaths } from './useStoragePaths'
 
 export type DropPhase = 'closed' | 'dragging' | 'choose' | 'converting' | 'error'
 
@@ -35,6 +36,7 @@ const sleep = (ms: number) => new Promise<void>(resolve => window.setTimeout(res
 
 export function useFileDropConvert(deps: FileDropConvertDeps) {
   const { showToast } = useToast()
+  const { showExportSuccessToast } = useStoragePaths()
 
   const phase = ref<DropPhase>('closed')
   const slices = ref<DonutSlice[]>(buildImportSlices(null))
@@ -299,8 +301,8 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
       } else {
         const job = await startFileConvert(files, slice.id)
         const done = await pollJob(job.id, token)
-        const filename = await downloadConvertJob(done.id, fallbackName(files, slice.id))
-        showToast(`已转换 ${filename}`, 'success')
+        const outcome = await downloadConvertJob(done.id, fallbackName(files, slice.id))
+        showExportSuccessToast(outcome, `已转换 ${outcome.filename}`)
       }
       if (token === runToken) close()
     } catch (cause) {

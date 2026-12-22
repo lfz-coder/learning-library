@@ -1,4 +1,46 @@
-export async function downloadExport(url: string, fallbackFilename: string): Promise<string> {
+import { ensureStoragePathsLoaded, getCachedStoragePaths } from '../composables/useStoragePaths'
+import {
+  saveTextToDefaultExportDir,
+  type ExportOutcome,
+  type SavedExportResult,
+} from './storagePaths'
+
+export interface ExportDownloadOptions {
+  /** Force browser download even when a default export directory is configured. */
+  forceBrowser?: boolean
+}
+
+function appendSaveToDefault(url: string): string {
+  const sep = url.includes('?') ? '&' : '?'
+  return `${url}${sep}saveTo=default`
+}
+
+async function shouldSaveToDefaultDir(options?: ExportDownloadOptions): Promise<boolean> {
+  if (options?.forceBrowser) return false
+  const info = getCachedStoragePaths() ?? (await ensureStoragePathsLoaded(false))
+  return !!info && info.exportMode === 'directory' && !!info.defaultExportDir && info.defaultExportDirValid
+}
+
+export async function downloadExport(
+  url: string,
+  fallbackFilename: string,
+  options?: ExportDownloadOptions,
+): Promise<ExportOutcome> {
+  if (await shouldSaveToDefaultDir(options)) {
+    const res = await fetch(appendSaveToDefault(url))
+    const payload = (await res.json().catch(() => null)) as (SavedExportResult & { error?: string }) | null
+    if (!res.ok || !payload) {
+      throw new Error(payload?.error || `导出失败（HTTP ${res.status}）`)
+    }
+    return {
+      mode: 'directory',
+      filename: payload.filename || fallbackFilename,
+      savedPath: payload.savedPath,
+      exportDir: payload.exportDir,
+      sizeBytes: payload.sizeBytes,
+    }
+  }
+
   const res = await fetch(url)
   if (!res.ok) {
     const err = await res.json().catch(() => null)
@@ -24,7 +66,35 @@ export async function downloadExport(url: string, fallbackFilename: string): Pro
   a.download = filename
   a.click()
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500)
-  return filename
+  return { mode: 'browser', filename }
+}
+
+export async function saveOrDownloadText(
+  filename: string,
+  content: string,
+  mime: string,
+  options?: ExportDownloadOptions,
+): Promise<ExportOutcome> {
+  if (await shouldSaveToDefaultDir(options)) {
+    const saved = await saveTextToDefaultExportDir(filename, content)
+    return {
+      mode: 'directory',
+      filename: saved.filename,
+      savedPath: saved.savedPath,
+      exportDir: saved.exportDir,
+      sizeBytes: saved.sizeBytes,
+    }
+  }
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return { mode: 'browser', filename }
 }
 
 export function exportChapterUrl(sourceId: string, pageId: string, framework?: string): string {

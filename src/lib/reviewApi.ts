@@ -8,6 +8,8 @@ import type {
   VocabMeaning,
 } from '../types/library'
 import { api } from './request'
+import { saveOrDownloadText } from './exportDownload'
+import type { ExportOutcome } from './storagePaths'
 
 export interface ReviewQueueResponse {
   summary: ReviewSummary
@@ -120,23 +122,11 @@ export function deleteVocabulary(
   return api(`/api/vocabulary/${encodeURIComponent(vocabId)}`, 'DELETE')
 }
 
-function triggerTextDownload(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
 function formatMeaningsInline(meanings: VocabMeaning[]): string {
   return meanings.map(m => (m.pos ? `${m.pos} ${m.text}` : m.text)).join('；')
 }
 
-export function exportVocabularyMarkdown(items: VocabItem[]): void {
+export function exportVocabularyMarkdown(items: VocabItem[]): Promise<ExportOutcome> {
   const dateTag = new Date().toISOString().slice(0, 10)
   const lines: string[] = [
     `# 个人生词本（${dateTag}）`,
@@ -163,14 +153,18 @@ export function exportVocabularyMarkdown(items: VocabItem[]): void {
     }
     lines.push('')
   }
-  triggerTextDownload(`vocabulary-${dateTag}.md`, lines.join('\n'), 'text/markdown; charset=utf-8')
+  return saveOrDownloadText(
+    `vocabulary-${dateTag}.md`,
+    lines.join('\n'),
+    'text/markdown; charset=utf-8',
+  )
 }
 
 function sanitizeTsvCell(text: string): string {
   return (text || '').replace(/[\t\r\n]+/g, ' ').trim()
 }
 
-export function exportVocabularyTsv(items: VocabItem[]): void {
+export function exportVocabularyTsv(items: VocabItem[]): Promise<ExportOutcome> {
   const dateTag = new Date().toISOString().slice(0, 10)
   const rows = items.map(item => {
     const phonetic = item.phonetic ? `/${item.phonetic}/` : ''
@@ -183,7 +177,7 @@ export function exportVocabularyTsv(items: VocabItem[]): void {
       sanitizeTsvCell(context),
     ].join('\t')
   })
-  triggerTextDownload(
+  return saveOrDownloadText(
     `vocabulary-anki-${dateTag}.tsv`,
     rows.join('\n') + (rows.length ? '\n' : ''),
     'text/tab-separated-values; charset=utf-8',

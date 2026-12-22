@@ -8,6 +8,7 @@ import { useToast } from '../composables/useToast'
 import SourceManager from './SourceManager.vue'
 import AdminPanel from './AdminPanel.vue'
 import McpSettingsPanel from './McpSettingsPanel.vue'
+import StoragePathsCard from './StoragePathsCard.vue'
 import AppIcon from './AppIcon.vue'
 
 export type ManagerTab = 'sources' | 'tasks' | 'trash' | 'diagnostics' | 'mcp'
@@ -48,6 +49,7 @@ const emit = defineEmits<{
   'retry-task': [taskId: string]
   'confirm-login': [taskId: string]
   'skip-page': [taskId: string]
+  'fallback-quality': [taskId: string]
   'remove-task': [taskId: string]
   'clear-tasks': []
   'clear-diagnostics': []
@@ -378,7 +380,13 @@ defineExpose({ open, close })
                 <b>{{ task.progress }}%</b>
                 <template v-if="task.status === 'waiting_login'">
                   <button type="button" class="btn-primary btn-sm" @click="emit('confirm-login', task.id)">我已登录，继续</button>
-                  <button type="button" class="btn-sm" @click="emit('skip-page', task.id)">跳过此篇</button>
+                  <button
+                    v-if="task.actionHint === 'video_quality_login' || task.actionHint === 'video_vip_downgrade'"
+                    type="button"
+                    class="btn-sm"
+                    @click="emit('fallback-quality', task.id)"
+                  >使用当前最高画质继续</button>
+                  <button v-else type="button" class="btn-sm" @click="emit('skip-page', task.id)">跳过此篇</button>
                 </template>
                 <button
                   v-if="isActiveImport(task)"
@@ -420,8 +428,10 @@ defineExpose({ open, close })
           </div>
         </section>
 
-        <!-- Tab 3: Trash -->
+        <!-- Tab 3: Trash & Storage Paths -->
         <section v-else-if="tab === 'trash'" class="task-list-panel">
+          <StoragePathsCard />
+
           <div class="trash-toolbar">
             <div class="trash-summary">
               <template v-if="totalTrash">

@@ -184,14 +184,48 @@ onBeforeUnmount(() => {
         <button type="button" class="export-error-retry" @click="controller.retry()">重试</button>
       </div>
 
-      <p v-else class="export-foot-tip">
-        <template v-if="controller.convertAvailable.value">
-          提示：也可直接拖入本地文件转换或入库
-        </template>
-        <template v-else>
-          转换服务未启用，当前仅支持同步 ZIP 与 Markdown 导出
-        </template>
-      </p>
+      <template v-else>
+        <div class="export-dest-bar">
+          <div class="export-dest-info">
+            <AppIcon :name="controller.usingDefaultDir.value ? 'folder' : 'download'" :size="13" />
+            <span
+              v-if="controller.usingDefaultDir.value"
+              class="export-dest-path"
+              :title="`将保存到：${controller.defaultExportDir.value}`"
+            >
+              保存到：{{ controller.defaultExportDir.value }}
+            </span>
+            <span v-else class="export-dest-path">
+              导出方式：浏览器默认下载
+            </span>
+          </div>
+          <div class="export-dest-actions">
+            <button
+              v-if="controller.exportMode.value === 'directory'"
+              type="button"
+              class="export-dest-link"
+              @click="controller.toggleForceBrowser()"
+            >
+              {{ controller.forceBrowserDownload.value ? '用默认目录' : '改为浏览器下载' }}
+            </button>
+            <button
+              type="button"
+              class="export-dest-link"
+              @click="controller.openExportPathSettings()"
+            >
+              {{ controller.exportMode.value === 'directory' ? '路径设置' : '设置目录' }}
+            </button>
+          </div>
+        </div>
+        <p class="export-foot-tip">
+          <template v-if="controller.convertAvailable.value">
+            提示：也可直接拖入本地文件转换或入库
+          </template>
+          <template v-else>
+            转换服务未启用，当前仅支持同步 ZIP 与 Markdown 导出
+          </template>
+        </p>
+      </template>
     </div>
   </div>
 </template>

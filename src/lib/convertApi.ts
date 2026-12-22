@@ -1,5 +1,6 @@
 import type { ImportTask } from '../types/library'
-import { downloadExport } from './exportDownload'
+import { downloadExport, type ExportDownloadOptions } from './exportDownload'
+import type { ExportOutcome } from './storagePaths'
 import type { ConvertCapabilities, ConvertFormatInfo } from './convertFormats'
 
 export type ConvertJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -100,8 +101,12 @@ export async function getConvertJob(id: string, signal = AbortSignal.timeout(POL
 
 export const convertDownloadUrl = (id: string) => '/api/convert/' + encodeURIComponent(id) + '/download'
 
-export function downloadConvertJob(id: string, fallbackFilename: string): Promise<string> {
-  return downloadExport(convertDownloadUrl(id), fallbackFilename)
+export function downloadConvertJob(
+  id: string,
+  fallbackFilename: string,
+  options?: ExportDownloadOptions,
+): Promise<ExportOutcome> {
+  return downloadExport(convertDownloadUrl(id), fallbackFilename, options)
 }
 
 export async function cancelConvertJob(id: string): Promise<void> {
