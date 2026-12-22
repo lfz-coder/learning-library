@@ -163,6 +163,7 @@ let frame = 0
 let hideHoverTimer: number | undefined
 let linkShowTimer: number | undefined
 let linkHideTimer: number | undefined
+let selectionChangeTimer: number | undefined
 let linkSeq = 0
 let activeSelectionRange: Range | null = null
 let scrollContainer: HTMLElement | null = null
@@ -173,6 +174,11 @@ const TOOLBAR_GAP = 10
 
 type ViewportRect = { left: number; top: number; right: number; bottom: number; width: number; height: number }
 
+function isTouchOrNarrowViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  return window.innerWidth <= 768 || (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
+}
+
 function computeFixedToolbarPos(anchorRect: ViewportRect, barWidth: number, barHeight: number) {
   const vw = window.innerWidth
   const vh = window.innerHeight
@@ -182,19 +188,37 @@ function computeFixedToolbarPos(anchorRect: ViewportRect, barWidth: number, barH
   const maxLeft = Math.max(VIEWPORT_PAD, vw - effectiveWidth - VIEWPORT_PAD)
   const left = Math.round(Math.min(Math.max(VIEWPORT_PAD, centerX - effectiveWidth / 2), maxLeft))
 
-  const topAbove = anchorRect.top - TOOLBAR_GAP - effectiveHeight
-  const topBelow = anchorRect.bottom + TOOLBAR_GAP
-  let below = false
-  let top = topAbove
-  if (topAbove < TOP_SAFE) {
-    below = true
-    top = topBelow
-  }
+  // On Android touch / narrow screens, the OS native Copy/Share floating bar appears above
+  // the selection; place our toolbar below the selection to avoid overlapping it.
+  const preferBelow = isTouchOrNarrowViewport()
+  const gap = preferBelow ? 18 : TOOLBAR_GAP
+  const topAbove = anchorRect.top - (preferBelow ? 64 : TOOLBAR_GAP) - effectiveHeight
+  const topBelow = anchorRect.bottom + gap
   const maxTop = Math.max(TOP_SAFE, vh - effectiveHeight - VIEWPORT_PAD)
-  if (below && top > maxTop) {
-    top = topAbove >= TOP_SAFE ? topAbove : maxTop
-    if (top === topAbove) below = false
+
+  let below = preferBelow
+  let top = preferBelow ? topBelow : topAbove
+
+  if (preferBelow) {
+    if (topBelow > maxTop) {
+      if (topAbove >= TOP_SAFE) {
+        below = false
+        top = topAbove
+      } else {
+        top = maxTop
+      }
+    }
+  } else {
+    if (topAbove < TOP_SAFE) {
+      below = true
+      top = topBelow
+    }
+    if (below && top > maxTop) {
+      top = topAbove >= TOP_SAFE ? topAbove : maxTop
+      if (top === topAbove) below = false
+    }
   }
+
   top = Math.round(Math.min(Math.max(TOP_SAFE, top), maxTop))
   return { left, top, below }
 }
@@ -466,6 +490,28 @@ function onDocumentSelectionChange() {
     window.clearTimeout(hideHoverTimer)
     hoveredObject.value = null
   }
+  window.clearTimeout(selectionChangeTimer)
+  if (!sel || sel.isCollapsed) {
+    if (selectionBar.value && isTouchOrNarrowViewport()) {
+      selectionChangeTimer = window.setTimeout(() => {
+        const cur = window.getSelection()
+        if (!cur || cur.isCollapsed) {
+          selectionBar.value = null
+          activeSelectionRange = null
+        }
+      }, 140)
+    }
+    return
+  }
+  // On Android touch / mobile WebView, handle drags fire selectionchange without pointerup.
+  // Debounce so the toolbar settles smoothly without jumping while dragging selection handles.
+  selectionChangeTimer = window.setTimeout(() => {
+    const cur = window.getSelection()
+    if (!cur?.rangeCount || cur.isCollapsed || !body.value) return
+    const range = cur.getRangeAt(0)
+    if (!body.value.contains(range.commonAncestorContainer) && !range.intersectsNode(body.value)) return
+    captureSelection()
+  }, 160)
 }
 
 function onDocumentPointerUp(event: PointerEvent) {
@@ -535,6 +581,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(hideHoverTimer)
   window.clearTimeout(linkShowTimer)
   window.clearTimeout(linkHideTimer)
+  window.clearTimeout(selectionChangeTimer)
   document.removeEventListener('pointerdown', onDocumentPointerDown)
   document.removeEventListener('pointerup', onDocumentPointerUp)
   document.removeEventListener('selectionchange', onDocumentSelectionChange)
@@ -611,11 +658,11 @@ function findOverlappingNotes(passage: Passage): SelectionNote[] {
   return hit
 }
 
-function captureSelection(event: PointerEvent | KeyboardEvent) {
+function captureSelection(event?: PointerEvent | KeyboardEvent) {
   if (!index || !body.value || !host.value) return
   if (tableResize?.isInteracting()) return
   if (event instanceof KeyboardEvent && !event.shiftKey && event.key !== 'Shift') return
-  if (event.target instanceof Element && event.target.closest('.dict-card, [data-snapshot-ui]')) return
+  if (event?.target instanceof Element && event.target.closest('.dict-card, [data-snapshot-ui]')) return
   const selection = window.getSelection()
   if (!selection?.rangeCount || selection.isCollapsed) {
     selectionBar.value = null
