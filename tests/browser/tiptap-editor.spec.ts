@@ -142,12 +142,13 @@ test('Tiptap rich editor uploads local image and inserts video/audio nodes that 
     const videoSrc = await editorVideo.getAttribute('src')
     expect(videoSrc).toMatch(/^\/content\/d2l-zh\/assets\/[0-9a-f]{64}\.mp4$/)
 
-    // 3. Insert external audio via media popover
+    // 3. Insert external audio via unified auto-detect media popover (external-link mode)
     await page.locator('.tiptap-toolbar').getByRole('button', { name: '插入媒体', exact: true }).click()
     const mediaPopover = page.getByRole('dialog', { name: '插入媒体' })
     await expect(mediaPopover).toBeVisible()
-    await mediaPopover.getByRole('button', { name: '外链音频' }).click()
+    await mediaPopover.locator('input[type="checkbox"]').uncheck()
     await mediaPopover.locator('input[type="url"]').fill('https://example.org/demo-audio.mp3')
+    await expect(mediaPopover.locator('.media-detect-pill')).toHaveText('音频')
     await mediaPopover.getByRole('button', { name: '插入', exact: true }).click()
 
     const editorAudio = field.locator('audio').first()

@@ -12,6 +12,9 @@ import MarkdownCodeEditor from './MarkdownCodeEditor.vue'
 import FormulaTools from './FormulaTools.vue'
 import CommandDictionaryModal from './CommandDictionaryModal.vue'
 import AppIcon from './AppIcon.vue'
+import MediaInsertPopover from './MediaInsertPopover.vue'
+import { formatMediaMarkdown } from '../lib/mediaApi'
+import type { HostedMediaAsset } from '../types/library'
 
 const props = withDefaults(
   defineProps<{
@@ -43,6 +46,17 @@ const savePhase = ref<'idle' | 'saving' | 'saved'>('idle')
 const mdInput = ref<InstanceType<typeof MarkdownCodeEditor>>()
 const previewEl = ref<HTMLElement>()
 const dictRef = ref<InstanceType<typeof CommandDictionaryModal>>()
+const showMediaPopover = ref(false)
+
+function insertPageNoteMedia(asset: HostedMediaAsset) {
+  const snippet = `\n${formatMediaMarkdown(asset)}\n`
+  if (mdInput.value) {
+    mdInput.value.insertWrap(snippet, '', '')
+  } else {
+    handleUpdate(`${props.modelValue}${snippet}`)
+  }
+  showMediaPopover.value = false
+}
 
 const showEditor = computed(() => viewMode.value === 'edit' || viewMode.value === 'split')
 const showPreview = computed(() => viewMode.value === 'split' || viewMode.value === 'preview')
@@ -261,6 +275,26 @@ onBeforeUnmount(() => {
           <button type="button" class="toolbar-btn" title="代码块" @click="insertMd('\n```python\n', '\n```\n', '# 代码')">代码块</button>
           <button type="button" class="toolbar-btn" title="引用" @click="insertMd('> ', '', '引用内容')"><AppIcon name="quote" :size="14" /></button>
           <button type="button" class="toolbar-btn" title="列表" @click="insertMd('- ', '', '列表项')"><AppIcon name="list" :size="14" /></button>
+          <div class="toolbar-popover-anchor">
+            <button
+              type="button"
+              class="toolbar-btn"
+              :class="{ active: showMediaPopover }"
+              title="插入图片、视频或音频（本地/网址）"
+              aria-label="插入媒体"
+              :aria-expanded="showMediaPopover"
+              @click="showMediaPopover = !showMediaPopover"
+            >
+              <AppIcon name="image" :size="14" />
+              <span>媒体</span>
+            </button>
+            <MediaInsertPopover
+              v-if="showMediaPopover"
+              mode="note"
+              @insert="insertPageNoteMedia"
+              @close="showMediaPopover = false"
+            />
+          </div>
           <span class="page-note-toolbar-sep" aria-hidden="true" />
           <button type="button" class="toolbar-btn" @click="dictRef?.open()">
             <AppIcon name="book" :size="14" />

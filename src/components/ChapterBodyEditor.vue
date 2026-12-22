@@ -55,6 +55,9 @@ import FormulaTools from './FormulaTools.vue'
 import EditorSlashMenu, { type SlashCommandItem } from './EditorSlashMenu.vue'
 import EditorBubbleMenu from './EditorBubbleMenu.vue'
 import AppIcon from './AppIcon.vue'
+import MediaInsertPopover from './MediaInsertPopover.vue'
+import { uploadSourceMediaFile } from '../lib/mediaApi'
+import type { HostedMediaAsset } from '../types/library'
 import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{
@@ -305,39 +308,30 @@ async function uploadAndInsertFile(file: File) {
   const ed = editor.value
   if (!ed) return
   const sid = (props.sourceId || 'd2l-zh').trim()
-  const form = new FormData()
-  form.append('file', file, file.name || 'asset')
   uploading.value = true
   try {
-    const resp = await fetch(`/api/sources/${encodeURIComponent(sid)}/assets/upload`, {
-      method: 'POST',
-      body: form,
-    })
-    const data = await resp.json().catch(() => ({}))
-    if (!resp.ok) {
-      throw new Error(data?.error || `上传失败（${resp.status}）`)
-    }
-    const url = String(data.url || '')
-    const name = String(data.name || file.name || '')
-    const mime = String(data.mime || file.type || '')
-    const kind = String(data.kind || '')
-    if (!url) throw new Error('上传成功但未返回资源地址')
-
-    if (ed.state.selection instanceof NodeSelection) {
-      ed.commands.setTextSelection(ed.state.selection.to)
-    }
-    if (kind === 'image') {
-      ed.chain().focus().setImage({ src: url, alt: name }).run()
-    } else if (kind === 'video') {
-      ed.chain().focus().insertContent({ type: 'richVideo', attrs: { src: url, type: mime, title: name } }).run()
-    } else if (kind === 'audio') {
-      ed.chain().focus().insertContent({ type: 'richAudio', attrs: { src: url, type: mime, title: name } }).run()
-    }
-    showToast(`已插入${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}`, 'success')
+    const asset = await uploadSourceMediaFile(sid, file)
+    insertMediaAsset(asset)
+    showToast(`已插入${asset.kind === 'image' ? '图片' : asset.kind === 'video' ? '视频' : '音频'}`, 'success')
   } catch (err) {
     showToast(err instanceof Error ? err.message : '媒体上传失败', 'error')
   } finally {
     uploading.value = false
+  }
+}
+
+function insertMediaAsset(asset: HostedMediaAsset) {
+  const ed = editor.value
+  if (!ed || !asset.url) return
+  if (ed.state.selection instanceof NodeSelection) {
+    ed.commands.setTextSelection(ed.state.selection.to)
+  }
+  if (asset.kind === 'image') {
+    ed.chain().focus().setImage({ src: asset.url, alt: asset.name }).run()
+  } else if (asset.kind === 'video') {
+    ed.chain().focus().insertContent({ type: 'richVideo', attrs: { src: asset.url, type: asset.mime || '', title: asset.name } }).run()
+  } else if (asset.kind === 'audio') {
+    ed.chain().focus().insertContent({ type: 'richAudio', attrs: { src: asset.url, type: asset.mime || '', title: asset.name } }).run()
   }
 }
 
@@ -1360,54 +1354,14 @@ watch(
             >
               <AppIcon name="image" :size="14" />
             </button>
-            <div v-if="activePopover === 'media'" class="toolbar-popover toolbar-media-popover" role="dialog" aria-label="插入媒体">
-              <div class="media-upload-grid">
-                <button type="button" class="media-menu-btn" @click="triggerFileInput('image')">
-                  <AppIcon name="image" :size="14" />
-                  <span>上传图片</span>
-                </button>
-                <button type="button" class="media-menu-btn" @click="triggerFileInput('video')">
-                  <AppIcon name="video" :size="14" />
-                  <span>上传视频</span>
-                </button>
-                <button type="button" class="media-menu-btn" @click="triggerFileInput('audio')">
-                  <AppIcon name="music" :size="14" />
-                  <span>上传音频</span>
-                </button>
-              </div>
-              <div class="media-url-section">
-                <div class="media-url-tabs">
-                  <button
-                    type="button"
-                    class="media-tab-btn"
-                    :class="{ active: mediaUrlKind === 'video' }"
-                    @click="mediaUrlKind = 'video'"
-                  >
-                    外链视频
-                  </button>
-                  <button
-                    type="button"
-                    class="media-tab-btn"
-                    :class="{ active: mediaUrlKind === 'audio' }"
-                    @click="mediaUrlKind = 'audio'"
-                  >
-                    外链音频
-                  </button>
-                </div>
-                <div class="media-url-row">
-                  <input
-                    v-model="mediaUrlInput"
-                    type="url"
-                    class="toolbar-popover-input"
-                    :placeholder="mediaUrlKind === 'video' ? '输入视频 URL（.mp4/.webm）' : '输入音频 URL（.mp3/.wav）'"
-                    @keydown.enter.prevent="insertMediaByUrl"
-                  />
-                  <button type="button" class="btn-primary btn-sm" :disabled="!mediaUrlInput.trim()" @click="insertMediaByUrl">
-                    插入
-                  </button>
-                </div>
-              </div>
-            </div>
+            <MediaInsertPopover
+              v-if="activePopover === 'media'"
+              mode="source"
+              :source-id="sourceId"
+              :disabled="uploading"
+              @insert="insertMediaAsset"
+              @close="closePopovers"
+            />
           </div>
 
           <!-- Insert learning blocks, Mermaid & divider dropdown -->

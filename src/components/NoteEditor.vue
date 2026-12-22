@@ -3,7 +3,9 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { uploadMedia } from '../lib/noteStorage'
 import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { useConfirm } from '../composables/useConfirm'
-import type { NoteColor, NoteStyle, SelectionAnchor, SelectionNote } from '../types/library'
+import type { HostedMediaAsset, NoteColor, NoteStyle, SelectionAnchor, SelectionNote } from '../types/library'
+import { formatMediaMarkdown } from '../lib/mediaApi'
+import MediaInsertPopover from './MediaInsertPopover.vue'
 import type { NoteSaveOptions } from '../composables/useSelectionNotes'
 import FormulaTools from './FormulaTools.vue'
 import NoteBody from './NoteBody.vue'
@@ -33,6 +35,12 @@ const { confirm } = useConfirm()
 const draft = ref(props.note?.content ?? '')
 const color = ref<NoteColor>(props.note?.color ?? 'amber')
 const style = ref<NoteStyle>(props.note?.style ?? 'highlight')
+const showMediaPopover = ref(false)
+
+function insertNoteMedia(asset: HostedMediaAsset) {
+  draft.value += `\n${formatMediaMarkdown(asset)}\n`
+  showMediaPopover.value = false
+}
 const tags = ref<string[]>([...(props.note?.tags ?? [])])
 const cloze = ref(Boolean(props.note?.cloze))
 const customTag = ref('')
@@ -406,6 +414,26 @@ defineExpose({
             <span>添加附件</span>
             <input type="file" :disabled="busy" @change="fileChanged" />
           </label>
+          <div class="toolbar-popover-anchor">
+            <button
+              type="button"
+              class="btn-ghost btn-sm"
+              :disabled="busy"
+              aria-label="插入媒体"
+              :aria-expanded="showMediaPopover"
+              @click="showMediaPopover = !showMediaPopover"
+            >
+              <AppIcon name="image" :size="13" />
+              <span>插入媒体</span>
+            </button>
+            <MediaInsertPopover
+              v-if="showMediaPopover"
+              mode="note"
+              :disabled="busy"
+              @insert="insertNoteMedia"
+              @close="showMediaPopover = false"
+            />
+          </div>
           <button v-if="!embedded && note" type="button" class="btn-ghost btn-sm" :disabled="busy" @click="deleteNote">删除便利贴</button>
         </div>
         <div class="manage-actions">

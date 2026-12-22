@@ -379,6 +379,13 @@ export function renderMarkdownToHtml(source: string): string {
         continue
       }
 
+      // Standalone HTML <video> or <audio> media block
+      if (/^\s*<(video|audio)\b[^>]*>[\s\S]*<\/\1>\s*$/i.test(line)) {
+        blocks.push(line.trim())
+        i++
+        continue
+      }
+
       // Paragraph (collect until blank line or block starter)
       const para: string[] = []
       while (
@@ -408,8 +415,8 @@ export function renderMarkdownToHtml(source: string): string {
 
   return DOMPurify.sanitize(blocks.join('\n'), {
     FORBID_TAGS: ['form', 'style', 'iframe', 'object', 'embed', 'base', 'link', 'meta'],
-    ADD_TAGS: ['details', 'summary', 'mark', 'u', 's'],
-    ADD_ATTR: ['open', 'target', 'rel', 'style'],
+    ADD_TAGS: ['details', 'summary', 'mark', 'u', 's', 'video', 'audio', 'source'],
+    ADD_ATTR: ['open', 'target', 'rel', 'style', 'controls', 'muted', 'playsinline', 'preload', 'poster', 'type'],
     ALLOW_DATA_ATTR: true,
   })
 }

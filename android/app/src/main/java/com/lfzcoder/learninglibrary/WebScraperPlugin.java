@@ -9,11 +9,14 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -31,7 +34,10 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -401,6 +407,7 @@ public class WebScraperPlugin extends Plugin {
 
         AtomicBoolean cancelled = registerTaskFlag(taskId);
         AtomicBoolean finished = new AtomicBoolean(false);
+        final Map<String, JSObject> sniffedMediaMap = Collections.synchronizedMap(new LinkedHashMap<>());
 
         mainHandler.post(() -> {
             if (cancelled.get()) {
@@ -458,6 +465,13 @@ public class WebScraperPlugin extends Plugin {
                         res.put("title", parsed.optString("title", ""));
                         res.put("finalUrl", parsed.optString("finalUrl", url));
                         res.put("html", parsed.optString("html", ""));
+                        JSArray mediaArr = new JSArray();
+                        synchronized (sniffedMediaMap) {
+                            for (JSObject item : sniffedMediaMap.values()) {
+                                mediaArr.put(item);
+                            }
+                        }
+                        res.put("sniffedMedia", mediaArr);
                         cleanup.run();
                         call.resolve(res);
                     } catch (Exception e) {
@@ -493,6 +507,43 @@ public class WebScraperPlugin extends Plugin {
 
             hiddenWv.setWebChromeClient(new WebChromeClient());
             hiddenWv.setWebViewClient(new WebViewClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    try {
+                        if (request != null && request.getUrl() != null) {
+                            String reqUrl = request.getUrl().toString();
+                            String lower = reqUrl.toLowerCase();
+                            String pathOnly = lower.split("[?#]", 2)[0];
+                            String detectedKind = null;
+                            String streamType = "direct";
+                            if (pathOnly.endsWith(".m3u8")) {
+                                detectedKind = "video";
+                                streamType = "hls";
+                            } else if (pathOnly.endsWith(".mp4") || pathOnly.endsWith(".webm") || pathOnly.endsWith(".mov") || pathOnly.endsWith(".m4v")) {
+                                detectedKind = "video";
+                            } else if (pathOnly.endsWith(".mp3") || pathOnly.endsWith(".m4a") || pathOnly.endsWith(".wav") || pathOnly.endsWith(".ogg") || pathOnly.endsWith(".aac")) {
+                                detectedKind = "audio";
+                            }
+                            if (detectedKind != null && !reqUrl.startsWith("blob:") && !reqUrl.startsWith("data:")) {
+                                synchronized (sniffedMediaMap) {
+                                    if (!sniffedMediaMap.containsKey(reqUrl) && sniffedMediaMap.size() < 20) {
+                                        JSObject item = new JSObject();
+                                        item.put("url", reqUrl);
+                                        item.put("kind", detectedKind);
+                                        item.put("streamType", streamType);
+                                        Map<String, String> reqHeaders = request.getRequestHeaders();
+                                        String ref = reqHeaders != null ? reqHeaders.get("Referer") : null;
+                                        item.put("referer", ref != null ? ref : url);
+                                        sniffedMediaMap.put(reqUrl, item);
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    return super.shouldInterceptRequest(view, request);
+                }
+
                 @Override
                 public void onPageStarted(WebView view, String pageUrl, android.graphics.Bitmap favicon) {
                     super.onPageStarted(view, pageUrl, favicon);

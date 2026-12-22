@@ -194,3 +194,46 @@ test('Markdown <br> whitelist renders in tables/paragraphs while keeping code, m
   await expect(preview.locator('table tbody tr').nth(2).locator('td').nth(1)).toHaveText('<br onclick=1>')
   await expect(preview.locator('table tbody tr').nth(2).locator('td').nth(1).locator('br')).toHaveCount(0)
 })
+
+test('reset button is never clipped inside overflow:hidden containers, no blue resize line lingers after drag/scroll, and no bottom scrollbar gap appears', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.addInitScript(() => localStorage.setItem('learning-library:right-open', 'false'))
+  await page.route('**/content/d2l-zh/page.html', route => route.fulfill({
+    contentType: 'text/html',
+    body: `<main><div class="panel-tabset"><div class="tab-content"><div class="tab-pane active">${sample}</div></div></div></main>`,
+  }))
+
+  await page.goto('/')
+  const tabset = page.locator('.panel-tabset').first()
+  const shell = tabset.locator('.snapshot-table-shell').first()
+  const frame = shell.locator('.snapshot-table-scroll')
+  const table = frame.locator('table')
+  const resetBtn = shell.locator('.snapshot-table-reset-btn')
+  await expect(table).toBeVisible()
+
+  // Drag column 0 very wide so table overflows horizontally
+  const firstTh = table.locator('thead th').nth(0)
+  const colResizer = firstTh.locator('.table-col-resizer')
+  const colBox = (await colResizer.boundingBox())!
+  await page.mouse.move(colBox.x + colBox.width / 2, colBox.y + colBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(colBox.x + colBox.width / 2 + 520, colBox.y + colBox.height / 2, { steps: 6 })
+  await page.mouse.up()
+
+  // Reset button must be completely inside shell & tabset (top >= shell.top, never clipped)
+  await expect(resetBtn).toBeVisible()
+  const shellBox = (await shell.boundingBox())!
+  const tabBox = (await tabset.boundingBox())!
+  const btnBox = (await resetBtn.boundingBox())!
+  expect(btnBox.y).toBeGreaterThanOrEqual(shellBox.y - 1)
+  expect(btnBox.y).toBeGreaterThanOrEqual(tabBox.y)
+
+  // No lingering is-hover or is-dragging blue resize line after pointerup + horizontal scroll
+  await frame.evaluate(el => { el.scrollLeft = 120 })
+  await expect(table.locator('.table-col-resizer.is-hover, .table-col-resizer.is-dragging')).toHaveCount(0)
+
+  // Bottom border of scroll frame must hug table tightly (no ~11px transparent scrollbar gap)
+  const frameBox = (await frame.boundingBox())!
+  const tableBox = (await table.boundingBox())!
+  expect(Math.abs((frameBox.y + frameBox.height) - (tableBox.y + tableBox.height))).toBeLessThanOrEqual(3)
+})

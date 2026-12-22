@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import type { SourceConfig, SourceInput, VideoProbeResult, VideoQualityOption } from '../types/library'
+import type { MediaInspectResult, SourceConfig, SourceInput, VideoProbeResult, VideoQualityOption } from '../types/library'
 import { probeVideoQualities } from '../lib/importApi'
+import { inspectMediaUrl } from '../lib/mediaApi'
 import AppIcon from './AppIcon.vue'
 import AppSelect from './AppSelect.vue'
 
@@ -47,15 +48,21 @@ const saving = ref(false)
 const error = ref('')
 const nameInput = ref<HTMLInputElement>()
 
-// Video quality probe state
+// Smart URL / video inspect state
 const probing = ref(false)
 const probeError = ref('')
+const inspectResult = ref<MediaInspectResult | null>(null)
 const probeResult = ref<VideoProbeResult | null>(null)
 const lastProbedUrl = ref('')
 let probeController: AbortController | null = null
 let probeSeq = 0
+let autoInspectTimer: number | null = null
 
 function abortPendingProbe() {
+  if (autoInspectTimer !== null) {
+    window.clearTimeout(autoInspectTimer)
+    autoInspectTimer = null
+  }
   if (probeController) {
     probeController.abort()
     probeController = null
@@ -65,7 +72,19 @@ function abortPendingProbe() {
 const isLikelyVideoUrl = computed(() => {
   const url = form.homepage.trim()
   if (!/^https?:\/\//i.test(url)) return false
-  return /bilibili\.com\/video\/(BV[0-9A-Za-z]+|av\d+)/i.test(url) || /\.(mp4|webm|mov|ogg|m4v)(\?|$)/i.test(url)
+  return (
+    /bilibili\.com\/video\/(BV[0-9A-Za-z]+|av\d+)/i.test(url) ||
+    /\.(mp4|webm|mov|ogg|m4v|m3u8|mp3|wav|m4a|png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)
+  )
+})
+
+const inspectKindLabel = computed(() => {
+  const kind = inspectResult.value?.kind
+  if (kind === 'video') return inspectResult.value?.platform === 'bilibili' ? 'B 站视频' : '在线视频'
+  if (kind === 'audio') return '在线音频'
+  if (kind === 'image') return '在线图片'
+  if (kind === 'article') return '网页文章'
+  return ''
 })
 
 const canProbeVideo = computed(() => {
@@ -127,13 +146,21 @@ const emptyEpisodeSelection = computed(
 )
 
 watch(() => form.homepage, (nextUrl) => {
-  if (nextUrl.trim() !== lastProbedUrl.value) {
+  const trimmed = nextUrl.trim()
+  if (trimmed !== lastProbedUrl.value) {
     probeSeq++
     abortPendingProbe()
     probing.value = false
+    inspectResult.value = null
     probeResult.value = null
     probeError.value = ''
     form.selectedEpisodes = []
+    if (!props.lockedImport && !props.importing && /^https?:\/\/[^/\s]+/i.test(trimmed)) {
+      autoInspectTimer = window.setTimeout(() => {
+        autoInspectTimer = null
+        void runProbeVideo({ auto: true })
+      }, 500)
+    }
   }
 })
 
@@ -142,7 +169,7 @@ onBeforeUnmount(() => {
   abortPendingProbe()
 })
 
-async function runProbeVideo() {
+async function runProbeVideo(opts: { auto?: boolean } = {}) {
   const url = form.homepage.trim()
   if (!url) return
   const seq = ++probeSeq
@@ -152,37 +179,86 @@ async function runProbeVideo() {
   probing.value = true
   probeError.value = ''
   try {
-    const res = await probeVideoQualities(url, form.proxy.trim(), controller.signal, form.browserProfile.trim())
+    let inspected: MediaInspectResult | null = null
+    try {
+      inspected = await inspectMediaUrl(url, {
+        proxy: form.proxy.trim(),
+        browserProfile: form.browserProfile.trim(),
+        allowBrowserSniff: !opts.auto,
+        signal: controller.signal,
+      })
+    } catch {
+      // Fallback to legacy probe-video endpoint if /api/media/inspect is mocked/unavailable
+      const legacy = await probeVideoQualities(url, form.proxy.trim(), controller.signal, form.browserProfile.trim())
+      if (seq !== probeSeq || controller.signal.aborted) return
+      lastProbedUrl.value = url
+      if (legacy.supported && legacy.qualities?.length) {
+        inspected = {
+          url,
+          kind: 'video',
+          title: legacy.collectionTitle || legacy.title || url,
+          platform: legacy.platform || 'html5',
+          candidates: [],
+          videoProbe: legacy,
+          canHostLocally: true,
+        }
+      } else {
+        inspected = {
+          url,
+          kind: 'article',
+          title: url,
+          platform: 'web',
+          candidates: [],
+          videoProbe: null,
+          canHostLocally: false,
+          reason: '未在该链接中检测到可独立下载的视频流，将按普通网页方式导入。',
+        }
+      }
+    }
     if (seq !== probeSeq || controller.signal.aborted) return
     lastProbedUrl.value = url
-    if (!res.supported || !res.qualities?.length) {
-      probeResult.value = null
-      probeError.value = '未在该链接中检测到可独立下载的视频流，将按普通网页方式导入。'
-      return
+    inspectResult.value = inspected
+
+    if (!form.name.trim() && inspected?.title && inspected.title !== url) {
+      form.name = inspected.videoProbe?.collectionTitle || inspected.title
     }
-    probeResult.value = res
-    if (!form.name.trim() && (res.collectionTitle || res.title)) {
-      form.name = res.collectionTitle || res.title || ''
-    }
-    if (!form.videoQuality && res.recommendedQn) {
-      form.videoQuality = String(res.recommendedQn)
-    }
-    if (res.episodes && res.episodes.length > 1) {
-      const validIds = new Set(res.episodes.map(ep => ep.id))
-      const preserved = form.selectedEpisodes.filter(id => validIds.has(id))
-      if (preserved.length) {
-        form.selectedEpisodes = preserved
+
+    const res = inspected?.videoProbe ?? null
+    if (inspected?.kind === 'video' && res && res.supported && res.qualities?.length) {
+      probeResult.value = res
+      if (!form.videoQuality && res.recommendedQn) {
+        form.videoQuality = String(res.recommendedQn)
+      }
+      if (res.platform !== 'bilibili' && form.adapter === 'auto') {
+        form.adapter = 'media'
+      }
+      if (res.episodes && res.episodes.length > 1) {
+        const validIds = new Set(res.episodes.map(ep => ep.id))
+        const preserved = form.selectedEpisodes.filter(id => validIds.has(id))
+        if (preserved.length) {
+          form.selectedEpisodes = preserved
+        } else {
+          const current = res.episodes.find(ep => ep.isCurrent) ?? res.episodes[0]
+          form.selectedEpisodes = current ? [current.id] : []
+        }
       } else {
-        const current = res.episodes.find(ep => ep.isCurrent) ?? res.episodes[0]
-        form.selectedEpisodes = current ? [current.id] : []
+        form.selectedEpisodes = []
       }
     } else {
-      form.selectedEpisodes = []
+      probeResult.value = null
+      if (inspected?.kind === 'audio' || inspected?.kind === 'image') {
+        if (form.adapter === 'auto') form.adapter = 'media'
+      } else if (!opts.auto && inspected?.reason) {
+        probeError.value = inspected.reason
+      }
     }
   } catch (e) {
     if (seq !== probeSeq || controller.signal.aborted) return
+    inspectResult.value = null
     probeResult.value = null
-    probeError.value = e instanceof Error ? e.message : '探测视频画质失败'
+    if (!opts.auto) {
+      probeError.value = e instanceof Error ? e.message : '识别网址失败'
+    }
   } finally {
     if (probeController === controller) {
       probeController = null
@@ -294,7 +370,7 @@ async function submit() {
             v-model="form.homepage"
             type="url"
             :disabled="importing || lockedImport"
-            placeholder="https://example.com 或 https://www.bilibili.com/video/BV..."
+            placeholder="粘贴任意网页、视频（B 站 / 直链 / 页面视频）、音频或图片网址…"
           />
           <button
             v-if="canProbeVideo"
@@ -302,13 +378,23 @@ async function submit() {
             class="btn-sm video-probe-btn"
             :class="{ 'is-highlight': isLikelyVideoUrl }"
             :disabled="probing"
-            @click="runProbeVideo"
+            @click="runProbeVideo()"
           >
             <AppIcon name="video" :size="13" />
-            <span>{{ probing ? '探测中…' : '探测画质' }}</span>
+            <span>{{ probing ? '识别中…' : '智能识别' }}</span>
           </button>
         </div>
       </label>
+    </div>
+
+    <div
+      v-if="inspectResult && !probeResult"
+      class="media-inspect-banner"
+      :data-kind="inspectResult.kind"
+      role="status"
+    >
+      <span class="media-inspect-badge">{{ inspectKindLabel }}</span>
+      <span class="media-inspect-reason">{{ inspectResult.reason || '已自动识别链接类型' }}</span>
     </div>
 
     <p v-if="probeError" class="video-probe-note" role="status">{{ probeError }}</p>

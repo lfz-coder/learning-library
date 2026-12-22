@@ -544,3 +544,74 @@ test('cancel and failure roll back uncommitted assets, DB rows, and stop foregro
   const pages = await db.query('SELECT id FROM imported_pages WHERE source_id = ?', ['bili-cancel-1'])
   assert.equal(pages.length, 0)
 })
+
+test('mobile unified /api/media/inspect, WebView sniffedMedia, /assets/upload dedup, and /assets/fetch-url', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+  const scraper = makeMockBiliScraper(fs, {
+    onRenderPage: async (opts) => ({
+      title: 'SPA 视频课程页',
+      finalUrl: opts.url,
+      html: '<div id="app"></div>',
+      sniffedMedia: [
+        { url: 'https://cdn.example.com/lesson-01.mp4', kind: 'video', streamType: 'direct', referer: opts.url },
+      ],
+    }),
+  })
+  const router = new LocalBackendRouter(db, fs, undefined, scraper)
+
+  // Create source first
+  const src = await router.handle('/api/sources', 'POST', {
+    source: {
+      id: 'mobile-media-test',
+      name: '移动端媒体测试',
+      homepage: '',
+      kind: 'website',
+    },
+  })
+
+  // 1. Direct URL inspection
+  const imgInspect = await router.handle('/api/media/inspect', 'POST', { url: 'https://cdn.example.com/diagram.png' })
+  assert.equal(imgInspect.kind, 'image')
+  assert.equal(imgInspect.canHostLocally, true)
+
+  const audInspect = await router.handle('/api/media/inspect', 'POST', { url: 'https://cdn.example.com/talk.mp3' })
+  assert.equal(audInspect.kind, 'audio')
+
+  // 2. SPA page -> WebView shouldInterceptRequest sniffedMedia
+  const spaInspect = await router.handle('/api/media/inspect', 'POST', { url: 'https://spa.example.com/watch/1' })
+  assert.equal(spaInspect.kind, 'video')
+  assert.equal(spaInspect.candidates[0].url, 'https://cdn.example.com/lesson-01.mp4')
+
+  // 3. Source asset upload with SHA-256 deduplication
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const up1 = await router.handle(`/api/sources/${encodeURIComponent(src.id)}/assets/upload`, 'POST', {
+    filename: 'chart.png',
+    contentType: 'image/png',
+    bytes: pngBytes,
+  })
+  const up2 = await router.handle(`/api/sources/${encodeURIComponent(src.id)}/assets/upload`, 'POST', {
+    filename: 'chart-copy.png',
+    contentType: 'image/png',
+    bytes: pngBytes,
+  })
+  assert.equal(up1.kind, 'image')
+  assert.equal(up1.url, up2.url)
+  assert.ok(fs.files.has(up1.url.replace(/^\/content\//, '')))
+
+  // 4. Remote media fetch-url for source & note
+  const fetchedSrc = await router.handle(`/api/sources/${encodeURIComponent(src.id)}/assets/fetch-url`, 'POST', {
+    url: 'https://spa.example.com/watch/1',
+  })
+  assert.equal(fetchedSrc.kind, 'video')
+  assert.ok(fetchedSrc.url.startsWith(`/content/${src.id}/assets/`))
+  assert.ok(fs.files.has(fetchedSrc.url.replace(/^\/content\//, '')))
+
+  const fetchedNote = await router.handle('/api/media/fetch-url', 'POST', {
+    url: 'https://cdn.example.com/diagram.png',
+  })
+  assert.equal(fetchedNote.kind, 'image')
+  assert.ok(fetchedNote.url.startsWith('/content/_media/'))
+  assert.ok(fs.files.has(fetchedNote.url.replace(/^\/content\//, '')))
+})

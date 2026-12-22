@@ -13,6 +13,7 @@ import {
   selectStreamsFromPlayurl,
 } from './mobileVideoImport'
 import { downloadAndRewriteArticleImages, extractArticleFromHtml } from './mobileWebImport'
+import { isDirectAudioUrl, isDirectImageUrl } from './mobileMediaInspect'
 import { indexChapter } from './searchIndex'
 import type { FileStore, SqlExecutor } from './types'
 import type { DownloadProgressEvent, WebScraperBridge } from './webScraper'
@@ -366,10 +367,14 @@ export class MobileImportQueue {
 
       if (isBilibiliVideoUrl(url)) {
         await this.runBilibiliImport(taskId, ctrl, writtenFiles, committedPageIds)
-      } else if (isDirectVideoUrl(url)) {
+      } else if (isDirectVideoUrl(url) || source.adapter === 'media' || Boolean((source.videoQuality || '').trim())) {
         await this.runHtml5VideoImport(taskId, ctrl, writtenFiles, committedPageIds)
+      } else if (isDirectAudioUrl(url)) {
+        await this.runDirectMediaImport(taskId, ctrl, 'audio', writtenFiles, committedPageIds)
+      } else if (isDirectImageUrl(url)) {
+        await this.runDirectMediaImport(taskId, ctrl, 'image', writtenFiles, committedPageIds)
       } else {
-        // Check if page is a webpage/article (or HTML5 video)
+        // Check if page is a webpage/article (or HTML5 video / sniffed stream)
         await this.runWebArticleImport(taskId, ctrl, writtenFiles, committedPageIds)
       }
 
@@ -756,6 +761,75 @@ export class MobileImportQueue {
       `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicVideoUrl)}"><source src="${escapeAttr(publicVideoUrl)}" type="video/mp4" /></video>`,
     ].join('\n')
 
+    const localPath = `pages/${pageId}.html`
+    await this.fs.writeText(`${source.id}/${localPath}`, html)
+    writtenFiles.push(`${source.id}/${localPath}`)
+
+    const now = utcNow()
+    await this.db.run(
+      `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
+       VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
+      [source.id, pageId, title, pageId, url, localPath, now],
+    )
+    await indexChapter(this.db, {
+      sourceId: source.id,
+      pageId,
+      title,
+      html,
+      pageType: 'article',
+      edited: false,
+      now,
+    })
+    committedPageIds.push(pageId)
+    this.metricsCounters.pages++
+  }
+
+  private async runDirectMediaImport(
+    taskId: string,
+    ctrl: ActiveTaskControl,
+    kind: 'audio' | 'image',
+    writtenFiles: string[],
+    committedPageIds: string[],
+  ): Promise<void> {
+    const source = ctrl.source
+    const url = source.homepage.trim()
+    const label = kind === 'audio' ? '音频' : '图片'
+    this.updateTask(taskId, { progress: 18, message: `正在下载${label}到本地…` })
+    const pathPart = url.split('?')[0].split('#')[0]
+    const dot = pathPart.lastIndexOf('.')
+    const ext = dot >= 0 ? pathPart.slice(dot).toLowerCase() : (kind === 'audio' ? '.mp3' : '.png')
+    const assetRel = `assets/media-${shortHash(url)}${ext}`
+    const destRelPath = `${source.id}/${assetRel}`
+    writtenFiles.push(destRelPath)
+
+    const res = await this.scraper.httpGet({
+      url,
+      referer: url,
+      responseType: 'file',
+      destRelPath,
+      timeoutMs: 30000,
+      maxBytes: kind === 'image' ? 20 * 1024 * 1024 : 100 * 1024 * 1024,
+      taskId,
+    })
+    if (res.status >= 400 || res.bytes <= 0) {
+      throw new Error(`下载${label}失败（HTTP ${res.status}）`)
+    }
+    this.assertNotCancelled(ctrl)
+    this.metricsCounters.assets++
+
+    const fallbackTitle = decodeURIComponent(pathPart.split('/').pop() || `在线${label}`)
+    const title = source.name || fallbackTitle
+    const publicUrl = `/content/${encodeURIComponent(source.id)}/${assetRel}`
+    const mediaHtml = kind === 'audio'
+      ? `<audio controls preload="metadata" src="${escapeAttr(publicUrl)}"></audio>`
+      : `<figure><img src="${escapeAttr(publicUrl)}" alt="${escapeAttr(title)}" /><figcaption>${escapeHtml(title)}</figcaption></figure>`
+    const html = [
+      `<h1>${escapeHtml(title)}</h1>`,
+      mediaHtml,
+      `<p class="import-meta">来源：<a href="${escapeAttr(url)}">${escapeHtml(url)}</a></p>`,
+    ].join('\n')
+
+    const pageId = `${kind}-${shortHash(url)}`
     const localPath = `pages/${pageId}.html`
     await this.fs.writeText(`${source.id}/${localPath}`, html)
     writtenFiles.push(`${source.id}/${localPath}`)

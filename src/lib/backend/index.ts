@@ -157,7 +157,17 @@ export async function backendFetch(
   }
   const method = (init?.method || 'GET').toUpperCase()
   let parsedBody: unknown = undefined
-  if (typeof init?.body === 'string' && init.body.trim()) {
+  if (typeof FormData !== 'undefined' && init?.body instanceof FormData) {
+    const entry = init.body.get('file') || init.body.get('asset')
+    if (entry instanceof Blob) {
+      const buf = await entry.arrayBuffer()
+      parsedBody = {
+        filename: entry instanceof File ? entry.name : 'asset',
+        contentType: entry.type || '',
+        bytes: new Uint8Array(buf),
+      }
+    }
+  } else if (typeof init?.body === 'string' && init.body.trim()) {
     try {
       parsedBody = JSON.parse(init.body)
     } catch {

@@ -48,10 +48,18 @@ export interface RenderPageOptions {
   taskId?: string
 }
 
+export interface SniffedMediaItem {
+  url: string
+  kind: 'video' | 'audio'
+  streamType: 'direct' | 'hls'
+  referer?: string
+}
+
 export interface RenderPageResult {
   title: string
   finalUrl: string
   html: string
+  sniffedMedia?: SniffedMediaItem[]
 }
 
 export interface DownloadAndMuxOptions {

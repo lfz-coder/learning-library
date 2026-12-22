@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch, watchEffect } from 'vue'
-import type { ContentPage } from '../types/library'
+import type { ContentPage, HostedMediaAsset } from '../types/library'
+import { formatMediaMarkdown } from '../lib/mediaApi'
+import MediaInsertPopover from './MediaInsertPopover.vue'
 import type { ViewportAnchor } from '../lib/viewportAnchor'
 import { api } from '../lib/request'
 import { chapterUrl } from '../lib/catalog'
@@ -86,6 +88,17 @@ function loadInitialRichBody(): string {
 const markdownBody = ref(initial.mode === 'markdown' ? initial.content : '')
 const richBody = ref(loadInitialRichBody())
 const showPreview = ref(false)
+const showMdMediaPopover = ref(false)
+
+function insertMdMedia(asset: HostedMediaAsset) {
+  const snippet = `\n${formatMediaMarkdown(asset)}\n`
+  if (mdInput.value) {
+    mdInput.value.insertWrap(snippet, '', '')
+  } else {
+    markdownBody.value += snippet
+  }
+  showMdMediaPopover.value = false
+}
 const saving = ref(false)
 const error = ref('')
 
@@ -549,6 +562,27 @@ async function save() {
             <button type="button" class="toolbar-btn" title="代码块" @click="insertMd('\n```python\n', '\n```\n', '# 代码')">代码块</button>
             <button type="button" class="toolbar-btn" title="引用" @click="insertMd('> ', '', '引用内容')"><AppIcon name="quote" :size="14" /></button>
             <button type="button" class="toolbar-btn" title="列表" @click="insertMd('- ', '', '列表项')"><AppIcon name="list" :size="14" /></button>
+            <div class="toolbar-popover-anchor">
+              <button
+                type="button"
+                class="toolbar-btn"
+                :class="{ active: showMdMediaPopover }"
+                title="插入图片、视频或音频（本地/网址）"
+                aria-label="插入媒体"
+                :aria-expanded="showMdMediaPopover"
+                @click="showMdMediaPopover = !showMdMediaPopover"
+              >
+                <AppIcon name="image" :size="14" />
+                <span>插入媒体</span>
+              </button>
+              <MediaInsertPopover
+                v-if="showMdMediaPopover"
+                mode="source"
+                :source-id="sourceId"
+                @insert="insertMdMedia"
+                @close="showMdMediaPopover = false"
+              />
+            </div>
           </div>
           <div class="toolbar-group">
             <button type="button" class="toolbar-btn" @click="dictRef?.open()">

@@ -241,7 +241,11 @@ export function enhanceSnapshotTables(
     let naturalColWidths: number[] | null = null
     let colElements: HTMLTableColElement[] = []
 
-    // Create floating reset button (hidden until table has custom size)
+    // Create top-right reset action bar inside shell (in-flow above scroll viewport so it is never clipped by overflow/scroll containers)
+    const actionsBar = document.createElement('div')
+    actionsBar.className = 'snapshot-table-actions'
+    actionsBar.setAttribute('data-snapshot-ui', 'true')
+
     const resetBtn = document.createElement('button')
     resetBtn.type = 'button'
     resetBtn.className = 'snapshot-table-reset-btn'
@@ -249,11 +253,13 @@ export function enhanceSnapshotTables(
     resetBtn.setAttribute('aria-label', '重置表格尺寸')
     resetBtn.title = '恢复表格默认列宽与行高'
     resetBtn.textContent = '重置尺寸'
-    shell.append(resetBtn)
+    actionsBar.append(resetBtn)
+    shell.insertBefore(actionsBar, viewport)
 
     const syncCustomState = () => {
       const hasCustom = Object.keys(state.cols).length > 0 || Object.keys(state.rows).length > 0
       shell!.classList.toggle('has-custom-size', hasCustom)
+      actionsBar.hidden = !hasCustom
       resetBtn.hidden = !hasCustom
     }
 
@@ -328,6 +334,23 @@ export function enhanceSnapshotTables(
       for (const el of list) el.classList.toggle(cls, on)
     }
 
+    const clearAllHoverAndDrag = () => {
+      for (const list of colHandlesByIdx.values()) {
+        for (const el of list) el.classList.remove('is-hover', 'is-dragging')
+      }
+      for (const list of rowHandlesByIdx.values()) {
+        for (const el of list) el.classList.remove('is-hover', 'is-dragging')
+      }
+    }
+
+    const onViewportScroll = () => {
+      if (!activeDrag) clearAllHoverAndDrag()
+    }
+    viewport.addEventListener('scroll', onViewportScroll, { passive: true })
+    cleanups.push(() => {
+      viewport.removeEventListener('scroll', onViewportScroll)
+    })
+
     const resetColumn = (colIdx: number) => {
       if (!(colIdx in state.cols)) return
       delete state.cols[colIdx]
@@ -398,7 +421,10 @@ export function enhanceSnapshotTables(
       colList.push(colHandle)
       colHandlesByIdx.set(colIdx, colList)
 
-      const onColEnter = () => setColClass(colIdx, 'is-hover', true)
+      const onColEnter = (e: PointerEvent) => {
+        if (e.pointerType !== 'mouse') return
+        setColClass(colIdx, 'is-hover', true)
+      }
       const onColLeave = () => setColClass(colIdx, 'is-hover', false)
       const onColDblClick = (e: MouseEvent) => {
         e.preventDefault()
@@ -408,6 +434,7 @@ export function enhanceSnapshotTables(
         resetColumn(colIdx)
       }
       const onColPointerDown = (e: PointerEvent) => {
+        if (e.pointerType === 'touch') return
         if (e.button !== 0) return
         e.preventDefault()
         e.stopPropagation()
@@ -426,8 +453,13 @@ export function enhanceSnapshotTables(
           const delta = moveEvent.clientX - startX
           if (!initialized && Math.abs(delta) < 1) return
           if (!initialized) {
+            const actualWidths = measureColumnWidths(colCount, cellPlacements)
             const cols = ensureColGroup()
-            startWidth = parseFloat(cols[colIdx]?.style.width || '0') || p.cell.getBoundingClientRect().width
+            for (let c = 0; c < colCount; c++) {
+              const w = Math.max(MIN_COL_WIDTH, Math.round(actualWidths[c] || 96))
+              if (cols[c]) cols[c].style.width = `${w}px`
+            }
+            startWidth = actualWidths[colIdx] || Math.round(p.cell.getBoundingClientRect().width)
             initialized = true
           }
           const nextWidth = Math.max(MIN_COL_WIDTH, Math.round(startWidth + delta))
@@ -455,6 +487,7 @@ export function enhanceSnapshotTables(
           activeDrag = false
           markSuppressed()
           setColClass(colIdx, 'is-dragging', false)
+          setColClass(colIdx, 'is-hover', false)
           document.body.classList.remove('is-table-resizing', 'is-table-resizing-col')
           if (initialized) {
             persist()
@@ -492,7 +525,10 @@ export function enhanceSnapshotTables(
       rowHandlesByIdx.set(rowIdx, rowList)
 
       const targetRow = rows[rowIdx]
-      const onRowEnter = () => setRowClass(rowIdx, 'is-hover', true)
+      const onRowEnter = (e: PointerEvent) => {
+        if (e.pointerType !== 'mouse') return
+        setRowClass(rowIdx, 'is-hover', true)
+      }
       const onRowLeave = () => setRowClass(rowIdx, 'is-hover', false)
       const onRowDblClick = (e: MouseEvent) => {
         e.preventDefault()
@@ -502,6 +538,7 @@ export function enhanceSnapshotTables(
         resetRow(rowIdx)
       }
       const onRowPointerDown = (e: PointerEvent) => {
+        if (e.pointerType === 'touch') return
         if (e.button !== 0) return
         e.preventDefault()
         e.stopPropagation()
@@ -543,6 +580,7 @@ export function enhanceSnapshotTables(
           activeDrag = false
           markSuppressed()
           setRowClass(rowIdx, 'is-dragging', false)
+          setRowClass(rowIdx, 'is-hover', false)
           document.body.classList.remove('is-table-resizing', 'is-table-resizing-row')
           if (moved) {
             persist()

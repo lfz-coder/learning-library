@@ -267,3 +267,39 @@ export interface ReviewQueueItem {
   contextSnippet?: string
   lookupCount?: number
 }
+
+export type DetectedMediaKind = 'image' | 'audio' | 'video' | 'article' | 'unknown'
+
+export interface DetectedMediaCandidate {
+  kind: 'image' | 'audio' | 'video'
+  url: string
+  mime?: string
+  ext?: string
+  label?: string
+  streamType?: 'direct' | 'hls' | 'dash' | 'bilibili'
+  referer?: string
+}
+
+export interface MediaInspectResult {
+  url: string
+  finalUrl?: string
+  kind: DetectedMediaKind
+  title: string
+  platform: string
+  mime?: string
+  candidates: DetectedMediaCandidate[]
+  videoProbe?: VideoProbeResult | null
+  canHostLocally: boolean
+  reason?: string
+}
+
+export interface HostedMediaAsset {
+  url: string
+  name: string
+  mime: string
+  kind: 'image' | 'audio' | 'video'
+  size?: number
+  sha256?: string
+  originalUrl?: string
+  title?: string
+}

@@ -645,6 +645,102 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
         return True
 
+    def handle_media_inspect_and_fetch(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if method != "POST":
+            return False
+        if path == "/api/media/inspect":
+            from .media_inspect import inspect_media_url
+            from .video_import import is_bilibili_video_url, load_saved_bilibili_cookies
+            try:
+                data = self.read_json()
+                url = str(data.get("url") or "").strip()
+                if not url:
+                    raise ValueError("请提供有效网址")
+                proxy = str(data.get("proxy") or "").strip()
+                browser_prof = str(data.get("browserProfile") or data.get("browser_profile") or "").strip()
+                allow_sniff = bool(data.get("allowBrowserSniff", True))
+                cookies: dict[str, str] | None = None
+                if is_bilibili_video_url(url):
+                    try:
+                        cookies = load_saved_bilibili_cookies(DATA, browser_profile=browser_prof) or None
+                    except Exception:
+                        cookies = None
+                result = inspect_media_url(
+                    url,
+                    cookies=cookies,
+                    proxy=proxy,
+                    allow_browser_sniff=allow_sniff,
+                )
+                self.send_json(200, result)
+            except PayloadTooLarge as exc:
+                self.send_json(413, {"error": str(exc)})
+            except (KeyError, TypeError, ValueError) as exc:
+                self.send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(502, {"error": f"网址识别失败：{exc}"})
+            return True
+
+        if path == "/api/media/fetch-url":
+            from .media_inspect import fetch_remote_media
+            try:
+                data = self.read_json()
+                url = str(data.get("url") or "").strip()
+                if not url:
+                    raise ValueError("请提供媒体网址")
+                result = fetch_remote_media(
+                    url,
+                    media_dir=ROOT / "_media",
+                    referer=str(data.get("referer") or "").strip(),
+                    proxy=str(data.get("proxy") or "").strip(),
+                    allow_browser_sniff=bool(data.get("allowBrowserSniff", True)),
+                )
+                self.send_json(201, result)
+            except PayloadTooLarge as exc:
+                self.send_json(413, {"error": str(exc)})
+            except AssetUploadError as exc:
+                self.send_json(exc.status, {"error": str(exc)})
+            except (KeyError, TypeError, ValueError) as exc:
+                self.send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(502, {"error": f"媒体抓取失败：{exc}"})
+            return True
+
+        if path.startswith("/api/sources/") and path.endswith("/assets/fetch-url"):
+            parts = [unquote(part) for part in path.strip("/").split("/") if part]
+            if len(parts) != 5 or parts[:2] != ["api", "sources"] or parts[3:] != ["assets", "fetch-url"]:
+                return False
+            source_id = parts[2]
+            from .media_inspect import fetch_remote_media
+            try:
+                data = self.read_json()
+                url = str(data.get("url") or "").strip()
+                if not url:
+                    raise ValueError("请提供媒体网址")
+                result = fetch_remote_media(
+                    url,
+                    store=STORE,
+                    root=ROOT,
+                    source_id=source_id,
+                    referer=str(data.get("referer") or "").strip(),
+                    proxy=str(data.get("proxy") or "").strip(),
+                    allow_browser_sniff=bool(data.get("allowBrowserSniff", True)),
+                )
+                self.send_json(201, result)
+            except PayloadTooLarge as exc:
+                self.send_json(413, {"error": str(exc)})
+            except LookupError as exc:
+                self.send_json(404, {"error": str(exc)})
+            except AssetUploadError as exc:
+                self.send_json(exc.status, {"error": str(exc)})
+            except (KeyError, TypeError, ValueError) as exc:
+                self.send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(502, {"error": f"媒体抓取失败：{exc}"})
+            return True
+
+        return False
+
     def _review_service(self) -> ReviewService:
         if REVIEW.store is STORE and REVIEW.chapters is CHAPTERS and REVIEW.dictionary is DICTIONARY:
             return REVIEW
@@ -913,6 +1009,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.handle_chapter_import("POST"):
             return
         if self.handle_asset_upload("POST"):
+            return
+        if self.handle_media_inspect_and_fetch("POST"):
             return
         if manage(self, "POST", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return

@@ -45,6 +45,12 @@ import {
   type OfflineDictionaryStore,
 } from './offlineDictionary'
 import { MobileImportQueue } from './mobileImportQueue'
+import {
+  MIME_TO_EXT,
+  fetchMobileRemoteMedia,
+  inspectMobileMediaUrl,
+  saveLocalSourceAsset,
+} from './mobileMediaInspect'
 import { probeVideoUrl } from './mobileVideoImport'
 import { createCapacitorWebScraper, type WebScraperBridge } from './webScraper'
 import { UnsupportedFeatureError, type FileStore, type SqlExecutor } from './types'
@@ -307,6 +313,39 @@ export class LocalBackendRouter {
     }
     if (path === '/api/media' && upperMethod === 'POST') {
       return this.saveMedia((body ?? {}) as { data?: string; filename?: string; contentType?: string })
+    }
+    if (path === '/api/media/inspect' && upperMethod === 'POST') {
+      const payload = (body ?? {}) as { url?: string; allowBrowserSniff?: boolean }
+      return inspectMobileMediaUrl(String(payload.url || ''), this.scraper, {
+        allowBrowserSniff: payload.allowBrowserSniff ?? true,
+      })
+    }
+    if (path === '/api/media/fetch-url' && upperMethod === 'POST') {
+      const payload = (body ?? {}) as { url?: string; referer?: string; allowBrowserSniff?: boolean }
+      return fetchMobileRemoteMedia({
+        url: String(payload.url || ''),
+        scraper: this.scraper,
+        referer: payload.referer,
+        allowBrowserSniff: payload.allowBrowserSniff ?? true,
+      })
+    }
+    const sourceAssetUploadMatch = path.match(/^\/api\/sources\/([^/]+)\/assets\/upload$/)
+    if (sourceAssetUploadMatch && upperMethod === 'POST') {
+      const sourceId = decodeURIComponent(sourceAssetUploadMatch[1])
+      return this.uploadSourceAsset(sourceId, (body ?? {}) as Record<string, unknown>)
+    }
+    const sourceAssetFetchMatch = path.match(/^\/api\/sources\/([^/]+)\/assets\/fetch-url$/)
+    if (sourceAssetFetchMatch && upperMethod === 'POST') {
+      const sourceId = decodeURIComponent(sourceAssetFetchMatch[1])
+      const payload = (body ?? {}) as { url?: string; referer?: string; allowBrowserSniff?: boolean }
+      return fetchMobileRemoteMedia({
+        url: String(payload.url || ''),
+        scraper: this.scraper,
+        db: this.db,
+        sourceId,
+        referer: payload.referer,
+        allowBrowserSniff: payload.allowBrowserSniff ?? true,
+      })
     }
 
     // --- Search ---
@@ -1164,12 +1203,45 @@ export class LocalBackendRouter {
     return { deleted: true }
   }
 
+  private async uploadSourceAsset(sourceId: string, payload: Record<string, unknown>) {
+    let bytes: Uint8Array
+    let filename = String(payload.filename || payload.name || '')
+    let contentType = String(payload.contentType || '')
+    if (payload.bytes instanceof Uint8Array) {
+      bytes = payload.bytes
+    } else if (typeof payload.data === 'string' && payload.data.trim()) {
+      const raw = payload.data.trim()
+      const comma = raw.indexOf(',')
+      const header = raw.startsWith('data:') && comma > 0 ? raw.slice(5, comma) : ''
+      const encoded = raw.startsWith('data:') && comma > 0 ? raw.slice(comma + 1) : raw
+      if (!contentType && header) {
+        contentType = header.split(';')[0].trim().toLowerCase()
+      }
+      const bin = atob(encoded)
+      bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    } else {
+      throw new Error('上传文件不能为空')
+    }
+    return saveLocalSourceAsset({
+      db: this.db,
+      fs: this.fs,
+      sourceId,
+      filename,
+      contentType,
+      bytes,
+    })
+  }
+
   private async saveMedia(payload: { data?: string; filename?: string; contentType?: string }): Promise<{ url: string }> {
     const dataUrl = String(payload.data || '')
     const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/)
     if (!match) throw new Error('无效的媒体数据')
-    const mime = payload.contentType || match[1] || 'application/octet-stream'
-    const ext = mime.includes('png') ? '.png' : mime.includes('jpeg') || mime.includes('jpg') ? '.jpg' : mime.includes('webp') ? '.webp' : '.bin'
+    const mime = (payload.contentType || match[1] || 'application/octet-stream').split(';')[0].trim().toLowerCase()
+    const rawName = String(payload.filename || '')
+    const dot = rawName.lastIndexOf('.')
+    const nameExt = dot >= 0 ? rawName.slice(dot).toLowerCase() : ''
+    const ext = MIME_TO_EXT[mime] || (nameExt && /^\.[a-z0-9]{2,5}$/.test(nameExt) ? nameExt : '.bin')
     const bin = atob(match[2])
     const bytes = new Uint8Array(bin.length)
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
