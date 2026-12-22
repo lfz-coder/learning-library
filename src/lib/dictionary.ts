@@ -1,3 +1,5 @@
+import { backendFetch } from './backend'
+
 export type DictionaryAccent = 'us' | 'uk'
 
 export interface DictionaryMeaning {
@@ -55,7 +57,7 @@ export async function lookupDictionary(query: string, signal?: AbortSignal): Pro
   const cached = lookupCache.get(key)
   if (cached) return cached
 
-  const res = await fetch(`/api/dictionary/lookup?q=${encodeURIComponent(query)}`, { signal })
+  const res = await backendFetch(`/api/dictionary/lookup?q=${encodeURIComponent(query)}`, { signal })
   if (!res.ok) {
     let msg = '查词服务暂时不可用'
     try {

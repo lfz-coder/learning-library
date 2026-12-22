@@ -1,6 +1,7 @@
 import type { NoteColor, NoteStyle, SelectionAnchor, SelectionNote } from '../types/library'
 import { normalizeColor, normalizeStyle, normalizeTags } from './noteMeta'
 import { saveOrDownloadText } from './exportDownload'
+import { backendFetch } from './backend'
 import type { ExportOutcome } from './storagePaths'
 
 const KEY = 'learning-library:selection-notes'
@@ -55,7 +56,7 @@ export function saveSelectionNotes(notes: SelectionNote[]): void {
 }
 
 export async function syncNote(note: SelectionNote, previousUpdate?: string): Promise<SelectionNote> {
-  const response = await fetch('/api/notes', {
+  const response = await backendFetch('/api/notes', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -78,10 +79,10 @@ export async function syncNote(note: SelectionNote, previousUpdate?: string): Pr
     }),
   })
   if (!response.ok) {
-    const feedback = await response.json().catch(() => null)
+    const feedback = (await response.json().catch(() => null)) as { error?: string } | null
     throw new Error(feedback?.error || '笔记保存失败，请重试')
   }
-  const saved = readNotes([await response.json()])[0]
+  const saved = readNotes([(await response.json()) as NoteRow])[0]
   if (!saved) throw new Error('服务未返回保存的笔记')
   return { ...saved, synced: true }
 }
@@ -99,28 +100,28 @@ export async function updateSyncedNote(
     previousUpdate: string
   }>,
 ): Promise<SelectionNote> {
-  const response = await fetch(`/api/notes/${encodeURIComponent(id)}`, {
+  const response = await backendFetch(`/api/notes/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(patch),
   })
   if (!response.ok) {
-    const feedback = await response.json().catch(() => null)
+    const feedback = (await response.json().catch(() => null)) as { error?: string } | null
     throw new Error(feedback?.error || '标注更新失败，请重试')
   }
-  const saved = readNotes([await response.json()])[0]
+  const saved = readNotes([(await response.json()) as NoteRow])[0]
   if (!saved) throw new Error('服务未返回更新的标注')
   return { ...saved, synced: true }
 }
 
 export async function fetchSourceNotes(sourceId: string): Promise<SelectionNote[]> {
-  const response = await fetch(`/api/sources/${encodeURIComponent(sourceId)}/notes`)
+  const response = await backendFetch(`/api/sources/${encodeURIComponent(sourceId)}/notes`)
   if (!response.ok) return []
-  return readNotes(await response.json()).map(n => ({ ...n, synced: true }))
+  return readNotes((await response.json()) as NoteRow[]).map(n => ({ ...n, synced: true }))
 }
 
 export async function removeSyncedNote(id: string): Promise<void> {
-  const response = await fetch(`/api/notes/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const response = await backendFetch(`/api/notes/${encodeURIComponent(id)}`, { method: 'DELETE' })
   if (!response.ok) throw new Error('笔记删除失败，请重试')
 }
 
@@ -132,7 +133,7 @@ export async function uploadMedia(file: Blob, filename = 'pasted-image'): Promis
       reader.onerror = () => reject(reader.error)
       reader.readAsDataURL(file)
     })
-    const response = await fetch('/api/media', {
+    const response = await backendFetch('/api/media', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ data: dataUrl, filename, contentType: file.type }),

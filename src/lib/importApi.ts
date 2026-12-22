@@ -1,4 +1,5 @@
 import {api} from './request'
+import { backendFetch } from './backend'
 import type {ImportMetrics,ImportTask,SourceConfig,VideoProbeResult} from '../types/library'
 const taskUrl = (id:string) => '/api/import/' + encodeURIComponent(id)
 export const startImport = (source:SourceConfig) => api<ImportTask>('/api/import','POST',{source})
@@ -15,14 +16,14 @@ interface ImportDelta {
 }
 
 export async function listImports(etag?: string) {
-  const response = await fetch('/api/import', {
+  const response = await backendFetch('/api/import', {
     cache: 'no-store',
     headers: etag ? { 'If-None-Match': etag, 'X-Import-Delta': '1' } : {},
     signal: AbortSignal.timeout(10_000),
   })
   if (response.status === 304) return
   if (!response.ok) throw new Error('读取导入任务失败')
-  const tasks: ImportTask[] | ImportDelta = await response.json()
+  const tasks = (await response.json()) as ImportTask[] | ImportDelta
   if (!Array.isArray(tasks) && !(etag && Array.isArray(tasks?.updated) && Array.isArray(tasks?.removed))) {
     throw new Error('导入任务格式无效')
   }

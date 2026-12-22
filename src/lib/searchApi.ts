@@ -1,3 +1,5 @@
+import { backendFetch } from './backend'
+
 export type SearchDocType = 'chapter' | 'note' | 'page_note'
 
 export interface SearchHitMeta {
@@ -77,16 +79,16 @@ export async function searchLibrary(params: SearchParams, signal?: AbortSignal):
   if (params.color) qs.set('color', params.color)
   if (params.limit) qs.set('limit', String(params.limit))
 
-  const res = await fetch(`/api/search?${qs.toString()}`, { signal })
+  const res = await backendFetch(`/api/search?${qs.toString()}`, { signal })
   if (!res.ok) {
-    const body = await res.json().catch(() => null)
-    throw new Error((body && typeof body.error === 'string' && body.error) || `检索失败 (${res.status})`)
+    const body = (await res.json().catch(() => null)) as { error?: string } | null
+    throw new Error(body?.error || `检索失败 (${res.status})`)
   }
   return (await res.json()) as SearchResponse
 }
 
 export async function getSearchStatus(signal?: AbortSignal): Promise<SearchStatus> {
-  const res = await fetch('/api/search/status', { signal })
+  const res = await backendFetch('/api/search/status', { signal })
   if (!res.ok) {
     throw new Error(`获取索引状态失败 (${res.status})`)
   }

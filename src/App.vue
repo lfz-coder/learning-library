@@ -16,6 +16,10 @@ import { dispatchVideoSeek } from './lib/videoStudy'
 import { formatBlockquote } from './lib/selectionMarkdown'
 import type { TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
+import { importOfflineZipFile, isLocalBackend } from './lib/backend'
+import { Capacitor } from '@capacitor/core'
+import { App as CapacitorApp } from '@capacitor/app'
+import { StatusBar, Style as StatusBarStyle } from '@capacitor/status-bar'
 import { clearDiagnostics as clearDiagnosticsApi } from './lib/importApi'
 import { catalogUpdate } from './lib/importStatus'
 import { chapterUrl } from './lib/catalog'
@@ -61,6 +65,39 @@ const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, ob
 const { confirm } = useConfirm()
 const { showToast } = useToast()
 const { showExportSuccessToast } = useStoragePaths()
+const localMode = isLocalBackend()
+const zipImportInput = ref<HTMLInputElement>()
+const importingZip = ref(false)
+
+function triggerOfflineZipImport() {
+  if (importingZip.value) return
+  zipImportInput.value?.click()
+}
+
+async function onOfflineZipPicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  importingZip.value = true
+  try {
+    const summary = await importOfflineZipFile(file)
+    await refreshSources()
+    if (summary.sourceId) {
+      activeId.value = summary.sourceId
+      await library.load(summary.sourceId)
+    }
+    await refreshReviewDueCount()
+    showToast(
+      `已导入「${summary.sourceName}」：${summary.pagesImported} 篇章节${summary.assetsImported ? `，${summary.assetsImported} 个媒体资源` : ''}`,
+      'success',
+    )
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '导入离线知识包失败', 'error')
+  } finally {
+    importingZip.value = false
+  }
+}
 
 const noteStore = useSelectionNotes()
 const library = useLibrary()
@@ -1744,12 +1781,61 @@ function closeDrawers() {
 onMounted(() => {
   void library.load(activeId.value)
   void refreshSources().catch(() => {
-    monitorError.value = '资料源同步失败，请检查本地服务。'
+    monitorError.value = localMode ? '本地知识库初始化失败，请重试。' : '资料源同步失败，请检查本地服务。'
   })
   void refreshReviewDueCount()
   void fetchFormats()
     .then(capabilities => { convertCapabilities.value = capabilities })
     .catch(() => { convertCapabilities.value = emptyCapabilities() })
+
+  if (Capacitor.isNativePlatform()) {
+    const applyStatusBar = (mode: ThemeMode) => {
+      void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined)
+      void StatusBar.setStyle({
+        style: mode === 'dark' ? StatusBarStyle.Dark : StatusBarStyle.Light,
+      }).catch(() => undefined)
+    }
+    applyStatusBar(theme.value)
+    watch(theme, applyStatusBar)
+
+    let backHandle: { remove: () => Promise<void> } | null = null
+    void CapacitorApp.addListener('backButton', () => {
+      // 1. Close topmost dialog / overlay / sheet
+      const openDialog = document.querySelector<HTMLDialogElement>('dialog[open]')
+      if (openDialog) {
+        openDialog.close()
+        return
+      }
+      if (paletteOpen.value) {
+        paletteOpen.value = false
+        return
+      }
+      if (annotationDraft.value) {
+        annotationDraft.value = null
+        return
+      }
+      if (noteExpanded.value) {
+        noteExpanded.value = false
+        return
+      }
+      if (authoring.value) {
+        void guardDirty().then(ok => { if (ok) cancelEditMode() })
+        return
+      }
+      // 2. Close mobile drawers
+      if (leftOpen.value || rightOpen.value) {
+        leftOpen.value = false
+        rightOpen.value = false
+        return
+      }
+      // 3. Minimize app cleanly instead of hard-exiting
+      void CapacitorApp.minimizeApp().catch(() => undefined)
+    }).then(h => { backHandle = h })
+
+    onBeforeUnmount(() => {
+      void backHandle?.remove()
+    })
+  }
 })
 
 watch(activeId, id => {
@@ -2029,6 +2115,10 @@ watch(tasks, (next, previous) => {
         </Transition>
 
         <footer class="rail-footer">
+          <button v-if="localMode" type="button" class="rail-footer-btn" :disabled="importingZip" @click="triggerOfflineZipImport">
+            <AppIcon name="upload" :size="14" />
+            <span>{{ importingZip ? '导入中…' : '导入知识包' }}</span>
+          </button>
           <button type="button" class="rail-footer-btn" @click="openReviewCenter('today')">
             <AppIcon name="flag" :size="14" />
             <span>复习中心</span>
@@ -2063,6 +2153,23 @@ watch(tasks, (next, previous) => {
             @dirty-change="editorDirty = $event"
             @outline-change="editorOutline = $event; if (!activeEditorHeadingId && $event.length) activeEditorHeadingId = $event[0].id"
           />
+          <div v-else-if="localMode && !configuredSources.length && !loading" key="mobile-welcome" class="mobile-welcome-wrap">
+            <section class="mobile-welcome-card">
+              <div class="mobile-welcome-mark" aria-hidden="true">学</div>
+              <h1>学习知识库 · 离线版</h1>
+              <p>全部资料、视频、字幕、批注与复习进度均保存在手机本地，无需联网或连接电脑。</p>
+              <button
+                type="button"
+                class="btn btn-primary mobile-welcome-cta"
+                :disabled="importingZip"
+                @click="triggerOfflineZipImport"
+              >
+                <AppIcon name="upload" :size="16" />
+                <span>{{ importingZip ? '正在解包导入…' : '导入离线知识包 (.zip)' }}</span>
+              </button>
+              <p class="mobile-welcome-hint">在桌面端点击「导出 → 离线知识包 (ZIP)」，传到手机后点击上方按钮导入即可。</p>
+            </section>
+          </div>
           <div v-else :key="'read-' + activeId + '/' + selected?.id">
             <ReaderPane
               ref="readerRef"
@@ -2271,6 +2378,17 @@ watch(tasks, (next, previous) => {
       aria-hidden="true"
       tabindex="-1"
       @change="onChapterFilesPicked"
+    />
+
+    <input
+      ref="zipImportInput"
+      type="file"
+      accept=".zip,application/zip,application/x-zip-compressed"
+      style="display: none"
+      aria-label="导入离线知识包 ZIP"
+      aria-hidden="true"
+      tabindex="-1"
+      @change="onOfflineZipPicked"
     />
 
     <CommandPalette

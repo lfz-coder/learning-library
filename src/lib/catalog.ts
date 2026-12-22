@@ -1,5 +1,6 @@
 import type { ContentPage } from '../types/library';
 import {api} from './request'
+import { isLocalBackend, readLocalContentText, resolveContentUrl } from './backend'
 import DOMPurify from 'dompurify'
 type StoredPage = Partial<ContentPage> & {
   source_id?: string
@@ -45,6 +46,11 @@ export async function fetchStaticManifest(sourceId = 'd2l-zh'): Promise<ContentP
 }
 
 export async function fetchSnapshot(folder: string, path: string, signal?: AbortSignal, originalUrl?: string): Promise<string> {
+  if (isLocalBackend()) {
+    const html = await readLocalContentText(`${folder}/${path}`)
+    if (html === null) throw new Error('本地页面快照缺失')
+    return sanitizeSnapshot(html, folder, originalUrl)
+  }
   const base = `/content/${encodeURIComponent(folder)}/`
   const response = await fetch(base + path, {signal})
   if (!response.ok) throw new Error(`页面快照请求失败（${response.status}）`)
@@ -87,14 +93,20 @@ export function sanitizeSnapshot(html:string, folder:string, originalUrl?:string
   })
   const container = document.createElement('div')
   if (fragment) container.append(fragment)
-  const localAsset=(value:string)=>value.replace(/^(?:\.\.\/)?assets\//,base+'assets/')
+  const localAsset = (value: string) => {
+    const withBase = value.replace(/^(?:\.\.\/)?assets\//, base + 'assets/')
+    if (isLocalBackend() && withBase.startsWith('/content/')) {
+      return resolveContentUrl(withBase)
+    }
+    return withBase
+  }
   for(const el of container.querySelectorAll('[src],[poster],[srcset]')) {
     for(const attr of ['src','poster']){
       const value=el.getAttribute(attr)
       if(value) el.setAttribute(attr,localAsset(value))
     }
     const srcset=el.getAttribute('srcset')
-    if(srcset) el.setAttribute('srcset',srcset.replace(/(^|,\s*)((?:\.\.\/)?assets\/)/g,(_,sep)=>sep+base+'assets/'))
+    if(srcset) el.setAttribute('srcset',srcset.replace(/(^|,\s*)((?:\.\.\/)?assets\/[^\s,]+)/g,(_,sep,rel)=>sep+localAsset(rel)))
   }
   if (originalUrl) {
     for (const link of container.querySelectorAll<HTMLAnchorElement>('a[href]')) {
@@ -110,6 +122,9 @@ export function chapterUrl(sourceId:string, pageId?:string) {
   return pageId ? base + '/' + encodeURIComponent(pageId) : base
 }
 export async function fetchCatalog(sourceId:string) {
+  if (isLocalBackend()) {
+    return await api<{pages:ContentPage[];trash:ContentPage[]}>(chapterUrl(sourceId))
+  }
   try {
     return await api<{pages:ContentPage[];trash:ContentPage[]}>(chapterUrl(sourceId))
   } catch (error) {

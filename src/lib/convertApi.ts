@@ -1,4 +1,5 @@
 import type { ImportTask } from '../types/library'
+import { backendFetch, type BackendResponse } from './backend'
 import { downloadExport, type ExportDownloadOptions } from './exportDownload'
 import type { ExportOutcome } from './storagePaths'
 import type { ConvertCapabilities, ConvertFormatInfo } from './convertFormats'
@@ -37,8 +38,8 @@ export interface ExportConvertInput {
 const UPLOAD_TIMEOUT = 120_000
 const POLL_TIMEOUT = 10_000
 
-async function readJson<T>(response: Response, fallback: string): Promise<T> {
-  const result = await response.json().catch(() => null)
+async function readJson<T>(response: BackendResponse, fallback: string): Promise<T> {
+  const result = (await response.json().catch(() => null)) as { error?: string } | null
   if (!response.ok || result === null) {
     throw new Error(result?.error || `${fallback}（HTTP ${response.status}）`)
   }
@@ -50,7 +51,7 @@ export function fetchFormats(): Promise<ConvertCapabilities>
 export function fetchFormats(ext: string): Promise<ConvertFormatInfo>
 export async function fetchFormats(ext?: string): Promise<ConvertCapabilities | ConvertFormatInfo> {
   const query = ext ? '?ext=' + encodeURIComponent(ext) : ''
-  const response = await fetch('/api/convert/formats' + query, {
+  const response = await backendFetch('/api/convert/formats' + query, {
     cache: 'no-store',
     signal: AbortSignal.timeout(POLL_TIMEOUT),
   })
@@ -68,7 +69,7 @@ export function fileToDataUrl(file: Blob): Promise<string> {
 }
 
 async function postJson<T>(url: string, body: unknown, fallback: string): Promise<T> {
-  const response = await fetch(url, {
+  const response = await backendFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -95,7 +96,7 @@ export async function startFileConvert(files: File[], target: string): Promise<C
 }
 
 export async function getConvertJob(id: string, signal = AbortSignal.timeout(POLL_TIMEOUT)): Promise<ConvertJob> {
-  const response = await fetch('/api/convert/' + encodeURIComponent(id), { cache: 'no-store', signal })
+  const response = await backendFetch('/api/convert/' + encodeURIComponent(id), { cache: 'no-store', signal })
   return readJson<ConvertJob>(response, '读取转换进度失败')
 }
 
@@ -110,7 +111,7 @@ export function downloadConvertJob(
 }
 
 export async function cancelConvertJob(id: string): Promise<void> {
-  await fetch('/api/convert/' + encodeURIComponent(id), {
+  await backendFetch('/api/convert/' + encodeURIComponent(id), {
     method: 'DELETE',
     signal: AbortSignal.timeout(POLL_TIMEOUT),
   }).catch(() => undefined)
@@ -151,7 +152,7 @@ export async function importChapterFile(
 }
 
 export async function fetchFrameworks(sourceId: string): Promise<string[]> {
-  const response = await fetch('/api/sources/' + encodeURIComponent(sourceId) + '/frameworks', {
+  const response = await backendFetch('/api/sources/' + encodeURIComponent(sourceId) + '/frameworks', {
     cache: 'no-store', signal: AbortSignal.timeout(30_000),
   })
   const payload = await readJson<{ frameworks?: string[] }>(response, '读取导出范围失败')

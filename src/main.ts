@@ -13,6 +13,7 @@ import 'lxgw-wenkai-lite-webfont/lxgwwenkailite-bold.css'
 import App from './App.vue'
 import './style.css'
 import { initMagneticInteractions } from './lib/magnetic'
+import { initBackend } from './lib/backend'
 
 initMagneticInteractions()
 
@@ -38,4 +39,10 @@ document.addEventListener(
   { capture: true, passive: true },
 )
 
-createApp(App).mount('#app')
+void initBackend()
+  .catch(err => {
+    console.error('[learning-library] backend init failed:', err)
+  })
+  .finally(() => {
+    createApp(App).mount('#app')
+  })

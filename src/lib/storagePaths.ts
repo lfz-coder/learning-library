@@ -1,3 +1,5 @@
+import { backendFetch, type BackendResponse } from './backend'
+
 export interface StorageDirInfo {
   path: string
   source: 'default' | 'env'
@@ -35,8 +37,8 @@ export interface ExportOutcome {
 
 export type OpenPathTarget = 'dataDir' | 'contentDir' | 'exportDir' | 'exportedFile'
 
-async function readJsonOrThrow<T>(res: Response, fallback: string): Promise<T> {
-  const payload = await res.json().catch(() => null)
+async function readJsonOrThrow<T>(res: BackendResponse, fallback: string): Promise<T> {
+  const payload = (await res.json().catch(() => null)) as { error?: string } | null
   if (!res.ok || payload === null) {
     throw new Error(payload?.error || `${fallback}（HTTP ${res.status}）`)
   }
@@ -44,7 +46,7 @@ async function readJsonOrThrow<T>(res: Response, fallback: string): Promise<T> {
 }
 
 export async function fetchStoragePaths(): Promise<StoragePathsInfo> {
-  const res = await fetch('/api/storage/paths', { cache: 'no-store' })
+  const res = await backendFetch('/api/storage/paths', { cache: 'no-store' })
   return readJsonOrThrow<StoragePathsInfo>(res, '读取存储与路径信息失败')
 }
 
@@ -52,7 +54,7 @@ export async function updateDefaultExportPath(
   path: string,
   createIfMissing = true,
 ): Promise<StoragePathsInfo> {
-  const res = await fetch('/api/storage/export-path', {
+  const res = await backendFetch('/api/storage/export-path', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path, createIfMissing }),
@@ -64,7 +66,7 @@ export async function openStoragePath(
   target: OpenPathTarget,
   filePath?: string,
 ): Promise<{ opened: boolean; path: string; revealed: boolean }> {
-  const res = await fetch('/api/storage/open-path', {
+  const res = await backendFetch('/api/storage/open-path', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(filePath ? { target, path: filePath } : { target }),
@@ -76,7 +78,7 @@ export async function saveTextToDefaultExportDir(
   filename: string,
   content: string,
 ): Promise<SavedExportResult> {
-  const res = await fetch('/api/storage/save-export', {
+  const res = await backendFetch('/api/storage/save-export', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ filename, content, encoding: 'utf-8' }),

@@ -1,5 +1,6 @@
 import { createVNode, render } from 'vue'
 import VideoPlayer, { type VideoSourceItem } from '../components/VideoPlayer.vue'
+import { isLocalBackend } from './backend'
 import type { SubtitleTrackItem } from './subtitles'
 
 export interface SnapshotVideoOptions {
@@ -76,7 +77,7 @@ export function enhanceSnapshotVideos(
   const videoCount = candidates.length
   candidates.forEach(({ video, sources, tracks }, videoIndex) => {
     const poster = video.getAttribute('poster')?.trim() || ''
-    const initialMuted = video.hasAttribute('muted') || video.muted
+    const initialMuted = isLocalBackend() ? true : (video.hasAttribute('muted') || video.muted)
     const qualityLabel = video.getAttribute('data-quality-label')?.trim() || ''
     const hasAudioHint = inferNoAudioFromSibling(video)
     const maxWidthPx = parseWidthHint(video)

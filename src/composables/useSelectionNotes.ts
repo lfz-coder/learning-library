@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import type { ContentPage, NoteColor, NoteStyle, SelectionNote } from '../types/library'
 import type { Passage } from '../lib/selectionAnchor'
+import { backendFetch } from '../lib/backend'
 import {
   downloadNotes,
   fetchSourceNotes,
@@ -51,7 +52,7 @@ export function useSelectionNotes() {
     const version = revision
     try {
       const params = new URLSearchParams({ sourceId: page.sourceId, pageId: page.id })
-      const response = await fetch(`/api/notes?${params}`)
+      const response = await backendFetch(`/api/notes?${params}`)
       if (!response.ok) return
       const remote = readNotes(await response.json()).map(n => ({ ...n, synced: true }))
       if (version !== revision) return

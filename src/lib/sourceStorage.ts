@@ -1,4 +1,5 @@
 import {api} from './request'
+import { isLocalBackend } from './backend'
 import type { EmptyTrashResult, ImportTask, OrphanMediaCleanResult, OrphanMediaScanResult, PurgeResult, SourceConfig, SourceGroup, SourceInput } from '../types/library';
 
 const SOURCES_KEY = 'learning-library:sources';
@@ -6,7 +7,7 @@ const GROUPS_KEY = 'learning-library:source-groups';
 const TASKS_KEY = 'learning-library:import-tasks';
 const defaultSource: SourceConfig = { id: 'd2l-zh', name: '动手学深度学习', homepage: 'https://zh.d2l.ai/', description: '李沐等人的开源深度学习教材，保留官方章节结构。', kind: 'book', crawlPattern: 'chapter_*/(index|*.html)', enabled: true, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() };
 function read<T>(key:string, fallback:T):T { try { const value=JSON.parse(localStorage.getItem(key)||'null'); return value ?? fallback } catch { return fallback } }
-export function loadSources():SourceConfig[] { return read<SourceConfig[]>(SOURCES_KEY,[defaultSource]) }
+export function loadSources():SourceConfig[] { return read<SourceConfig[]>(SOURCES_KEY, isLocalBackend() ? [] : [defaultSource]) }
 export function saveSources(sources: SourceConfig[]): void {
   try {
     const cached = sources.map(({ proxy, browserProfile, ...summary }) => summary)

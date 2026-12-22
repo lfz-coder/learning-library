@@ -8,6 +8,7 @@ import type {
   VocabMeaning,
 } from '../types/library'
 import { api } from './request'
+import { backendFetch } from './backend'
 import { saveOrDownloadText } from './exportDownload'
 import type { ExportOutcome } from './storagePaths'
 
@@ -98,7 +99,7 @@ export async function fetchVocabularyStatus(
   word: string,
   signal?: AbortSignal,
 ): Promise<{ saved: boolean; item: VocabItem | null }> {
-  const res = await fetch(`/api/vocabulary/status?word=${encodeURIComponent(word)}`, { signal })
+  const res = await backendFetch(`/api/vocabulary/status?word=${encodeURIComponent(word)}`, { signal })
   if (!res.ok) return { saved: false, item: null }
   return (await res.json()) as { saved: boolean; item: VocabItem | null }
 }
