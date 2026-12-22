@@ -29,10 +29,17 @@ export interface FileStore {
   writeText(relPath: string, content: string): Promise<void>
   /** Write binary bytes relative to the content root (e.g. "my-src/assets/clip.mp4"). */
   writeBytes(relPath: string, data: Uint8Array): Promise<void>
+  /**
+   * Stream a Blob/File to disk in bounded chunks without reading the entire payload into JS memory.
+   * Falls back to `writeBytes` when not implemented (e.g. in-memory test stores).
+   */
+  writeBlob?(relPath: string, blob: Blob): Promise<void>
   /** Read UTF-8 text relative to the content root, or null if not found. */
   readText(relPath: string): Promise<string | null>
   /** Read binary bytes relative to the content root, or null if not found. */
   readBytes(relPath: string): Promise<Uint8Array | null>
+  /** Return file size in bytes if known, or null if missing / unsupported. */
+  statSize?(relPath: string): Promise<number | null>
   /** Check if a file exists relative to the content root. */
   exists(relPath: string): Promise<boolean>
   /** Recursively delete a directory or file relative to the content root. */

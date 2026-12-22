@@ -1,6 +1,7 @@
 import { unzipSync, strFromU8 } from 'fflate'
 import { renderMarkdownToHtml } from '../markdown'
 import { parseVttClient } from '../subtitles'
+import { sanitizeImportedHtml } from './htmlSanitize'
 import { indexChapter, reindexSource } from './searchIndex'
 import { importOfflinePackageZip } from './zipImport'
 import type { FileStore, SqlExecutor } from './types'
@@ -54,9 +55,37 @@ export const SUPPORTED_LOCAL_IMPORT_EXTENSIONS = [
 export const SUPPORTED_LOCAL_IMPORT_ACCEPT = SUPPORTED_LOCAL_IMPORT_EXTENSIONS.join(',')
 
 export const MAX_LOCAL_DOC_BYTES = 256 * 1024 * 1024 // 256 MB for docs
-export const MAX_LOCAL_VIDEO_BYTES = 1024 * 1024 * 1024 // 1 GB for videos
+export const MAX_LOCAL_VIDEO_BYTES = 1024 * 1024 * 1024 // 1 GB for videos (streamed in chunks)
+const MAX_EPUB_UNZIP_BYTES = 384 * 1024 * 1024 // Zip-bomb guard for EPUB archives
 const MAX_PDF_PAGES = 1500
 const PDF_CHUNK_PAGES = 20
+
+function safeDecodeURIComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+function safeUnzipEpub(bytes: Uint8Array): Record<string, Uint8Array> {
+  let totalUncompressed = 0
+  let exceeded = false
+  const entries = unzipSync(bytes, {
+    filter(file) {
+      totalUncompressed += file.originalSize || 0
+      if (totalUncompressed > MAX_EPUB_UNZIP_BYTES) {
+        exceeded = true
+        return false
+      }
+      return true
+    },
+  })
+  if (exceeded) {
+    throw new Error('EPUB 解压后体积超过安全上限，请检查文件是否异常')
+  }
+  return entries
+}
 
 function utcNow(): string {
   return new Date().toISOString()
@@ -377,7 +406,7 @@ function parseNcxTitles(ncxXml: string, ncxDir: string): Map<string, string> {
     const label = stripTags(labelMatch[1])
     const src = getXmlAttr(contentMatch[1], 'src')
     if (label && src) {
-      const resolved = resolvePosixPath(ncxDir, decodeURIComponent(src))
+      const resolved = resolvePosixPath(ncxDir, safeDecodeURIComponent(src))
       if (!map.has(resolved)) map.set(resolved, label)
     }
   }
@@ -392,7 +421,7 @@ function parseNavXhtmlTitles(navHtml: string, navDir: string): Map<string, strin
     const href = getXmlAttr(m[1], 'href')
     const label = stripTags(m[2])
     if (href && label) {
-      const resolved = resolvePosixPath(navDir, decodeURIComponent(href))
+      const resolved = resolvePosixPath(navDir, safeDecodeURIComponent(href))
       if (!map.has(resolved)) map.set(resolved, label)
     }
   }
@@ -429,8 +458,9 @@ export async function parseEpubDocument(
 ): Promise<{ title: string; description: string; chapters: ParsedChapter[]; assetsImported: number }> {
   let entries: Record<string, Uint8Array>
   try {
-    entries = unzipSync(bytes)
-  } catch {
+    entries = safeUnzipEpub(bytes)
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('安全上限')) throw err
     throw new Error('无法解压 EPUB 文件，请确认文件完整未损坏')
   }
   const files = new Map<string, Uint8Array>()
@@ -478,7 +508,7 @@ export async function parseEpubDocument(
     const mediaType = getXmlAttr(attrs, 'media-type').toLowerCase()
     const properties = getXmlAttr(attrs, 'properties').toLowerCase()
     if (!id || !href) continue
-    const resolved = resolvePosixPath(opfDir, decodeURIComponent(href))
+    const resolved = resolvePosixPath(opfDir, safeDecodeURIComponent(href))
     manifest.set(id, { href: resolved, mediaType, properties })
     if (mediaType === 'application/x-dtbncx+xml' || resolved.toLowerCase().endsWith('.ncx')) {
       ncxPath = resolved
@@ -562,6 +592,7 @@ export async function parseEpubDocument(
       bodyHtml = bodyHtml.replaceAll(`"${rawUrl}"`, `"${resolvedUrl}"`)
       bodyHtml = bodyHtml.replaceAll(`'${rawUrl}'`, `'${resolvedUrl}'`)
     }
+    bodyHtml = sanitizeImportedHtml(bodyHtml)
 
     const plainCheck = stripTags(bodyHtml)
     if (!plainCheck && !/<(?:img|svg|video|audio)\b/i.test(bodyHtml)) continue
@@ -633,7 +664,7 @@ export async function parseDocxDocument(
   let html: string
   try {
     const result = await mammoth.convertToHtml(input, { convertImage })
-    html = (result.value || '').trim()
+    html = sanitizeImportedHtml((result.value || '').trim())
   } catch (err) {
     throw new Error(`解析 DOCX 文档失败：${err instanceof Error ? err.message : '文件格式不支持或已损坏'}`)
   }
@@ -804,7 +835,7 @@ export async function parsePdfDocument(
   const pdfjs = await loadPdfJs()
   const isNode = typeof window === 'undefined'
   const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(bytes),
+    data: bytes,
     useSystemFonts: true,
     isEvalSupported: false,
     ...(isNode ? { disableWorker: true } : {}),
@@ -974,20 +1005,52 @@ async function rollbackWrittenFiles(fs: FileStore, writtenRelPaths: string[]): P
   }
 }
 
+export type BinaryInput = Uint8Array | Blob
+
+function inputByteLength(input: BinaryInput): number {
+  return input instanceof Uint8Array ? input.byteLength : input.size
+}
+
+async function inputToUint8Array(input: BinaryInput): Promise<Uint8Array> {
+  if (input instanceof Uint8Array) return input
+  return new Uint8Array(await input.arrayBuffer())
+}
+
 async function parseFileToChapters(
   format: Exclude<LocalImportFormat, 'zip'>,
-  bytes: Uint8Array,
+  input: BinaryInput,
   filename: string,
   sourceId: string,
   splitIntoChapters: boolean,
   writeAsset: (relPath: string, data: Uint8Array) => Promise<void>,
+  writeAssetInput: (relPath: string, data: BinaryInput) => Promise<void>,
 ): Promise<{ title: string; description: string; chapters: ParsedChapter[]; assetsImported: number }> {
+  const byteLength = inputByteLength(input)
   const maxBytes = format === 'video' ? MAX_LOCAL_VIDEO_BYTES : MAX_LOCAL_DOC_BYTES
-  if (bytes.byteLength > maxBytes) {
+  if (byteLength > maxBytes) {
     const limitLabel = format === 'video' ? '1 GB' : '256 MB'
     throw new Error(`文件超过 ${limitLabel} 限制，无法在手机本地直接解析导入`)
   }
 
+  if (format === 'video') {
+    const { ext, mime } = videoMimeFromFilename(filename)
+    const title = stripExtension(filename)
+    const assetRel = `assets/vid-${shortHash(`${filename}:${Date.now()}:${byteLength}`)}${ext}`
+    await writeAssetInput(assetRel, input)
+    const publicUrl = `/content/${encodeURIComponent(sourceId)}/${assetRel}`
+    const html = [
+      `<h1>${escapeHtml(title)}</h1>`,
+      `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicUrl)}"><source src="${escapeAttr(publicUrl)}" type="${escapeAttr(mime)}" /></video>`,
+    ].join('\n')
+    return {
+      title,
+      description: '从手机本地视频导入',
+      chapters: [{ id: makeShortId('vid'), parentId: null, title, html }],
+      assetsImported: 1,
+    }
+  }
+
+  const bytes = await inputToUint8Array(input)
   if (format === 'md') {
     const res = parseMarkdownDocument(bytes, filename, splitIntoChapters)
     return { ...res, description: '从本地 Markdown 文件导入', assetsImported: 0 }
@@ -1003,27 +1066,8 @@ async function parseFileToChapters(
     const res = await parseDocxDocument(bytes, filename, sourceId, splitIntoChapters, writeAsset)
     return { ...res, description: '从本地 DOCX 文档导入' }
   }
-  if (format === 'pdf') {
-    const res = await parsePdfDocument(bytes, filename, splitIntoChapters)
-    return { ...res, description: '从本地 PDF 文档导入', assetsImported: 0 }
-  }
-
-  // format === 'video'
-  const { ext, mime } = videoMimeFromFilename(filename)
-  const title = stripExtension(filename)
-  const assetRel = `assets/vid-${shortHash(`${filename}:${Date.now()}:${bytes.byteLength}`)}${ext}`
-  await writeAsset(assetRel, bytes)
-  const publicUrl = `/content/${encodeURIComponent(sourceId)}/${assetRel}`
-  const html = [
-    `<h1>${escapeHtml(title)}</h1>`,
-    `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicUrl)}"><source src="${escapeAttr(publicUrl)}" type="${escapeAttr(mime)}" /></video>`,
-  ].join('\n')
-  return {
-    title,
-    description: '从手机本地视频导入',
-    chapters: [{ id: makeShortId('vid'), parentId: null, title, html }],
-    assetsImported: 1,
-  }
+  const res = await parsePdfDocument(bytes, filename, splitIntoChapters)
+  return { ...res, description: '从本地 PDF 文档导入', assetsImported: 0 }
 }
 
 /**
@@ -1031,7 +1075,7 @@ async function parseFileToChapters(
  * as a new standalone source on Android, with full rollback if any step fails.
  */
 export async function importLocalFileAsSource(
-  bytes: Uint8Array,
+  input: BinaryInput,
   filename: string,
   db: SqlExecutor,
   fs: FileStore,
@@ -1041,6 +1085,7 @@ export async function importLocalFileAsSource(
     throw new Error(`暂不支持该文件格式：${filename}。支持 ZIP / MD / TXT / EPUB / DOCX / PDF / MP4 / WEBM / M4V`)
   }
   if (format === 'zip') {
+    const bytes = await inputToUint8Array(input)
     const zipRes = await importOfflinePackageZip(bytes, filename, db, fs)
     return {
       format: 'zip',
@@ -1065,8 +1110,18 @@ export async function importLocalFileAsSource(
     writtenRelPaths.push(full)
   }
 
+  const writeAssetInput = async (relPath: string, data: BinaryInput) => {
+    const full = `${sourceId}/${relPath}`
+    if (!(data instanceof Uint8Array) && typeof fs.writeBlob === 'function') {
+      await fs.writeBlob(full, data)
+    } else {
+      await fs.writeBytes(full, await inputToUint8Array(data))
+    }
+    writtenRelPaths.push(full)
+  }
+
   try {
-    const parsed = await parseFileToChapters(format, bytes, filename, sourceId, true, writeAsset)
+    const parsed = await parseFileToChapters(format, input, filename, sourceId, true, writeAsset, writeAssetInput)
     if (!parsed.chapters.length) {
       throw new Error('未能从文件中提取到有效内容')
     }
@@ -1135,7 +1190,7 @@ export async function importLocalFileAsSource(
  */
 export async function importLocalFileIntoSource(
   sourceId: string,
-  bytes: Uint8Array,
+  input: BinaryInput,
   filename: string,
   db: SqlExecutor,
   fs: FileStore,
@@ -1153,10 +1208,19 @@ export async function importLocalFileIntoSource(
     await fs.writeBytes(full, data)
     writtenRelPaths.push(full)
   }
+  const writeAssetInput = async (relPath: string, data: BinaryInput) => {
+    const full = `${sourceId}/${relPath}`
+    if (!(data instanceof Uint8Array) && typeof fs.writeBlob === 'function') {
+      await fs.writeBlob(full, data)
+    } else {
+      await fs.writeBytes(full, await inputToUint8Array(data))
+    }
+    writtenRelPaths.push(full)
+  }
 
   try {
     const splitMulti = format === 'epub'
-    const parsed = await parseFileToChapters(format, bytes, filename, sourceId, splitMulti, writeAsset)
+    const parsed = await parseFileToChapters(format, input, filename, sourceId, splitMulti, writeAsset, writeAssetInput)
     if (!parsed.chapters.length) {
       throw new Error('未能从文件中提取到有效内容')
     }

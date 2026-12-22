@@ -1,7 +1,20 @@
-import { zipSync, strToU8 } from 'fflate'
+import { zipSync, strToU8, type Zippable } from 'fflate'
 import { loadChapterHtml } from './searchIndex'
 import type { FileStore, SqlExecutor } from './types'
 import type { ContentPage, SelectionNote, SourceConfig } from '../../types/library'
+
+/** Bound in-memory ZIP export size on Android WebView to avoid OOM crashes on huge video sources. */
+export const MAX_LOCAL_ZIP_EXPORT_BYTES = 180 * 1024 * 1024
+
+const PRECOMPRESSED_EXT_RE = /\.(?:mp4|webm|m4v|mov|mkv|mp3|m4a|ogg|aac|jpg|jpeg|png|webp|gif|zip|gz|br|pdf)$/i
+
+function sanitizeExportAssetRel(rel: string): string | null {
+  const cleaned = rel.split('#')[0].split('?')[0].replace(/\\/g, '/').replace(/^\/+/, '').trim()
+  if (!cleaned || !cleaned.startsWith('assets/')) return null
+  const parts = cleaned.split('/').filter(Boolean)
+  if (parts.some(p => p === '..' || p === '.')) return null
+  return parts.join('/')
+}
 
 export interface LocalExportPayload {
   filename: string
@@ -268,7 +281,7 @@ export async function exportLocalSourceZip(
 ): Promise<LocalExportPayload> {
   const source = await loadActiveSource(db, sourceId)
   const pages = await loadChapterList(db, sourceId)
-  const zipFiles: Record<string, Uint8Array> = {}
+  const zipFiles: Zippable = {}
   const tocLines: string[] = []
   const assetRefs = new Set<string>()
   const contentPrefix = `/content/${encodeURIComponent(sourceId)}/`
@@ -285,9 +298,10 @@ export async function exportLocalSourceZip(
       let rel = ''
       if (url.startsWith(contentPrefix)) rel = url.slice(contentPrefix.length)
       else if (url.startsWith(rawPrefix)) rel = url.slice(rawPrefix.length)
-      if (rel && rel.startsWith('assets/')) {
-        assetRefs.add(rel)
-        return `../${rel}`
+      const safeRel = rel ? sanitizeExportAssetRel(rel) : null
+      if (safeRel) {
+        assetRefs.add(safeRel)
+        return `../${safeRel}`
       }
       return url
     }
@@ -305,10 +319,23 @@ export async function exportLocalSourceZip(
     tocLines.push(`- [${page.title}](${encodeURI(chFile)})`)
   }
 
+  let totalAssetBytes = 0
   for (const rel of assetRefs) {
-    const bytes = await fs.readBytes(`${sourceId}/${rel}`)
+    const fullRel = `${sourceId}/${rel}`
+    if (typeof fs.statSize === 'function') {
+      const sz = await fs.statSize(fullRel)
+      if (sz !== null && totalAssetBytes + sz > MAX_LOCAL_ZIP_EXPORT_BYTES) {
+        throw new Error('该资料源包含的媒体资源超过 180 MB，手机端无法在内存中打包为完整 ZIP。建议导出 Markdown 笔记或按单章导出。')
+      }
+    }
+    const bytes = await fs.readBytes(fullRel)
     if (bytes) {
-      zipFiles[rel] = bytes
+      totalAssetBytes += bytes.byteLength
+      if (totalAssetBytes > MAX_LOCAL_ZIP_EXPORT_BYTES) {
+        throw new Error('该资料源包含的媒体资源超过 180 MB，手机端无法在内存中打包为完整 ZIP。建议导出 Markdown 笔记或按单章导出。')
+      }
+      // Store already-compressed video/image formats uncompressed (level 0) to save CPU & RAM.
+      zipFiles[rel] = PRECOMPRESSED_EXT_RE.test(rel) ? [bytes, { level: 0 }] : bytes
     }
   }
 
@@ -336,8 +363,43 @@ export async function exportLocalBackup(
   db: SqlExecutor,
   format: 'json' | 'zip',
 ): Promise<LocalExportPayload> {
-  const sources = await db.query('SELECT * FROM sources')
-  const groups = await db.query('SELECT * FROM source_groups')
+  const sourceRows = await db.query<{
+    id: string
+    payload: string
+    archived: number
+    archived_at: string | null
+    group_id: string | null
+    pinned: number
+    pinned_at: string | null
+  }>('SELECT id, payload, archived, archived_at, group_id, pinned, pinned_at FROM sources ORDER BY created_at ASC')
+  const sources: Array<SourceConfig & { archivedAt?: string }> = []
+  for (const r of sourceRows) {
+    const base = safeJsonParse<SourceConfig | null>(r.payload, null)
+    if (!base) continue
+    sources.push({
+      ...base,
+      groupId: r.group_id ?? null,
+      pinned: Boolean(r.pinned),
+      pinnedAt: r.pinned_at ?? null,
+      ...(r.archived && r.archived_at ? { archivedAt: r.archived_at } : {}),
+    })
+  }
+  const groupRows = await db.query<{
+    id: string
+    name: string
+    sort_order: number
+    created_at: string
+    updated_at: string
+  }>('SELECT id, name, sort_order, created_at, updated_at FROM source_groups ORDER BY sort_order ASC, created_at ASC')
+  const sourceGroups = groupRows.map(g => ({
+    id: g.id,
+    name: g.name,
+    sortOrder: Number(g.sort_order || 0),
+    createdAt: g.created_at,
+    updatedAt: g.updated_at,
+  }))
+  const importedPages = await db.query('SELECT * FROM imported_pages')
+  const chapterEdits = await db.query('SELECT * FROM chapter_edits')
   const readingStates = await db.query('SELECT * FROM reading_states')
   const notes = await db.query('SELECT * FROM notes')
   const vocabulary = await db.query('SELECT * FROM vocabulary')
@@ -348,7 +410,9 @@ export async function exportLocalBackup(
     exportedAt: new Date().toISOString(),
     platform: 'android-local',
     sources,
-    sourceGroups: groups,
+    sourceGroups,
+    importedPages,
+    chapterEdits,
     readingStates,
     notes,
     vocabulary,

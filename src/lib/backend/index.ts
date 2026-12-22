@@ -87,8 +87,7 @@ export async function importOfflineZipFile(file: File): Promise<ZipImportSummary
 
 export async function importLocalFile(file: File): Promise<LocalImportSummary> {
   const router = await getLocalBackend()
-  const buf = await file.arrayBuffer()
-  return router.importLocalFile(new Uint8Array(buf), file.name || 'document')
+  return router.importLocalFile(file, file.name || 'document')
 }
 
 export async function importLocalChapterFile(
@@ -97,8 +96,7 @@ export async function importLocalChapterFile(
   options?: { parentId?: string | null; title?: string },
 ): Promise<LocalChapterImportResult> {
   const router = await getLocalBackend()
-  const buf = await file.arrayBuffer()
-  return router.importLocalChapter(sourceId, new Uint8Array(buf), file.name || 'document', options)
+  return router.importLocalChapter(sourceId, file, file.name || 'document', options)
 }
 
 export async function exportLocalPayload(url: string): Promise<LocalExportPayload> {

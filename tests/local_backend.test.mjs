@@ -374,8 +374,8 @@ test('oversized packages are rejected before unzipping', async () => {
   const db = new NodeSqliteExecutor()
   await runMigrations(db)
   const router = new LocalBackendRouter(db, new MemoryFileStore())
-  const fake = { byteLength: 1024 * 1024 * 1024 + 1 }
-  await assert.rejects(() => router.importZip(fake, 'huge.zip'), /超过 1 GB/)
+  const fake = { byteLength: 512 * 1024 * 1024 + 1 }
+  await assert.rejects(() => router.importZip(fake, 'huge.zip'), /超过 512 MB/)
 })
 
 
@@ -749,4 +749,179 @@ test('M2 offline dictionary: unmounted soft prompt -> install -> lookup & lemma 
   assert.ok(removed.freedBytes > 0)
   const after = await router.handle('/api/dictionary/lookup?q=gradient', 'GET')
   assert.equal(after.available, false)
+})
+
+test('Review fixes: video Blob streaming, purgeChapter/purgeSource full cleanup, FTS5 soft-delete/restore/rename sync', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  const writeBlobCalls = []
+  fs.writeBlob = async (relPath, blob) => {
+    writeBlobCalls.push(relPath)
+    fs.files.set(relPath, new Uint8Array(await blob.arrayBuffer()))
+  }
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  // 1. Stream a video Blob without calling writeBytes
+  const videoBlob = new Blob([new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])], { type: 'video/mp4' })
+  const imported = await router.importLocalFile(videoBlob, 'lecture-01.mp4')
+  assert.equal(imported.format, 'video')
+  assert.equal(writeBlobCalls.length, 1, 'video import should stream via writeBlob')
+  const videoRel = writeBlobCalls[0]
+  assert.ok(await fs.exists(videoRel))
+
+  // Add a second chapter so purging chapter 1 leaves the source intact
+  const ch2 = await router.importLocalChapter(imported.sourceId, strToU8('# 第二章\n\n保留的章节正文'), 'ch2.md')
+  const pageId = imported.firstPageId
+
+  // Attach subtitle, cloze note, reading state with review_flag, and submit reviews
+  await router.handle(`/api/sources/${imported.sourceId}/chapters/${pageId}/subtitles`, 'POST', {
+    filename: 'lec.srt',
+    content: '1\n00:00:01,000 --> 00:00:03,000\n反向传播算法详解\n',
+  })
+  const note = await router.handle('/api/notes', 'POST', {
+    note: {
+      sourceId: imported.sourceId,
+      pageId,
+      pageTitle: 'lecture-01',
+      quote: '独有关键词笔记',
+      content: '这是需要被彻底清理的批注',
+      cloze: true,
+    },
+  })
+  await router.handle(`/api/library/${imported.sourceId}/chapters/${pageId}/state`, 'PUT', {
+    note: '章节笔记内容',
+    review_flag: true,
+  })
+  await router.handle('/api/review/submit', 'POST', { itemType: 'chapter', itemId: `${imported.sourceId}:${pageId}`, rating: 'good' })
+  await router.handle('/api/review/submit', 'POST', { itemType: 'cloze', itemId: note.id, rating: 'good' })
+
+  // 2. Rename ch2 title only -> FTS5 updates title
+  await router.handle(`/api/library/${imported.sourceId}/chapters/${ch2.pageId}`, 'PUT', { title: '全新标题检索测试' })
+  const renameSearch = await router.handle('/api/search?q=' + encodeURIComponent('全新标题检索测试'), 'GET')
+  assert.equal(renameSearch.items.length, 1)
+
+  // 3. Soft-delete chapter 1 -> removed from FTS5 search; restore -> searchable again
+  await router.handle(`/api/library/${imported.sourceId}/chapters/${pageId}`, 'DELETE')
+  const searchWhileTrashed = await router.handle('/api/search?q=' + encodeURIComponent('反向传播算法详解'), 'GET')
+  assert.equal(searchWhileTrashed.items.length, 0, 'soft-deleted chapter must not appear in search')
+
+  await router.handle(`/api/library/${imported.sourceId}/chapters/${pageId}/restore`, 'PUT')
+  const searchAfterRestore = await router.handle('/api/search?q=' + encodeURIComponent('反向传播算法详解'), 'GET')
+  assert.equal(searchAfterRestore.items.length, 1, 'restored chapter must be searchable again')
+
+  // 4. Purge chapter 1 -> removes HTML, VTT, exclusive video asset, note FTS5 doc, and review_schedules
+  await router.handle(`/api/library/${imported.sourceId}/chapters/${pageId}/purge`, 'DELETE')
+  assert.equal(await fs.exists(videoRel), false, 'exclusive video asset must be deleted on purgeChapter')
+  const subFilesLeft = Array.from(fs.files.keys()).filter(k => k.endsWith('.vtt'))
+  assert.equal(subFilesLeft.length, 0, 'subtitle VTT files must be deleted on purgeChapter')
+  const subDbRows = await db.query('SELECT * FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [imported.sourceId, pageId])
+  assert.equal(subDbRows.length, 0)
+  const noteSearchAfterPurge = await router.handle('/api/search?q=' + encodeURIComponent('独有关键词笔记'), 'GET')
+  assert.equal(noteSearchAfterPurge.items.length, 0, 'purged chapter note must be removed from FTS5')
+  const schedRows = await db.query('SELECT * FROM review_schedules')
+  assert.equal(schedRows.length, 0, 'chapter & cloze review schedules must be removed on purgeChapter')
+
+  // 5. Purge source -> also removes review_schedules for remaining chapters/notes
+  const note2 = await router.handle('/api/notes', 'POST', {
+    note: { sourceId: imported.sourceId, pageId: ch2.pageId, pageTitle: 'ch2', quote: 'q2', content: 'c2', cloze: true },
+  })
+  await router.handle('/api/review/submit', 'POST', { itemType: 'cloze', itemId: note2.id, rating: 'good' })
+  await router.handle('/api/review/submit', 'POST', { itemType: 'chapter', itemId: `${imported.sourceId}:${ch2.pageId}`, rating: 'good' })
+  await router.handle(`/api/sources/${imported.sourceId}/purge`, 'DELETE')
+  assert.equal((await db.query('SELECT * FROM review_schedules')).length, 0, 'purgeSource must clean review_schedules')
+})
+
+test('Review fixes: XSS sanitization in ZIP media blocks and EPUB + malformed percent href tolerance', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  // 1. Malicious ZIP with script/onerror/javascript inside <video>
+  const maliciousZip = zipSync({
+    'README.md': strToU8('# XSS 测试包\n\n## 目录\n- [第一章](chapters/01.md)\n'),
+    'chapters/01.md': strToU8(
+      '---\ntitle: "第一章"\nsource_id: "xss-zip"\npage_id: "p1"\n---\n\n' +
+      '<video controls onerror="alert(1)" poster="javascript:alert(2)">' +
+      '<script>window.pwn=1</script>' +
+      '<source src="javascript:alert(3)" type="video/mp4" />' +
+      '<source src="../assets/safe.mp4" type="video/mp4" />' +
+      '</video>\n',
+    ),
+    'assets/safe.mp4': new Uint8Array([1, 2, 3, 4]),
+  })
+  const zipRes = await router.importZip(maliciousZip, 'xss.zip')
+  const { body: zipHtml } = await router.handle(`/api/library/${zipRes.sourceId}/chapters/p1`, 'GET')
+  assert.ok(!/onerror/i.test(zipHtml), 'onerror must be stripped from video')
+  assert.ok(!/<script/i.test(zipHtml), 'nested script must be stripped from video')
+  assert.ok(!/javascript:/i.test(zipHtml), 'javascript: URI must be stripped from media')
+  assert.ok(zipHtml.includes('/content/xss-zip/assets/safe.mp4'), 'safe media source must be preserved')
+
+  // 2. Malicious EPUB with XSS + literal % in href
+  const epubZip = zipSync({
+    'META-INF/container.xml': strToU8(
+      '<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+    ),
+    'OEBPS/content.opf': strToU8(
+      '<package><metadata><dc:title>安全书</dc:title></metadata>' +
+      '<manifest><item id="c1" href="100%_chap.xhtml" media-type="application/xhtml+xml"/></manifest>' +
+      '<spine><itemref idref="c1"/></spine></package>',
+    ),
+    'OEBPS/100%_chap.xhtml': strToU8(
+      '<html><body><h1>章节</h1><p>安全正文</p>' +
+      '<img src="x" onerror="alert(1)" /><iframe src="https://evil.test"></iframe>' +
+      '<a href="javascript:alert(2)">bad</a></body></html>',
+    ),
+  })
+  const epubRes = await router.importLocalFile(epubZip, 'xss.epub')
+  const { body: epubHtml } = await router.handle(`/api/library/${epubRes.sourceId}/chapters/${epubRes.firstPageId}`, 'GET')
+  assert.ok(epubHtml.includes('安全正文'))
+  assert.ok(!/onerror/i.test(epubHtml), 'onerror must be stripped from EPUB HTML')
+  assert.ok(!/<iframe/i.test(epubHtml), 'iframe must be stripped from EPUB HTML')
+  assert.ok(!/javascript:/i.test(epubHtml), 'javascript: href must be stripped from EPUB HTML')
+})
+
+test('Review fixes: backup export/re-import round-trip and ZIP export size guard', async () => {
+  const db1 = new NodeSqliteExecutor()
+  const fs1 = new MemoryFileStore()
+  await runMigrations(db1)
+  const router1 = new LocalBackendRouter(db1, fs1)
+
+  const grp = await router1.handle('/api/source-groups', 'POST', { name: '备份分组' })
+  const imp = await router1.importLocalFile(strToU8('# 备份测试书\n\n这是备份正文。'), 'backup-book.md')
+  await router1.handle(`/api/sources/${imp.sourceId}/group`, 'PUT', { groupId: grp.id })
+  await router1.handle(`/api/sources/${imp.sourceId}/pin`, 'PUT', { pinned: true })
+
+  // Export backup ZIP on device 1 and import into fresh device 2
+  const backupZip = await router1.exportPayload('/api/backup?format=zip')
+  assert.ok(backupZip.bytes && backupZip.bytes.byteLength > 20)
+
+  const db2 = new NodeSqliteExecutor()
+  const fs2 = new MemoryFileStore()
+  await runMigrations(db2)
+  const router2 = new LocalBackendRouter(db2, fs2)
+  const restored = await router2.importZip(backupZip.bytes, backupZip.filename)
+  assert.equal(restored.format, 'backup-zip')
+  assert.equal(restored.sourceName, '备份测试书')
+
+  const sources2 = await router2.handle('/api/sources', 'GET')
+  assert.equal(sources2.length, 1)
+  assert.equal(sources2[0].name, '备份测试书')
+  assert.equal(sources2[0].groupId, grp.id)
+  assert.equal(sources2[0].pinned, true)
+  const { pages: pages2 } = await router2.handle(`/api/library/${imp.sourceId}/chapters`, 'GET')
+  assert.equal(pages2.length, 1)
+
+  // Verify ZIP export size guard via statSize
+  const db3 = new NodeSqliteExecutor()
+  const fs3 = new MemoryFileStore()
+  fs3.statSize = async (rel) => (rel.endsWith('.mp4') ? 220 * 1024 * 1024 : 100)
+  await runMigrations(db3)
+  const router3 = new LocalBackendRouter(db3, fs3)
+  const vid = await router3.importLocalFile(new Uint8Array([1, 2, 3, 4]), 'huge.mp4')
+  await assert.rejects(
+    () => router3.exportPayload(`/api/sources/${vid.sourceId}/export?format=zip`),
+    /180 MB/,
+  )
 })

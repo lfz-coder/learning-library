@@ -27,6 +27,7 @@ import {
   injectTrackIntoVideoHtml,
   removeTracksFromVideoHtml,
   validateSubtitleCues,
+  type BinaryInput,
   type LocalChapterImportResult,
   type LocalImportSummary,
 } from './localImport'
@@ -80,17 +81,17 @@ export class LocalBackendRouter {
     return importOfflinePackageZip(zipBytes, filename, this.db, this.fs)
   }
 
-  async importLocalFile(bytes: Uint8Array, filename: string): Promise<LocalImportSummary> {
-    return importLocalFileAsSource(bytes, filename, this.db, this.fs)
+  async importLocalFile(input: BinaryInput, filename: string): Promise<LocalImportSummary> {
+    return importLocalFileAsSource(input, filename, this.db, this.fs)
   }
 
   async importLocalChapter(
     sourceId: string,
-    bytes: Uint8Array,
+    input: BinaryInput,
     filename: string,
     options?: { parentId?: string | null; title?: string },
   ): Promise<LocalChapterImportResult> {
-    return importLocalFileIntoSource(sourceId, bytes, filename, this.db, this.fs, options)
+    return importLocalFileIntoSource(sourceId, input, filename, this.db, this.fs, options)
   }
 
   async exportPayload(pathWithQuery: string): Promise<LocalExportPayload> {
@@ -493,6 +494,11 @@ export class LocalBackendRouter {
   private async purgeSource(id: string): Promise<{ id: string; freedBytes: number }> {
     await this.db.transaction(async () => {
       await deleteSearchDocsBySource(this.db, id)
+      const noteRows = await this.db.query<{ id: string }>('SELECT id FROM notes WHERE source_id = ?', [id])
+      for (const n of noteRows) {
+        await this.db.run("DELETE FROM review_schedules WHERE item_type = 'cloze' AND item_id = ?", [n.id])
+      }
+      await this.db.run("DELETE FROM review_schedules WHERE item_type = 'chapter' AND item_id LIKE ?", [`${id}:%`])
       await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [id])
       await this.db.run('DELETE FROM chapter_edits WHERE source_id = ?', [id])
       await this.db.run('DELETE FROM imported_pages WHERE source_id = ?', [id])
@@ -729,9 +735,8 @@ export class LocalBackendRouter {
          sort_order = excluded.sort_order`,
       [sourceId, pageId, title, parentId, body, revision, sortOrder],
     )
-    if (body !== null) {
-      await this.reindexChapter(sourceId, pageId, title, body)
-    }
+    const effectiveBody = body !== null ? body : (await this.getChapterBody(sourceId, pageId)).body
+    await this.reindexChapter(sourceId, pageId, title, effectiveBody)
     const { pages } = await this.listChapters(sourceId)
     return pages.find(p => p.id === pageId) ?? {
       id: pageId,
@@ -752,29 +757,123 @@ export class LocalBackendRouter {
     const now = utcNow()
     const { pages } = await this.listChapters(sourceId)
     const page = pages.find(p => p.id === pageId)
-    await this.db.run(
-      `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
-       VALUES (?, ?, ?, ?, NULL, 1, ?, 1, ?, 0)
-       ON CONFLICT(source_id, id) DO UPDATE SET deleted = 1, deleted_at = excluded.deleted_at`,
-      [sourceId, pageId, page?.title ?? pageId, page?.parentId ?? null, now, page?.order ?? 0],
-    )
+    await this.db.transaction(async () => {
+      await this.db.run(
+        `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
+         VALUES (?, ?, ?, ?, NULL, 1, ?, 1, ?, 0)
+         ON CONFLICT(source_id, id) DO UPDATE SET deleted = 1, deleted_at = excluded.deleted_at`,
+        [sourceId, pageId, page?.title ?? pageId, page?.parentId ?? null, now, page?.order ?? 0],
+      )
+      await deleteSearchDoc(this.db, `chapter:${sourceId}:${pageId}`)
+      await deleteSearchDoc(this.db, `page_note:${sourceId}:${pageId}`)
+    })
     return { deleted: true }
   }
 
   private async restoreChapter(sourceId: string, pageId: string): Promise<{ restored: boolean }> {
     await this.db.run('UPDATE chapter_edits SET deleted = 0, deleted_at = NULL WHERE source_id = ? AND id = ?', [sourceId, pageId])
+    const { pages } = await this.listChapters(sourceId)
+    const page = pages.find(p => p.id === pageId)
+    if (page) {
+      const { body } = await this.getChapterBody(sourceId, pageId)
+      await this.reindexChapter(sourceId, pageId, page.title, body)
+      const state = (await this.getReadingState(sourceId, pageId)).state
+      if (state?.note && state.note.trim()) {
+        await upsertSearchDoc(this.db, {
+          docKey: `page_note:${sourceId}:${pageId}`,
+          docType: 'page_note',
+          sourceId,
+          pageId,
+          itemId: null,
+          rawTitle: page.title,
+          rawBody: state.note,
+          meta: {},
+          now: utcNow(),
+        })
+      }
+    }
     return { restored: true }
   }
 
+  private extractSourceAssetsFromHtml(sourceId: string, html: string): Set<string> {
+    const assets = new Set<string>()
+    if (!html) return assets
+    const prefixes = [`/content/${encodeURIComponent(sourceId)}/`, `/content/${sourceId}/`]
+    const re = /\b(?:src|poster)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi
+    let m: RegExpExecArray | null
+    while ((m = re.exec(html)) !== null) {
+      const raw = (m[1] ?? m[2] ?? '').split('#')[0].split('?')[0].trim()
+      for (const prefix of prefixes) {
+        if (raw.startsWith(prefix)) {
+          const rel = raw.slice(prefix.length)
+          if (rel.startsWith('assets/') && !rel.includes('..')) {
+            assets.add(rel)
+          }
+          break
+        }
+      }
+    }
+    return assets
+  }
+
   private async purgeChapter(sourceId: string, pageId: string): Promise<{ id: string; sourceId: string; freedBytes: number }> {
+    const pageRows = await this.db.query<{ local_path: string }>(
+      'SELECT local_path FROM imported_pages WHERE source_id = ? AND id = ?',
+      [sourceId, pageId],
+    )
+    const subRows = await this.db.query<{ rel_path: string }>(
+      'SELECT rel_path FROM chapter_subtitles WHERE source_id = ? AND page_id = ?',
+      [sourceId, pageId],
+    )
+    const noteRows = await this.db.query<{ id: string }>(
+      'SELECT id FROM notes WHERE source_id = ? AND page_id = ?',
+      [sourceId, pageId],
+    )
+    const { body: purgedHtml } = await this.getChapterBody(sourceId, pageId)
+    const candidateAssets = this.extractSourceAssetsFromHtml(sourceId, purgedHtml)
+
     await this.db.transaction(async () => {
       await deleteSearchDoc(this.db, `chapter:${sourceId}:${pageId}`)
       await deleteSearchDoc(this.db, `page_note:${sourceId}:${pageId}`)
+      for (const n of noteRows) {
+        await deleteSearchDoc(this.db, `note:${n.id}`)
+        await this.db.run("DELETE FROM review_schedules WHERE item_type = 'cloze' AND item_id = ?", [n.id])
+      }
+      await this.db.run("DELETE FROM review_schedules WHERE item_type = 'chapter' AND item_id = ?", [`${sourceId}:${pageId}`])
+      await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
       await this.db.run('DELETE FROM chapter_edits WHERE source_id = ? AND id = ?', [sourceId, pageId])
       await this.db.run('DELETE FROM imported_pages WHERE source_id = ? AND id = ?', [sourceId, pageId])
       await this.db.run('DELETE FROM reading_states WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
       await this.db.run('DELETE FROM notes WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
     })
+
+    // Clean disk artifacts: chapter HTML, subtitle VTTs, and assets exclusively used by this chapter
+    for (const p of pageRows) {
+      if (p.local_path) {
+        await this.fs.deletePath(`${sourceId}/${p.local_path}`).catch(() => {})
+      }
+    }
+    for (const s of subRows) {
+      if (s.rel_path) {
+        await this.fs.deletePath(`${sourceId}/${s.rel_path}`).catch(() => {})
+      }
+    }
+    if (candidateAssets.size > 0) {
+      const remaining = await this.listChapters(sourceId)
+      const stillReferenced = new Set<string>()
+      for (const rem of [...remaining.pages, ...remaining.trash]) {
+        const { body } = await this.getChapterBody(sourceId, rem.id)
+        for (const rel of this.extractSourceAssetsFromHtml(sourceId, body)) {
+          stillReferenced.add(rel)
+        }
+      }
+      for (const rel of candidateAssets) {
+        if (!stillReferenced.has(rel)) {
+          await this.fs.deletePath(`${sourceId}/${rel}`).catch(() => {})
+        }
+      }
+    }
+
     return { id: pageId, sourceId, freedBytes: 0 }
   }
 

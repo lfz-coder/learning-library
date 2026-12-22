@@ -51,6 +51,16 @@ android {
     }
 }
 
+tasks.named('preBuild').configure {
+    doFirst {
+        def desktopContent = file('src/main/assets/public/content')
+        if (desktopContent.exists()) {
+            logger.warn('[learning-library] Removing stray desktop assets/public/content before packaging APK.')
+            delete(desktopContent)
+        }
+    }
+}
+
 repositories {
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'

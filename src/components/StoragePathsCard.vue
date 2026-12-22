@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   getOfflineDictionaryStatus,
   isLocalBackend,
@@ -119,6 +119,13 @@ watch(
 onMounted(() => {
   void refresh(true)
   void refreshDictStatus()
+})
+
+onBeforeUnmount(() => {
+  if (copiedTimer !== undefined) {
+    window.clearTimeout(copiedTimer)
+    copiedTimer = undefined
+  }
 })
 
 function formatBytes(bytes?: number): string {

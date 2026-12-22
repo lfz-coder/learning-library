@@ -59,7 +59,7 @@ export class CapacitorFileStore implements FileStore {
 
   async writeBytes(relPath: string, data: Uint8Array): Promise<void> {
     // Videos can be hundreds of MB: one base64 string that size would blow the WebView heap
-    // and the bridge message limit, so stream it to disk in bounded chunks.
+    // and the bridge message limit, so stream it to disk in bounded chunks (multiple of 3 bytes).
     const CHUNK = 3 * 1024 * 1024
     const path = this.fullPath(relPath)
     await Filesystem.writeFile({
@@ -74,6 +74,51 @@ export class CapacitorFileStore implements FileStore {
         data: uint8ToBase64(data.subarray(offset, offset + CHUNK)),
         directory: Directory.Data,
       })
+    }
+  }
+
+  async writeBlob(relPath: string, blob: Blob): Promise<void> {
+    // Stream Blob/File directly in 3 MB slices so large videos never load fully into JS heap.
+    const CHUNK = 3 * 1024 * 1024
+    const path = this.fullPath(relPath)
+    if (blob.size === 0) {
+      await Filesystem.writeFile({
+        path,
+        data: '',
+        directory: Directory.Data,
+        recursive: true,
+      })
+      return
+    }
+    for (let offset = 0; offset < blob.size; offset += CHUNK) {
+      const sliceBuf = await blob.slice(offset, Math.min(offset + CHUNK, blob.size)).arrayBuffer()
+      const b64 = uint8ToBase64(new Uint8Array(sliceBuf))
+      if (offset === 0) {
+        await Filesystem.writeFile({
+          path,
+          data: b64,
+          directory: Directory.Data,
+          recursive: true,
+        })
+      } else {
+        await Filesystem.appendFile({
+          path,
+          data: b64,
+          directory: Directory.Data,
+        })
+      }
+    }
+  }
+
+  async statSize(relPath: string): Promise<number | null> {
+    try {
+      const info = await Filesystem.stat({
+        path: this.fullPath(relPath),
+        directory: Directory.Data,
+      })
+      return typeof info.size === 'number' ? info.size : null
+    } catch {
+      return null
     }
   }
 

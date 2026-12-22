@@ -1782,6 +1782,26 @@ function closeDrawers() {
   if (isMedium()) rightOpen.value = false
 }
 
+const DARK_STATUS_THEMES = new Set<ThemeMode>(['forest', 'dark', 'mocha', 'midnight', 'dusk'])
+let nativeBackHandle: { remove: () => Promise<void> } | null = null
+
+function applyNativeStatusBar(mode: ThemeMode) {
+  if (!Capacitor.isNativePlatform()) return
+  void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined)
+  void StatusBar.setStyle({
+    style: DARK_STATUS_THEMES.has(mode) ? StatusBarStyle.Dark : StatusBarStyle.Light,
+  }).catch(() => undefined)
+}
+
+if (Capacitor.isNativePlatform()) {
+  watch(theme, applyNativeStatusBar)
+}
+
+onBeforeUnmount(() => {
+  void nativeBackHandle?.remove()
+  nativeBackHandle = null
+})
+
 onMounted(() => {
   void library.load(activeId.value)
   void refreshSources().catch(() => {
@@ -1793,16 +1813,8 @@ onMounted(() => {
     .catch(() => { convertCapabilities.value = emptyCapabilities() })
 
   if (Capacitor.isNativePlatform()) {
-    const applyStatusBar = (mode: ThemeMode) => {
-      void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined)
-      void StatusBar.setStyle({
-        style: mode === 'dark' ? StatusBarStyle.Dark : StatusBarStyle.Light,
-      }).catch(() => undefined)
-    }
-    applyStatusBar(theme.value)
-    watch(theme, applyStatusBar)
+    applyNativeStatusBar(theme.value)
 
-    let backHandle: { remove: () => Promise<void> } | null = null
     void CapacitorApp.addListener('backButton', () => {
       // 1. Close the topmost dialog the same way Esc would: fire `cancel` first so dialogs that
       // own a pending promise (e.g. ConfirmDialog resolves false) settle instead of hanging.
@@ -1837,11 +1849,7 @@ onMounted(() => {
       }
       // 3. Minimize app cleanly instead of hard-exiting
       void CapacitorApp.minimizeApp().catch(() => undefined)
-    }).then(h => { backHandle = h })
-
-    onBeforeUnmount(() => {
-      void backHandle?.remove()
-    })
+    }).then(h => { nativeBackHandle = h })
   }
 })
 

@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
-import android.provider.OpenableColumns;
 import android.util.Base64;
 
 import androidx.activity.result.ActivityResult;
@@ -44,6 +43,7 @@ public class OfflineDictionaryPlugin extends Plugin {
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private SQLiteDatabase readOnlyDb = null;
     private long cachedEntries = -1;
+    private Set<String> cachedColumns = null;
 
     private File getDictDir() {
         File dir = new File(getContext().getFilesDir(), DICT_DIR);
@@ -67,6 +67,30 @@ public class OfflineDictionaryPlugin extends Plugin {
             readOnlyDb = null;
         }
         cachedEntries = -1;
+        cachedColumns = null;
+    }
+
+    private void cleanupStrayJournalFiles(File dir) {
+        for (String extra : new String[]{DICT_FILE + "-journal", DICT_FILE + "-wal", DICT_FILE + "-shm"}) {
+            File f = new File(dir, extra);
+            if (f.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+    }
+
+    private Set<String> readStardictColumns(SQLiteDatabase db) {
+        Set<String> cols = new HashSet<>();
+        try (Cursor c = db.rawQuery("PRAGMA table_info(stardict)", null)) {
+            int nameIdx = c.getColumnIndex("name");
+            while (c.moveToNext()) {
+                if (nameIdx >= 0) {
+                    cols.add(c.getString(nameIdx).toLowerCase());
+                }
+            }
+        }
+        return cols;
     }
 
     private SQLiteDatabase ensureOpenLocked() {
@@ -113,15 +137,7 @@ public class OfflineDictionaryPlugin extends Plugin {
                 null,
                 SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS
             );
-            Set<String> cols = new HashSet<>();
-            try (Cursor c = testDb.rawQuery("PRAGMA table_info(stardict)", null)) {
-                int nameIdx = c.getColumnIndex("name");
-                while (c.moveToNext()) {
-                    if (nameIdx >= 0) {
-                        cols.add(c.getString(nameIdx).toLowerCase());
-                    }
-                }
-            }
+            Set<String> cols = readStardictColumns(testDb);
             if (!cols.contains("word") || !cols.contains("translation")) {
                 throw new IllegalArgumentException("词典表结构不兼容：缺少 stardict 表或 word / translation 字段");
             }
@@ -133,6 +149,12 @@ public class OfflineDictionaryPlugin extends Plugin {
             }
             if (count <= 0) {
                 throw new IllegalArgumentException("词典数据库为空，未包含任何词条");
+            }
+            // Probe one actual row to catch truncated/corrupted SQLite B-tree pages early.
+            try (Cursor c = testDb.rawQuery("SELECT word, translation FROM stardict LIMIT 1", null)) {
+                if (!c.moveToFirst()) {
+                    throw new IllegalArgumentException("词典数据页无法读取，文件可能已损坏");
+                }
             }
             return count;
         } finally {
@@ -174,12 +196,31 @@ public class OfflineDictionaryPlugin extends Plugin {
         long count = validateStardictFile(tempFile);
         synchronized (dbLock) {
             closeDbLocked();
+            File dir = getDictDir();
+            cleanupStrayJournalFiles(dir);
             File target = getDictFile();
-            if (target.exists() && !target.delete()) {
-                throw new IllegalStateException("无法替换旧的词典文件");
+            File backup = new File(dir, DICT_FILE + ".bak");
+            if (backup.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                backup.delete();
+            }
+            boolean backedUp = false;
+            if (target.exists()) {
+                if (!target.renameTo(backup)) {
+                    throw new IllegalStateException("无法替换旧的词典文件");
+                }
+                backedUp = true;
             }
             if (!tempFile.renameTo(target)) {
+                if (backedUp) {
+                    //noinspection ResultOfMethodCallIgnored
+                    backup.renameTo(target);
+                }
                 throw new IllegalStateException("保存离线词典文件失败");
+            }
+            if (backedUp && backup.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                backup.delete();
             }
             cachedEntries = count;
             ensureOpenLocked();
@@ -211,8 +252,21 @@ public class OfflineDictionaryPlugin extends Plugin {
                 JSArray rows = new JSArray();
                 SQLiteDatabase db = ensureOpenLocked();
                 if (db != null) {
-                    String sql = "SELECT word, phonetic, definition, translation, pos, collins, oxford, tag, bnc, frq, exchange "
-                        + "FROM stardict WHERE word = ? COLLATE NOCASE LIMIT 4";
+                    if (cachedColumns == null) {
+                        cachedColumns = readStardictColumns(db);
+                    }
+                    String sql = "SELECT word, "
+                        + (cachedColumns.contains("phonetic") ? "phonetic" : "''") + ", "
+                        + (cachedColumns.contains("definition") ? "definition" : "''") + ", "
+                        + "translation, "
+                        + (cachedColumns.contains("pos") ? "pos" : "''") + ", "
+                        + (cachedColumns.contains("collins") ? "collins" : "0") + ", "
+                        + (cachedColumns.contains("oxford") ? "oxford" : "0") + ", "
+                        + (cachedColumns.contains("tag") ? "tag" : "''") + ", "
+                        + (cachedColumns.contains("bnc") ? "bnc" : "0") + ", "
+                        + (cachedColumns.contains("frq") ? "frq" : "0") + ", "
+                        + (cachedColumns.contains("exchange") ? "exchange" : "''")
+                        + " FROM stardict WHERE word = ? COLLATE NOCASE LIMIT 4";
                     try (Cursor c = db.rawQuery(sql, new String[]{word})) {
                         while (c.moveToNext()) {
                             JSObject row = new JSObject();
@@ -356,8 +410,8 @@ public class OfflineDictionaryPlugin extends Plugin {
                 File file = getDictFile();
                 long size = file.isFile() ? file.length() : 0;
                 boolean removed = !file.exists() || file.delete();
-                // Clean any stray journal/wal/tmp files
-                for (String extra : new String[]{DICT_TEMP, DICT_FILE + "-journal", DICT_FILE + "-wal", DICT_FILE + "-shm"}) {
+                // Clean any stray journal/wal/tmp/bak files
+                for (String extra : new String[]{DICT_TEMP, DICT_FILE + ".bak", DICT_FILE + "-journal", DICT_FILE + "-wal", DICT_FILE + "-shm"}) {
                     File f = new File(getDictDir(), extra);
                     if (f.exists()) {
                         //noinspection ResultOfMethodCallIgnored
