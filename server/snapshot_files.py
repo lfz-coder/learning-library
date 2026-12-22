@@ -24,6 +24,31 @@ def publish(path: Path, data: bytes) -> None:
         commit()
 
 
+def publish_file(
+    dest: Path,
+    src: Path,
+    check_cancelled: Callable[[], None] | None = None,
+) -> tuple[int, str]:
+    """Stream-copy src into dest atomically while computing (size, sha256) with bounded memory."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    total = 0
+    temp = NamedTemporaryFile(dir=dest.parent, delete=False)
+    temp_path = Path(temp.name)
+    try:
+        with temp, src.open("rb") as reader:
+            for chunk in iter(lambda: reader.read(256 * 1024), b""):
+                if check_cancelled is not None:
+                    check_cancelled()
+                temp.write(chunk)
+                digest.update(chunk)
+                total += len(chunk)
+        temp_path.replace(dest)
+        return total, digest.hexdigest()
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
 def identifier(value: str) -> str:
     return hashlib.sha1(value.encode()).hexdigest()[:12]
 

@@ -937,6 +937,18 @@ class TaskStore:
     def save_asset(self, task_id: str, source_id: str, asset: dict[str, Any]) -> None:
         self.save_assets(task_id, source_id, [asset])
 
+    def delete_assets_by_paths(self, source_id: str, local_paths: list[str]) -> int:
+        paths = [p for p in local_paths if isinstance(p, str) and p]
+        if not paths:
+            return 0
+        placeholders = ",".join("?" for _ in paths)
+        with self.lock, self.db() as conn:
+            cur = conn.execute(
+                f"DELETE FROM imported_assets WHERE source_id=? AND local_path IN ({placeholders})",
+                (source_id, *paths),
+            )
+            return cur.rowcount
+
     def save_assets(self, task_id: str, source_id: str, assets: list[dict[str, Any]]) -> None:
         if not assets:
             return

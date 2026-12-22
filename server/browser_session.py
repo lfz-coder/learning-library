@@ -129,7 +129,12 @@ class BrowserSession:
             str(self.profile), headless=self.headless, viewport={"width": 1440, "height": 960},
             channel=channel,
             proxy={"server": self.proxy} if self.proxy else None, accept_downloads=False,
-            args=[f"--disk-cache-dir={self._cache.name}", f"--disk-cache-size={self.DISK_CACHE_BYTES}"],
+            args=[
+                f"--disk-cache-dir={self._cache.name}",
+                f"--disk-cache-size={self.DISK_CACHE_BYTES}",
+                "--mute-audio",
+                "--autoplay-policy=document-user-activation-required",
+            ],
             timeout=max(self.timeout, 15) * 1000,
         )
         page = self._context.pages[0] if self._context.pages else await self._context.new_page()
@@ -178,6 +183,32 @@ class BrowserSession:
     @property
     def page_url(self) -> str:
         return (self._reader.captured_url or self._reader.page.url) if self._reader else ""
+
+    def is_closed(self) -> bool:
+        if self._reader is None:
+            return True
+        try:
+            return bool(self._reader.page.is_closed())
+        except Exception:
+            return True
+
+    async def _cookies_for(self, urls: list[str]) -> list[dict]:
+        return await self._context.cookies(urls)
+
+    def get_cookies(self, urls: list[str]) -> list[dict]:
+        self._ensure_started()
+        return self._run(self._cookies_for(urls), urls[0] if urls else "")
+
+    async def _open_for_login(self, url: str) -> None:
+        try:
+            await self._reader.page.goto(url, wait_until="domcontentloaded", timeout=max(self.timeout, 20) * 1000)
+        except Exception:
+            # Even if initial navigation times out or redirects, keep the window open for manual login.
+            pass
+
+    def open_url(self, url: str) -> None:
+        self._ensure_started()
+        self._run(self._open_for_login(url), url)
 
     @staticmethod
     async def _image_body(request):
@@ -268,12 +299,30 @@ class BrowserSession:
         try:
             if self._context is not None:
                 await asyncio.wait_for(self._context.close(), timeout=5)
-        except (PlaywrightError, asyncio.TimeoutError):
+        except (PlaywrightError, asyncio.TimeoutError, Exception):
             # Closing the last window manually may have already closed the context.
             pass
         finally:
             if self._playwright is not None:
-                await self._playwright.stop()
+                try:
+                    await asyncio.wait_for(self._playwright.stop(), timeout=5)
+                except Exception:
+                    pass
+
+    @classmethod
+    def close_all_active(cls) -> None:
+        """Best-effort cleanup of any lingering browser sessions during server shutdown."""
+        with cls._profile_lock:
+            sessions = list(cls._profiles.values())
+        for session in sessions:
+            try:
+                session.cancel_event.set()
+            except Exception:
+                pass
+            try:
+                session.close()
+            except Exception:
+                pass
 
     def close(self) -> None:
         try:

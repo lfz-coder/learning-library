@@ -8,10 +8,64 @@ export interface SourceGroup {
   readonly createdAt: string
   readonly updatedAt: string
 }
-export interface SourceConfig extends Source { readonly crawlPattern:string; readonly enabled:boolean; readonly imported?:boolean; readonly groupId?:string|null; readonly pinned?:boolean; readonly pinnedAt?:string|null; readonly createdAt:string; readonly updatedAt:string; readonly archivedAt?:string; readonly diskBytes?:number; readonly retentionDays?:number; readonly adapter?:string; readonly pageConcurrency?:number; readonly rateLimit?:number; readonly proxy?:string; readonly timeout?:number; readonly retries?:number; readonly importMode?:'auto'|'direct'|'browser'; readonly browserProfile?:string }
+export interface SourceConfig extends Source { readonly crawlPattern:string; readonly enabled:boolean; readonly imported?:boolean; readonly groupId?:string|null; readonly pinned?:boolean; readonly pinnedAt?:string|null; readonly createdAt:string; readonly updatedAt:string; readonly archivedAt?:string; readonly diskBytes?:number; readonly retentionDays?:number; readonly adapter?:string; readonly pageConcurrency?:number; readonly rateLimit?:number; readonly proxy?:string; readonly timeout?:number; readonly retries?:number; readonly importMode?:'auto'|'direct'|'browser'; readonly browserProfile?:string; readonly videoQuality?:string; readonly selectedEpisodes?:string[] }
 export interface ImportMetrics { requests:number; pages:number; assets:number; errors:number; warnings?:number; workers:number; queueDepth:number; tasks:number; retentionDays?:number }
 export type ImportTaskStatus = 'queued'|'running'|'waiting_login'|'cancelling'|'succeeded'|'failed'|'cancelled'|'needs_reimport'
-export interface ImportTask { id:string; sourceId:string; status:ImportTaskStatus; startedAt?:string; finishedAt?:string; createdAt?:string; updatedAt?:string; attempt?:number; progress:number; message:string; error?:string }
+export interface ImportTask { id:string; sourceId:string; status:ImportTaskStatus; startedAt?:string; finishedAt?:string; createdAt?:string; updatedAt?:string; attempt?:number; progress:number; message:string; error?:string; actionHint?:string }
+export type VideoQualityAccess = 'available' | 'login_required' | 'vip_required'
+export interface VideoQualityOption {
+  qn: number
+  label: string
+  shortLabel: string
+  width: number
+  height: number
+  fps?: number | null
+  codec?: string
+  estimatedBytes?: number | null
+  estimatedSizeText?: string
+  access: VideoQualityAccess
+  accessLabel: string
+  hasAudio: boolean
+  recommended: boolean
+  src?: string
+}
+export interface VideoEpisodeOption {
+  id: string
+  index: number
+  title: string
+  duration: number
+  durationText?: string
+  bvid?: string
+  aid?: number
+  cid?: number
+  page?: number
+  url: string
+  sectionTitle?: string
+  isCurrent?: boolean
+}
+export interface VideoProbeResult {
+  supported: boolean
+  platform: 'bilibili' | 'html5' | 'unknown'
+  url: string
+  title?: string
+  description?: string
+  author?: string
+  duration?: number
+  durationText?: string
+  poster?: string
+  loggedIn?: boolean
+  isVip?: boolean
+  username?: string
+  ffmpegAvailable?: boolean
+  maxAvailableQn?: number
+  maxLoginUnlockableQn?: number
+  recommendedQn?: number
+  qualities: VideoQualityOption[]
+  isMultiPart?: boolean
+  isCollection?: boolean
+  collectionTitle?: string
+  episodes?: VideoEpisodeOption[]
+}
 export interface ContentPage { readonly edited?:boolean; readonly revision?:number; readonly historyCount?:number; readonly explicitParent?:boolean; readonly snapshotFolder?:string; readonly deletedAt?:string; readonly id:string; readonly sourceId:string; readonly parentId:string|null; readonly title:string; readonly slug:string; readonly order:number; readonly pageType:PageType; readonly originalUrl:string; readonly localPath?:string }
 export type NoteColor = 'amber' | 'sage' | 'sky' | 'rose';
 export type NoteStyle = 'highlight' | 'underline' | 'wavy';

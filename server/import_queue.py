@@ -36,6 +36,7 @@ class ImportQueue:
         self._active: dict[str, ImportJob] = {}
         self._previews: dict[str, set[threading.Event]] = {}
         self._history = ImportHistory()
+        self._workers: list[threading.Thread] = []
 
     def recover(self) -> None:
         """Run after binding the server port, before starting workers."""
@@ -360,6 +361,19 @@ class ImportQueue:
                 active.skip.set()
             return self._history[task_id]
 
+    def fallback_quality(self, task_id: str) -> dict:
+        with self.lock:
+            snapshot = self.get(task_id)
+            active = self._active.get(snapshot["sourceId"])
+            if not active or active.task.task_id != task_id:
+                return snapshot
+            if active.task.status == "waiting_login":
+                active.task.message = "正在切换为当前最高可用画质继续导入…"
+                active.task.action_hint = None
+                self._save(active.task)
+                active.skip.set()
+            return self._history[task_id]
+
     def delete(self, task_id: str) -> dict:
         with self.lock:
             if self.get(task_id)["status"] in ACTIVE_IMPORT_STATUSES:
@@ -395,6 +409,7 @@ class ImportQueue:
                 task.status, task.progress, task.message = "succeeded", 100, "导入完成"
                 succeeded = True
             task.finished_at = utc_now()
+            task.action_hint = None
             self._save(task)
             del self._active[source.id]
         if succeeded:
@@ -426,4 +441,27 @@ class ImportQueue:
 
     def start_workers(self) -> None:
         for number in range(self._work.workers + 1):
-            threading.Thread(target=self.worker, name=f"import-worker-{number + 1}", daemon=True).start()
+            thread = threading.Thread(target=self.worker, name=f"import-worker-{number + 1}", daemon=True)
+            self._workers.append(thread)
+            thread.start()
+
+    def shutdown(self, timeout: float = 8.0) -> None:
+        """Cancel active imports/previews, wait briefly for cleanup, then force-close lingering browsers."""
+        import time
+
+        with self.lock:
+            for events in self._previews.values():
+                for ev in events:
+                    ev.set()
+            active_jobs = list(self._active.values())
+            for job in active_jobs:
+                job.cancel.set()
+
+        deadline = time.monotonic() + max(0.0, timeout)
+        while time.monotonic() < deadline:
+            with self.lock:
+                if not self._active:
+                    break
+            time.sleep(0.1)
+
+        BrowserSession.close_all_active()

@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
-import type { SourceConfig, SourceInput } from '../types/library'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import type { SourceConfig, SourceInput, VideoProbeResult, VideoQualityOption } from '../types/library'
+import { probeVideoQualities } from '../lib/importApi'
+import AppIcon from './AppIcon.vue'
 import AppSelect from './AppSelect.vue'
 
 const props = defineProps<{
@@ -37,11 +39,177 @@ const form = reactive({
   proxy: seed?.proxy ?? '',
   importMode: seed?.importMode ?? 'auto',
   browserProfile: seed?.browserProfile ?? '',
+  videoQuality: seed?.videoQuality ?? '',
+  selectedEpisodes: [...(seed?.selectedEpisodes ?? [])],
 })
 
 const saving = ref(false)
 const error = ref('')
 const nameInput = ref<HTMLInputElement>()
+
+// Video quality probe state
+const probing = ref(false)
+const probeError = ref('')
+const probeResult = ref<VideoProbeResult | null>(null)
+const lastProbedUrl = ref('')
+let probeController: AbortController | null = null
+let probeSeq = 0
+
+function abortPendingProbe() {
+  if (probeController) {
+    probeController.abort()
+    probeController = null
+  }
+}
+
+const isLikelyVideoUrl = computed(() => {
+  const url = form.homepage.trim()
+  if (!/^https?:\/\//i.test(url)) return false
+  return /bilibili\.com\/video\/(BV[0-9A-Za-z]+|av\d+)/i.test(url) || /\.(mp4|webm|mov|ogg|m4v)(\?|$)/i.test(url)
+})
+
+const canProbeVideo = computed(() => {
+  const url = form.homepage.trim()
+  return !props.lockedImport && !props.importing && /^https?:\/\//i.test(url)
+})
+
+const selectedQuality = computed<VideoQualityOption | null>(() => {
+  const list = probeResult.value?.qualities ?? []
+  if (!list.length) return null
+  if (form.videoQuality) {
+    const found = list.find(q => String(q.qn) === form.videoQuality)
+    if (found) return found
+  }
+  return list.find(q => q.recommended) ?? list[0] ?? null
+})
+
+const maxAvailableQuality = computed<VideoQualityOption | null>(() => {
+  const list = probeResult.value?.qualities ?? []
+  const maxQn = probeResult.value?.maxAvailableQn
+  return list.find(q => q.qn === maxQn) ?? list.find(q => q.access === 'available') ?? null
+})
+
+const highestLoginQuality = computed<VideoQualityOption | null>(() => {
+  const list = probeResult.value?.qualities ?? []
+  return list.find(q => q.access === 'login_required') ?? null
+})
+
+const probeEpisodes = computed(() => probeResult.value?.episodes ?? [])
+const hasMultipleEpisodes = computed(() => probeEpisodes.value.length > 1)
+const selectedEpisodeSet = computed(() => new Set(form.selectedEpisodes))
+const allEpisodesSelected = computed(
+  () => hasMultipleEpisodes.value && form.selectedEpisodes.length === probeEpisodes.value.length,
+)
+
+function toggleEpisode(epId: string) {
+  const current = new Set(form.selectedEpisodes)
+  if (current.has(epId)) current.delete(epId)
+  else current.add(epId)
+  // Keep selection ordered by episode list order
+  form.selectedEpisodes = probeEpisodes.value.filter(ep => current.has(ep.id)).map(ep => ep.id)
+}
+
+function selectAllEpisodes() {
+  form.selectedEpisodes = probeEpisodes.value.map(ep => ep.id)
+}
+
+function selectCurrentEpisodeOnly() {
+  const current = probeEpisodes.value.find(ep => ep.isCurrent) ?? probeEpisodes.value[0]
+  form.selectedEpisodes = current ? [current.id] : []
+}
+
+function clearEpisodeSelection() {
+  form.selectedEpisodes = []
+}
+
+const emptyEpisodeSelection = computed(
+  () => !props.lockedImport && !props.importing && hasMultipleEpisodes.value && form.selectedEpisodes.length === 0,
+)
+
+watch(() => form.homepage, (nextUrl) => {
+  if (nextUrl.trim() !== lastProbedUrl.value) {
+    probeSeq++
+    abortPendingProbe()
+    probing.value = false
+    probeResult.value = null
+    probeError.value = ''
+    form.selectedEpisodes = []
+  }
+})
+
+onBeforeUnmount(() => {
+  probeSeq++
+  abortPendingProbe()
+})
+
+async function runProbeVideo() {
+  const url = form.homepage.trim()
+  if (!url) return
+  const seq = ++probeSeq
+  abortPendingProbe()
+  const controller = new AbortController()
+  probeController = controller
+  probing.value = true
+  probeError.value = ''
+  try {
+    const res = await probeVideoQualities(url, form.proxy.trim(), controller.signal, form.browserProfile.trim())
+    if (seq !== probeSeq || controller.signal.aborted) return
+    lastProbedUrl.value = url
+    if (!res.supported || !res.qualities?.length) {
+      probeResult.value = null
+      probeError.value = '未在该链接中检测到可独立下载的视频流，将按普通网页方式导入。'
+      return
+    }
+    probeResult.value = res
+    if (!form.name.trim() && (res.collectionTitle || res.title)) {
+      form.name = res.collectionTitle || res.title || ''
+    }
+    if (!form.videoQuality && res.recommendedQn) {
+      form.videoQuality = String(res.recommendedQn)
+    }
+    if (res.episodes && res.episodes.length > 1) {
+      const validIds = new Set(res.episodes.map(ep => ep.id))
+      const preserved = form.selectedEpisodes.filter(id => validIds.has(id))
+      if (preserved.length) {
+        form.selectedEpisodes = preserved
+      } else {
+        const current = res.episodes.find(ep => ep.isCurrent) ?? res.episodes[0]
+        form.selectedEpisodes = current ? [current.id] : []
+      }
+    } else {
+      form.selectedEpisodes = []
+    }
+  } catch (e) {
+    if (seq !== probeSeq || controller.signal.aborted) return
+    probeResult.value = null
+    probeError.value = e instanceof Error ? e.message : '探测视频画质失败'
+  } finally {
+    if (probeController === controller) {
+      probeController = null
+    }
+    if (seq === probeSeq) {
+      probing.value = false
+    }
+  }
+}
+
+function selectQuality(opt: VideoQualityOption) {
+  form.videoQuality = String(opt.qn)
+  if ((opt.access === 'login_required' || opt.access === 'vip_required') && form.importMode === 'direct') {
+    form.importMode = 'auto'
+  }
+}
+
+function selectLoginUnlockQuality() {
+  if (highestLoginQuality.value) {
+    selectQuality(highestLoginQuality.value)
+  }
+}
+
+function formatResolution(opt: VideoQualityOption): string {
+  if (opt.width > 0 && opt.height > 0) return `${opt.width}×${opt.height}`
+  return opt.shortLabel
+}
 
 function focusName() {
   nameInput.value?.focus({ preventScroll: true })
@@ -51,6 +219,10 @@ defineExpose({ focusName })
 
 async function submit() {
   if (saving.value) return
+  if (emptyEpisodeSelection.value) {
+    error.value = '请至少选择一集'
+    return
+  }
   saving.value = true
   error.value = ''
   try {
@@ -69,6 +241,8 @@ async function submit() {
           proxy: props.source.proxy ?? '',
           importMode: props.source.importMode ?? 'auto',
           browserProfile: props.source.browserProfile ?? '',
+          videoQuality: props.source.videoQuality ?? '',
+          selectedEpisodes: [...(props.source.selectedEpisodes ?? [])],
         }
       : {
           ...form,
@@ -80,6 +254,8 @@ async function submit() {
           proxy: form.proxy.trim(),
           importMode: form.importMode,
           browserProfile: form.browserProfile.trim(),
+          videoQuality: form.videoQuality.trim(),
+          selectedEpisodes: hasMultipleEpisodes.value ? [...form.selectedEpisodes] : [],
         }
     await props.save(payload, props.source)
     emit('close')
@@ -110,10 +286,179 @@ async function submit() {
       </label>
     </div>
 
-    <label>
-      在线地址（{{ importing || lockedImport ? '已锁定' : '可选，留空则为纯本地自建资料库' }}）
-      <input v-model="form.homepage" type="url" :disabled="importing || lockedImport" placeholder="https://example.com" />
-    </label>
+    <div class="source-url-field">
+      <label>
+        在线地址（{{ importing || lockedImport ? '已锁定' : '可选，留空则为纯本地自建资料库' }}）
+        <div class="source-url-row">
+          <input
+            v-model="form.homepage"
+            type="url"
+            :disabled="importing || lockedImport"
+            placeholder="https://example.com 或 https://www.bilibili.com/video/BV..."
+          />
+          <button
+            v-if="canProbeVideo"
+            type="button"
+            class="btn-sm video-probe-btn"
+            :class="{ 'is-highlight': isLikelyVideoUrl }"
+            :disabled="probing"
+            @click="runProbeVideo"
+          >
+            <AppIcon name="video" :size="13" />
+            <span>{{ probing ? '探测中…' : '探测画质' }}</span>
+          </button>
+        </div>
+      </label>
+    </div>
+
+    <p v-if="probeError" class="video-probe-note" role="status">{{ probeError }}</p>
+
+    <section v-if="probeResult && probeResult.supported" class="video-quality-panel" aria-label="视频画质选择">
+      <div class="video-quality-header">
+        <div class="video-quality-meta">
+          <strong class="video-quality-title">{{ probeResult.title }}</strong>
+          <span class="video-quality-sub">
+            <template v-if="probeResult.platform === 'bilibili'">B 站视频</template>
+            <template v-else>HTML5 视频</template>
+            <template v-if="probeResult.durationText"> · {{ probeResult.durationText }}</template>
+            <template v-if="probeResult.author"> · {{ probeResult.author }}</template>
+          </span>
+        </div>
+        <div class="video-quality-badges">
+          <span v-if="probeResult.platform === 'bilibili'" class="vq-auth-pill" :data-auth="probeResult.isVip ? 'vip' : (probeResult.loggedIn ? 'logged' : 'anon')">
+            {{ probeResult.isVip ? '大会员已登录' : (probeResult.loggedIn ? '已登录' : '未登录') }}
+          </span>
+          <button
+            v-if="highestLoginQuality && !probeResult.loggedIn && selectedQuality?.qn !== highestLoginQuality.qn"
+            type="button"
+            class="btn-sm vq-unlock-btn"
+            @click="selectLoginUnlockQuality"
+          >
+            登录解锁 {{ highestLoginQuality.shortLabel }}
+          </button>
+        </div>
+      </div>
+
+      <div class="video-quality-grid" role="radiogroup" aria-label="清晰度选项">
+        <button
+          v-for="opt in probeResult.qualities"
+          :key="opt.qn"
+          type="button"
+          role="radio"
+          class="vq-option"
+          :class="{ active: selectedQuality?.qn === opt.qn }"
+          :data-access="opt.access"
+          :aria-checked="selectedQuality?.qn === opt.qn"
+          @click="selectQuality(opt)"
+        >
+          <div class="vq-option-top">
+            <span class="vq-label">{{ opt.label }}</span>
+            <span v-if="opt.recommended" class="vq-tag is-rec">推荐</span>
+          </div>
+          <div class="vq-option-meta">
+            <span>{{ formatResolution(opt) }}</span>
+            <span v-if="opt.fps">{{ opt.fps }}fps</span>
+            <span v-if="opt.codec">{{ opt.codec }}</span>
+            <span v-if="opt.estimatedSizeText">{{ opt.estimatedSizeText }}</span>
+          </div>
+          <div class="vq-option-access" :data-access="opt.access">
+            <span>{{ opt.accessLabel }}</span>
+            <span v-if="!opt.hasAudio" class="vq-no-audio">纯视频轨</span>
+          </div>
+        </button>
+      </div>
+
+      <div
+        v-if="selectedQuality && selectedQuality.access !== 'available'"
+        class="video-quality-decision"
+        role="status"
+      >
+        <template v-if="selectedQuality.access === 'login_required'">
+          当前未登录仅可直接获取 <strong>{{ maxAvailableQuality?.label || '标清画质' }}</strong>；
+          您选择了 <strong>{{ selectedQuality.label }}</strong>，开始导入后将自动弹出静音浏览器引导登录 B 站，确认登录后自动抓取该高画质。
+        </template>
+        <template v-else>
+          您选择了 <strong>{{ selectedQuality.label }}</strong>（需大会员权限）；
+          当前可直接获取最高画质为 <strong>{{ maxAvailableQuality?.label || '标清画质' }}</strong>。
+          开始导入后将引导登录核验权限，若账号无大会员可在任务栏一键降级为当前最高可用画质。
+        </template>
+      </div>
+
+      <!-- Multi-Part / Collection Episode Selection -->
+      <div
+        v-if="hasMultipleEpisodes"
+        class="video-episodes-panel"
+        data-testid="video-episodes-panel"
+        aria-label="分集批量导入选择"
+      >
+        <div class="video-episodes-head">
+          <div class="video-episodes-title-wrap">
+            <span class="video-episodes-badge">
+              {{ probeResult.isCollection ? '合集' : '多 P' }}
+            </span>
+            <strong class="video-episodes-title">
+              {{ probeResult.collectionTitle || probeResult.title }}
+            </strong>
+            <span class="video-episodes-count" data-testid="video-episodes-count">
+              已选 {{ form.selectedEpisodes.length }} / {{ probeEpisodes.length }} 集
+            </span>
+          </div>
+          <div class="video-episodes-actions">
+            <button
+              type="button"
+              class="btn-sm video-ep-action-btn"
+              :class="{ active: allEpisodesSelected }"
+              data-testid="episodes-select-all"
+              @click="selectAllEpisodes"
+            >
+              全选
+            </button>
+            <button
+              type="button"
+              class="btn-sm video-ep-action-btn"
+              data-testid="episodes-select-current"
+              @click="selectCurrentEpisodeOnly"
+            >
+              仅当前集
+            </button>
+            <button
+              type="button"
+              class="btn-sm video-ep-action-btn"
+              data-testid="episodes-clear"
+              @click="clearEpisodeSelection"
+            >
+              清空选择
+            </button>
+          </div>
+        </div>
+        <p v-if="emptyEpisodeSelection" class="video-episodes-error" data-testid="video-episodes-error" role="alert">
+          请至少选择一集后再保存导入。
+        </p>
+        <div class="video-episodes-list" role="group" aria-label="分集列表">
+          <label
+            v-for="ep in probeEpisodes"
+            :key="ep.id"
+            class="video-episode-item"
+            :class="{ selected: selectedEpisodeSet.has(ep.id) }"
+            :data-episode-id="ep.id"
+          >
+            <input
+              type="checkbox"
+              class="video-episode-check"
+              :checked="selectedEpisodeSet.has(ep.id)"
+              @change="toggleEpisode(ep.id)"
+            />
+            <span class="video-episode-idx">
+              {{ probeResult.isMultiPart ? `P${ep.page ?? ep.index}` : `#${ep.index}` }}
+            </span>
+            <span class="video-episode-name" :title="ep.title">{{ ep.title }}</span>
+            <span v-if="ep.isCurrent" class="video-episode-current">当前</span>
+            <span v-if="ep.durationText" class="video-episode-dur">{{ ep.durationText }}</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
     <label>简介<textarea v-model="form.description" rows="2" placeholder="简短描述这份资料的内容…" /></label>
 
     <details v-if="form.homepage && !lockedImport && !importing">
@@ -145,7 +490,7 @@ async function submit() {
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="manage-actions" style="justify-content: flex-end">
       <button type="button" class="btn-ghost" :disabled="saving" @click="emit('close')">取消</button>
-      <button type="submit" class="btn-primary" :disabled="saving">
+      <button type="submit" class="btn-primary" :disabled="saving || emptyEpisodeSelection">
         {{ cloneFrom ? '创建新副本' : '保存资料源' }}
       </button>
     </div>

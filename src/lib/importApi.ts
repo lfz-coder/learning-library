@@ -1,11 +1,14 @@
 import {api} from './request'
-import type {ImportMetrics,ImportTask,SourceConfig} from '../types/library'
+import type {ImportMetrics,ImportTask,SourceConfig,VideoProbeResult} from '../types/library'
 const taskUrl = (id:string) => '/api/import/' + encodeURIComponent(id)
 export const startImport = (source:SourceConfig) => api<ImportTask>('/api/import','POST',{source})
 export const cancelImport = (id:string) => api<ImportTask>(taskUrl(id),'DELETE')
 export const retryImport = (id:string) => api<ImportTask>(taskUrl(id)+'/retry','PUT')
 export const confirmImportLogin = (id:string) => api<ImportTask>(taskUrl(id)+'/confirm-login','POST')
 export const skipImportPage = (id:string) => api<ImportTask>(taskUrl(id)+'/skip-page','POST')
+export const fallbackImportQuality = (id:string) => api<ImportTask>(taskUrl(id)+'/fallback-quality','POST')
+export const probeVideoQualities = (url:string, proxy = '', signal?: AbortSignal, browserProfile = '') =>
+  api<VideoProbeResult>('/api/import/probe-video', 'POST', { url, proxy, ...(browserProfile ? { browserProfile } : {}) }, signal)
 interface ImportDelta {
   updated: ImportTask[]
   removed: string[]

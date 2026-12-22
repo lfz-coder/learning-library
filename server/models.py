@@ -29,6 +29,8 @@ class SourceConfig:
     retries: int = 2
     importMode: str = "auto"
     browserProfile: str = ""
+    videoQuality: str = ""
+    selectedEpisodes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", self.id):
@@ -57,8 +59,23 @@ class SourceConfig:
             object.__setattr__(self, "rateLimit", max(0.0, min(60.0, interval)))
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("请检查并发数、请求间隔、超时和失败重试次数") from exc
-        for key in ("browserProfile", "proxy", "crawlPattern"):
+        for key in ("browserProfile", "proxy", "crawlPattern", "videoQuality"):
             object.__setattr__(self, key, str(getattr(self, key) or "").strip())
+        raw_eps = self.selectedEpisodes
+        if raw_eps is None:
+            norm_eps: tuple[str, ...] = ()
+        elif isinstance(raw_eps, (list, tuple)):
+            seen_ep: set[str] = set()
+            ordered_eps: list[str] = []
+            for item in raw_eps:
+                token = str(item).strip()
+                if token and token not in seen_ep:
+                    seen_ep.add(token)
+                    ordered_eps.append(token)
+            norm_eps = tuple(ordered_eps)
+        else:
+            raise ValueError("selectedEpisodes 应为分集列表")
+        object.__setattr__(self, "selectedEpisodes", norm_eps)
 
     @classmethod
     def from_dict(cls, raw: dict) -> SourceConfig:
@@ -70,7 +87,9 @@ class SourceConfig:
         return self.importMode == "browser" or (self.importMode == "auto" and resume_browser)
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["selectedEpisodes"] = list(self.selectedEpisodes)
+        return data
 
 
 @dataclass
@@ -90,15 +109,21 @@ class ImportProgress:
     # A retry after an interactive challenge should open the same session
     # immediately, even when the source normally starts with plain HTTP.
     resume_browser: bool = False
+    # Optional UI hint for waiting_login actions (e.g. "video_quality_login", "video_vip_downgrade").
+    action_hint: str | None = None
 
     def summary(self) -> dict[str, Any]:
         """Progress for readers. Private retry settings belong in the stored record."""
-        return {
+        payload: dict[str, Any] = {
             "id": self.task_id, "sourceId": self.source_id, "status": self.status,
             "progress": self.progress, "message": self.message, "error": self.error,
             "attempt": self.attempt, "startedAt": self.started_at, "finishedAt": self.finished_at,
             "createdAt": self.created_at, "updatedAt": self.updated_at,
         }
+        if self.action_hint:
+            payload["actionHint"] = self.action_hint
+        return payload
 
     def as_dict(self) -> dict[str, Any]:
-        return {**self.summary(), "source": self.source.copy(), "resume_browser": self.resume_browser}
+        return {**self.summary(), "source": self.source.copy(), "resume_browser": self.resume_browser,
+                "action_hint": self.action_hint}

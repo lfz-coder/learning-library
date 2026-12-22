@@ -5,6 +5,7 @@ import AppIcon from './AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './AppActionMenu.vue'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
+import { useStoragePaths } from '../composables/useStoragePaths'
 import { acceptFromSources, defaultUploadTarget } from '../lib/convertFormats'
 import { downloadExport, exportSourceUrl } from '../lib/exportDownload'
 import { fetchFrameworks } from '../lib/convertApi'
@@ -34,6 +35,7 @@ const props = withDefaults(
 )
 
 const { showToast } = useToast()
+const { showExportSuccessToast } = useStoragePaths()
 const exportingKey = ref('')
 const frameworkPrompt = ref<{ source: SourceConfig; format: 'zip' | 'md'; frameworks: string[] } | null>(null)
 const uploadInput = ref<HTMLInputElement>()
@@ -262,8 +264,8 @@ async function exportSource(source: SourceConfig, format: 'zip' | 'md', framewor
   exportingKey.value = key
   try {
     const fallback = `${source.name || source.id}.${format}`
-    const filename = await downloadExport(exportSourceUrl(source.id, format, framework), fallback)
-    showToast(`已导出 ${filename}`, 'success')
+    const outcome = await downloadExport(exportSourceUrl(source.id, format, framework), fallback)
+    showExportSuccessToast(outcome)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '导出资料源失败', 'error')
   } finally {
@@ -306,21 +308,12 @@ async function downloadBackup(format: 'zip' | 'json' = 'zip') {
     const dateTag = new Date().toISOString().slice(0, 10)
     if (format === 'zip') {
       showToast('正在打包完整备份 (ZIP)，请稍候…', 'info')
-      const filename = await downloadExport('/api/backup?format=zip', `learning-library-backup-${dateTag}.zip`)
-      showToast(`已导出完整备份 ${filename}`, 'success')
+      const outcome = await downloadExport('/api/backup?format=zip', `learning-library-backup-${dateTag}.zip`)
+      showExportSuccessToast(outcome, `已导出完整备份 ${outcome.filename}`)
       return
     }
-    const res = await fetch('/api/backup')
-    if (!res.ok) throw new Error('备份失败')
-    const data = await res.json()
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `learning-library-backup-${dateTag}.json`
-    link.click()
-    URL.revokeObjectURL(url)
-    showToast('已导出轻量元数据备份 (JSON)', 'success')
+    const outcome = await downloadExport('/api/backup?format=json', `learning-library-backup-${dateTag}.json`)
+    showExportSuccessToast(outcome, `已导出轻量元数据备份 ${outcome.filename}`)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '导出备份失败，请确认本地服务正在运行', 'error')
   } finally {

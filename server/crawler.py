@@ -26,6 +26,8 @@ class Crawler:
         self.store = store
         self.progress_lock = progress_lock or threading.RLock()
         self.on_progress = on_progress
+        self._confirm_event = confirm_event
+        self._skip_event = skip_event
         self.fetcher = PageFetcher(source, store.path.parent, cancel_event, self._set_status,
                                    on_retry=self._retry, on_fallback=self._fallback,
                                    on_stealth=self._stealth,
@@ -61,6 +63,21 @@ class Crawler:
     identifier = staticmethod(identifier)
 
     def run(self, adapter: SiteAdapter) -> dict:
+        from .video_import import BilibiliVideoImporter, is_bilibili_video_url
+
+        if is_bilibili_video_url(self.source.homepage):
+            importer = BilibiliVideoImporter(
+                self.source,
+                self.output_root,
+                self.progress,
+                self.cancel_event,
+                self.store,
+                progress_lock=self.progress_lock,
+                on_progress=self.on_progress,
+                confirm_event=self._confirm_event,
+                skip_event=self._skip_event,
+            )
+            return importer.run()
         with self.fetcher:
             catalog = self.fetcher.with_fallback(lambda: self._discover(adapter))
             return self._import_pages(*catalog)

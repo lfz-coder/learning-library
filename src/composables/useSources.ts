@@ -23,7 +23,7 @@ import {
   setSourcePinned,
   syncSource,
 } from '../lib/sourceStorage'
-import { cancelImport, clearImportHistory, confirmImportLogin, listImports, retryImport, skipImportPage, startImport } from '../lib/importApi'
+import { cancelImport, clearImportHistory, confirmImportLogin, fallbackImportQuality, listImports, retryImport, skipImportPage, startImport } from '../lib/importApi'
 import { uploadForIngest } from '../lib/convertApi'
 import { defaultUploadTarget } from '../lib/convertFormats'
 import { activeImports, isActiveImport } from '../lib/importStatus'
@@ -209,6 +209,9 @@ export function useSources() {
   function skipPage(taskId: string) {
     return perform(async () => upsert(await skipImportPage(taskId)))
   }
+  function fallbackQuality(taskId: string) {
+    return perform(async () => upsert(await fallbackImportQuality(taskId)))
+  }
   async function createGroup(name: string): Promise<SourceGroup> {
     const created = await createSourceGroup(name)
     groups.value = [...groups.value, created]
@@ -243,5 +246,5 @@ export function useSources() {
     saveSources(sources.value)
     return updated
   }
-  return {sources, groups, tasks, currentTask, activeId, activeSource, busy, isBusy, hasRunningImport, error, trash, saveSource, createGroup, renameGroup, deleteGroup, togglePinSource, moveSourceToGroup, remove, restore, purge, clearTrash, removeTask, clearFinishedTasks, runImport, uploadFiles, cancel, retry, confirmLogin, skipPage, refreshTasks, refreshSources}
+  return {sources, groups, tasks, currentTask, activeId, activeSource, busy, isBusy, hasRunningImport, error, trash, saveSource, createGroup, renameGroup, deleteGroup, togglePinSource, moveSourceToGroup, remove, restore, purge, clearTrash, removeTask, clearFinishedTasks, runImport, uploadFiles, cancel, retry, confirmLogin, skipPage, fallbackQuality, refreshTasks, refreshSources}
 }
