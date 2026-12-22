@@ -1,4 +1,6 @@
 import { ensureStoragePathsLoaded, getCachedStoragePaths } from '../composables/useStoragePaths'
+import { exportLocalPayload, isLocalBackend } from './backend'
+import { shareExportedFile } from './backend/nativeShare'
 import {
   saveTextToDefaultExportDir,
   type ExportOutcome,
@@ -26,6 +28,17 @@ export async function downloadExport(
   fallbackFilename: string,
   options?: ExportDownloadOptions,
 ): Promise<ExportOutcome> {
+  if (isLocalBackend()) {
+    const payload = await exportLocalPayload(url)
+    const shared = await shareExportedFile({
+      filename: payload.filename || fallbackFilename,
+      mime: payload.mime,
+      text: payload.text,
+      bytes: payload.bytes,
+    })
+    return { mode: shared.mode, filename: shared.filename }
+  }
+
   if (await shouldSaveToDefaultDir(options)) {
     const res = await fetch(appendSaveToDefault(url))
     const payload = (await res.json().catch(() => null)) as (SavedExportResult & { error?: string }) | null
@@ -75,6 +88,10 @@ export async function saveOrDownloadText(
   mime: string,
   options?: ExportDownloadOptions,
 ): Promise<ExportOutcome> {
+  if (isLocalBackend()) {
+    const shared = await shareExportedFile({ filename, mime, text: content })
+    return { mode: shared.mode, filename: shared.filename }
+  }
   if (await shouldSaveToDefaultDir(options)) {
     const saved = await saveTextToDefaultExportDir(filename, content)
     return {

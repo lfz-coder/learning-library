@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { isLocalBackend } from '../lib/backend'
 import { FORMAT_CARD_META } from '../lib/convertFormats'
 import type { ExportPopoverController } from '../composables/useExportPopover'
 import AppIcon from './AppIcon.vue'
@@ -9,6 +10,7 @@ const props = defineProps<{
 }>()
 
 const root = ref<HTMLElement>()
+const localMode = isLocalBackend()
 
 onMounted(() => {
   props.controller.rootEl.value = root.value ?? null
@@ -185,7 +187,13 @@ onBeforeUnmount(() => {
       </div>
 
       <template v-else>
-        <div class="export-dest-bar">
+        <div v-if="localMode" class="export-dest-bar">
+          <div class="export-dest-info">
+            <AppIcon name="download" :size="13" />
+            <span class="export-dest-path">导出方式：Android 系统分享面板</span>
+          </div>
+        </div>
+        <div v-else class="export-dest-bar">
           <div class="export-dest-info">
             <AppIcon :name="controller.usingDefaultDir.value ? 'folder' : 'download'" :size="13" />
             <span
@@ -218,7 +226,10 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p class="export-foot-tip">
-          <template v-if="controller.convertAvailable.value">
+          <template v-if="localMode">
+            支持单章 / 整本 Markdown 与离线知识包 ZIP 分享导出，临时缓存自动清理
+          </template>
+          <template v-else-if="controller.convertAvailable.value">
             提示：也可直接拖入本地文件转换或入库
           </template>
           <template v-else>

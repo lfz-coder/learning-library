@@ -29,7 +29,7 @@ export interface SavedExportResult {
 
 export interface ExportOutcome {
   filename: string
-  mode: 'directory' | 'browser'
+  mode: 'directory' | 'browser' | 'share'
   savedPath?: string
   exportDir?: string
   sizeBytes?: number

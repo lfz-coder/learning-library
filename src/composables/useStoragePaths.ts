@@ -95,6 +95,10 @@ export function useStoragePaths() {
       })
       return
     }
+    if (outcome.mode === 'share') {
+      showToast(customMessage || `已调起系统分享：${outcome.filename}`, 'success')
+      return
+    }
     showToast(customMessage || `已导出 ${outcome.filename}`, 'success')
   }
 
