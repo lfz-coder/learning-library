@@ -1336,6 +1336,10 @@ export class LocalBackendRouter {
       FROM search_fts
       JOIN search_docs d ON d.rowid_id = search_fts.rowid
       WHERE search_fts MATCH ?
+        AND NOT EXISTS (
+          SELECT 1 FROM chapter_edits e
+          WHERE e.source_id = d.source_id AND e.id = d.page_id AND e.deleted = 1
+        )
       ORDER BY rank_score ASC
       LIMIT 300
     `
@@ -1460,9 +1464,13 @@ export class LocalBackendRouter {
     const items: ReviewQueueItem[] = []
 
     // 1. Cloze notes
-    const clozeRows = sourceId
-      ? await this.db.query('SELECT * FROM notes WHERE cloze = 1 AND source_id = ?', [sourceId])
-      : await this.db.query('SELECT * FROM notes WHERE cloze = 1')
+    const clozeRows = await this.db.query(`
+      SELECT n.* FROM notes n
+      WHERE n.cloze = 1 AND NOT EXISTS (
+        SELECT 1 FROM chapter_edits e
+        WHERE e.source_id = n.source_id AND e.id = n.page_id AND e.deleted = 1
+      ) ${sourceId ? 'AND n.source_id = ?' : ''}
+    `, sourceId ? [sourceId] : [])
     for (const r of clozeRows) {
       const n = this.mapNoteRow(r)
       const src = sourceMap.get(n.sourceId)

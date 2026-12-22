@@ -803,10 +803,14 @@ test('Review fixes: video Blob streaming, purgeChapter/purgeSource full cleanup,
 
   // 3. Soft-delete chapter 1 -> removed from FTS5 search; restore -> searchable again
   await router.handle(`/api/library/${imported.sourceId}/chapters/${pageId}`, 'DELETE')
+  assert.equal((await router.handle('/api/search?q=' + encodeURIComponent('独有关键词笔记'), 'GET')).items.length, 0)
+  assert.equal((await router.handle('/api/review/summary', 'GET')).totalCloze, 0)
   const searchWhileTrashed = await router.handle('/api/search?q=' + encodeURIComponent('反向传播算法详解'), 'GET')
   assert.equal(searchWhileTrashed.items.length, 0, 'soft-deleted chapter must not appear in search')
 
   await router.handle(`/api/library/${imported.sourceId}/chapters/${pageId}/restore`, 'PUT')
+  assert.equal((await router.handle('/api/search?q=' + encodeURIComponent('独有关键词笔记'), 'GET')).items.length, 1)
+  assert.equal((await router.handle('/api/review/summary', 'GET')).totalCloze, 1)
   const searchAfterRestore = await router.handle('/api/search?q=' + encodeURIComponent('反向传播算法详解'), 'GET')
   assert.equal(searchAfterRestore.items.length, 1, 'restored chapter must be searchable again')
 
