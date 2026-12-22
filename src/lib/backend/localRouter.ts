@@ -44,6 +44,9 @@ import {
   type OfflineDictionaryStatus,
   type OfflineDictionaryStore,
 } from './offlineDictionary'
+import { MobileImportQueue } from './mobileImportQueue'
+import { probeVideoUrl } from './mobileVideoImport'
+import { createCapacitorWebScraper, type WebScraperBridge } from './webScraper'
 import { UnsupportedFeatureError, type FileStore, type SqlExecutor } from './types'
 
 function utcNow(): string {
@@ -70,11 +73,20 @@ export class LocalBackendRouter {
   readonly db: SqlExecutor
   readonly fs: FileStore
   readonly dictStore: OfflineDictionaryStore
+  readonly scraper: WebScraperBridge
+  readonly importQueue: MobileImportQueue
 
-  constructor(db: SqlExecutor, fs: FileStore, dictStore?: OfflineDictionaryStore) {
+  constructor(
+    db: SqlExecutor,
+    fs: FileStore,
+    dictStore?: OfflineDictionaryStore,
+    scraper?: WebScraperBridge,
+  ) {
     this.db = db
     this.fs = fs
     this.dictStore = dictStore ?? new CapacitorOfflineDictionaryStore()
+    this.scraper = scraper ?? createCapacitorWebScraper()
+    this.importQueue = new MobileImportQueue(this.db, this.fs, this.scraper)
   }
 
   async importZip(zipBytes: Uint8Array, filename: string): Promise<ZipImportSummary> {
@@ -353,11 +365,41 @@ export class LocalBackendRouter {
       return this.emptyTrash((body as { sourceId?: string } | undefined)?.sourceId)
     }
 
-    // --- Safe read-only stubs for desktop-only M2–M4 endpoints (never crash or white-screen) ---
+    // --- M3 On-device Web & Video Import Engine ---
+    if (path === '/api/import/probe-video' && upperMethod === 'POST') {
+      const payload = (body ?? {}) as { url?: string }
+      return probeVideoUrl(String(payload.url || ''), this.scraper)
+    }
+    if (path === '/api/import' && upperMethod === 'GET') {
+      return this.importQueue.listTasks()
+    }
+    if (path === '/api/import' && upperMethod === 'POST') {
+      const payload = (body ?? {}) as { source?: SourceConfig }
+      if (!payload.source) throw new Error('缺少 source 参数')
+      return this.importQueue.startImport(payload.source)
+    }
+    if (path === '/api/import/history' && upperMethod === 'DELETE') {
+      return this.importQueue.clearHistory()
+    }
+    const importActionMatch = path.match(/^\/api\/import\/([^/]+)\/(confirm-login|fallback-quality|skip-page|retry|history)$/)
+    if (importActionMatch) {
+      const taskId = decodeURIComponent(importActionMatch[1])
+      const action = importActionMatch[2]
+      if (action === 'confirm-login' && upperMethod === 'POST') return this.importQueue.confirmLogin(taskId)
+      if (action === 'fallback-quality' && upperMethod === 'POST') return this.importQueue.fallbackQuality(taskId)
+      if (action === 'skip-page' && upperMethod === 'POST') return this.importQueue.skipPage(taskId)
+      if (action === 'retry' && upperMethod === 'PUT') return this.importQueue.retryTask(taskId)
+      if (action === 'history' && upperMethod === 'DELETE') return this.importQueue.clearHistory(taskId)
+    }
+    const importTaskMatch = path.match(/^\/api\/import\/([^/]+)$/)
+    if (importTaskMatch && upperMethod === 'DELETE') {
+      return this.importQueue.cancelTask(decodeURIComponent(importTaskMatch[1]))
+    }
+
+    // --- Safe read-only stubs for desktop-only endpoints (never crash or white-screen) ---
     if (upperMethod === 'GET') {
-      if (path === '/api/import') return []
       if (path === '/api/metrics') {
-        return { requests: 0, pages: 0, assets: 0, errors: 0, warnings: 0, workers: 0, queueDepth: 0, tasks: 0 }
+        return this.importQueue.getMetrics()
       }
       if (path === '/api/diagnostics') return []
       if (path === '/api/convert/formats') return { enabled: false, sources: [], ingestTargets: [], downloadTargets: [] }
