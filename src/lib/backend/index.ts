@@ -1,0 +1,152 @@
+import { Capacitor } from '@capacitor/core'
+import { CapacitorFileStore } from './capacitorFs'
+import { CapacitorSqliteExecutor } from './capacitorSqlite'
+import { LocalBackendRouter } from './localRouter'
+import { runMigrations } from './migrations'
+import type { BackendMode, BackendResponse } from './types'
+import type { ZipImportSummary } from './zipImport'
+
+export { UnsupportedFeatureError } from './types'
+export type { BackendMode, BackendResponse, FileStore, SqlExecutor } from './types'
+export type { ZipImportSummary } from './zipImport'
+
+let localRouterPromise: Promise<LocalBackendRouter> | null = null
+let localFsInstance: CapacitorFileStore | null = null
+
+export function getBackendMode(): BackendMode {
+  if (typeof window !== 'undefined' && Capacitor.isNativePlatform()) {
+    return 'local'
+  }
+  const envMode = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_BACKEND_MODE
+  if (envMode === 'local') return 'local'
+  return 'http'
+}
+
+export function isLocalBackend(): boolean {
+  return getBackendMode() === 'local'
+}
+
+export async function getLocalBackend(): Promise<LocalBackendRouter> {
+  if (!localRouterPromise) {
+    localRouterPromise = (async () => {
+      const db = new CapacitorSqliteExecutor()
+      await db.open()
+      await runMigrations(db)
+      const fs = new CapacitorFileStore()
+      await fs.init()
+      localFsInstance = fs
+      return new LocalBackendRouter(db, fs)
+    })()
+  }
+  return localRouterPromise
+}
+
+export async function initBackend(): Promise<void> {
+  if (isLocalBackend()) {
+    await getLocalBackend()
+  }
+}
+
+export function resolveContentUrl(urlOrRelPath: string): string {
+  if (!isLocalBackend()) {
+    if (urlOrRelPath.startsWith('/content/')) return urlOrRelPath
+    return `/content/${urlOrRelPath.replace(/^\/+/, '')}`
+  }
+  const rel = urlOrRelPath.startsWith('/content/')
+    ? urlOrRelPath.slice('/content/'.length)
+    : urlOrRelPath.replace(/^\/+/, '')
+  if (localFsInstance) {
+    return localFsInstance.toPublicUrl(rel)
+  }
+  return `/content/${rel}`
+}
+
+export async function readLocalContentText(relPath: string): Promise<string | null> {
+  const router = await getLocalBackend()
+  return router.readContentText(relPath)
+}
+
+export async function importOfflineZipFile(file: File): Promise<ZipImportSummary> {
+  const router = await getLocalBackend()
+  const buf = await file.arrayBuffer()
+  return router.importZip(new Uint8Array(buf), file.name || 'offline-package.zip')
+}
+
+export async function backendApi<T>(
+  path: string,
+  method = 'GET',
+  data?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!isLocalBackend()) {
+    const response = await fetch(path, {
+      method,
+      signal,
+      headers: data === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    })
+    const result = await response.json().catch(() => null)
+    if (!response.ok || result === null) {
+      throw new Error(result?.error || '本地服务请求失败（' + response.status + '）')
+    }
+    return result as T
+  }
+  const router = await getLocalBackend()
+  return (await router.handle(path, method, data)) as T
+}
+
+export async function backendFetch(
+  input: string,
+  init?: RequestInit,
+): Promise<BackendResponse> {
+  if (!isLocalBackend()) {
+    return fetch(input, init)
+  }
+  const method = (init?.method || 'GET').toUpperCase()
+  let parsedBody: unknown = undefined
+  if (typeof init?.body === 'string' && init.body.trim()) {
+    try {
+      parsedBody = JSON.parse(init.body)
+    } catch {
+      parsedBody = init.body
+    }
+  }
+  try {
+    const router = await getLocalBackend()
+    const result = await router.handle(input, method, parsedBody)
+    const serialized = JSON.stringify(result)
+    return {
+      ok: true,
+      status: 200,
+      async json<T = unknown>() {
+        return result as T
+      },
+      async text() {
+        return serialized
+      },
+      headers: {
+        get(name: string) {
+          return name.toLowerCase() === 'content-type' ? 'application/json' : null
+        },
+      },
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '本地数据操作失败'
+    const errPayload = { error: message }
+    return {
+      ok: false,
+      status: 400,
+      async json<T = unknown>() {
+        return errPayload as T
+      },
+      async text() {
+        return JSON.stringify(errPayload)
+      },
+      headers: {
+        get(name: string) {
+          return name.toLowerCase() === 'content-type' ? 'application/json' : null
+        },
+      },
+    }
+  }
+}
