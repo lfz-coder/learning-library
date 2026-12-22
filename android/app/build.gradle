@@ -11,8 +11,8 @@ if (!hasReleaseSigning) {
     logger.warn("[learning-library] Release signing config not found at ${signingPropsFile}; assembleRelease will produce an UNSIGNED APK that cannot upgrade existing installs.")
 }
 
-def resolvedVersionCode = (project.findProperty('androidVersionCode') ?: 2) as Integer
-def resolvedVersionName = (project.findProperty('androidVersionName') ?: '0.2.0') as String
+def resolvedVersionCode = (project.findProperty('androidVersionCode') ?: 3) as Integer
+def resolvedVersionName = (project.findProperty('androidVersionName') ?: '0.3.0') as String
 
 android {
     namespace = "com.lfzcoder.learninglibrary"
