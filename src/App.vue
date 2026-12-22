@@ -418,6 +418,10 @@ const THEME_PALETTE_ITEMS: Array<{
   border: string
   keywords: string[]
 }> = [
+  { value: 'koma-paper', label: '治愈轻漫', tagline: '暖奶油纸本风', bg: '#faf5ec', accent: '#8fa98e', border: '#3a322c', keywords: ['koma', 'comic', '漫画', '治愈', '轻漫', '纸本', '奶油'] },
+  { value: 'koma-sky', label: '清透轻漫', tagline: '晴空都市轻漫风', bg: '#eef4fc', accent: '#7aa7e0', border: '#526a93', keywords: ['koma', 'comic', '漫画', '清透', '都市', '晴空', '雾蓝'] },
+  { value: 'koma-grid', label: '漫格杂志', tagline: '现代漫格杂志风', bg: '#f6f5f1', accent: '#f4a27e', border: '#26262a', keywords: ['koma', 'comic', '漫画', '漫格', '杂志', '珊瑚'] },
+  { value: 'koma-night', label: '轻漫午夜', tagline: '护眼暖墨暗色', bg: '#1c1917', accent: '#92b491', border: '#6b6057', keywords: ['koma', 'comic', '漫画', '午夜轻漫', '暗色', '夜间', 'dark'] },
   { value: 'light', label: '浅色', tagline: '纯净素白', bg: '#ffffff', accent: '#2a6049', border: '#dde2de', keywords: ['light', '浅色', '白', '日间'] },
   { value: 'eink', label: '墨水屏', tagline: '纸感灰白', bg: '#f4f4f1', accent: '#323230', border: '#d4d4ce', keywords: ['eink', '墨水屏', 'kindle', '灰白'] },
   { value: 'paper', label: '护眼', tagline: '宣纸米白', bg: '#faf8f3', accent: '#2f5d46', border: '#dfd9cc', keywords: ['paper', '护眼', '宣纸', '米白'] },
@@ -2261,9 +2265,19 @@ watch(tasks, (next, previous) => {
           />
           <div v-else-if="localMode && !configuredSources.length && !loading" key="mobile-welcome" class="mobile-welcome-wrap">
             <section class="mobile-welcome-card">
-              <div class="mobile-welcome-mark" aria-hidden="true">学</div>
-              <h1>学习知识库 · 离线版</h1>
-              <p>全部资料、视频、字幕、批注与复习进度均保存在手机本地，无需联网或连接电脑。</p>
+              <div class="mobile-welcome-mark koma-welcome-emblem" aria-hidden="true">
+                <svg viewBox="0 0 108 108" width="68" height="68" fill="none">
+                  <rect x="2" y="2" width="104" height="104" rx="24" fill="#FBF2E3" stroke="#3A322C" stroke-width="3"/>
+                  <path d="M25.5 39C34 36 45.5 37 54 41.8V75.8C45.5 71 34 70 25.5 73V39Z" fill="#FFFDF8" stroke="#3A322C" stroke-width="2.8" stroke-linejoin="round"/>
+                  <path d="M54 41.8C62.5 37 74 36 82.5 39V73C74 70 62.5 71 54 75.8V41.8Z" fill="#FFFDF8" stroke="#3A322C" stroke-width="2.8" stroke-linejoin="round"/>
+                  <path d="M32 49C36.5 47.9 42.5 48.3 47.5 50M32 56.5C36.5 55.4 42.5 55.8 47.5 57.5M60.5 58C64.5 57 70.5 56.8 75.5 57.8" stroke="#8FA98E" stroke-width="3" stroke-linecap="round"/>
+                  <path d="M63.5 31.5H73.5V53L68.5 48.5L63.5 53V31.5Z" fill="#E99A7D" stroke="#3A322C" stroke-width="2.6" stroke-linejoin="round"/>
+                  <path d="M31 28L32.2 31.2L35.4 32.4L32.2 33.6L31 36.8L29.8 33.6L26.6 32.4L29.8 31.2Z" fill="#E99A7D"/>
+                </svg>
+              </div>
+              <span class="mobile-welcome-pill">温柔读页 · 轻漫笔记</span>
+              <h1>阅格 <span class="koma-title-en">Koma</span></h1>
+              <p>全部资料、视频、字幕、批注与复习进度均保存在手机本地，随时随地离线沉浸阅读。</p>
               <button
                 type="button"
                 class="btn btn-primary mobile-welcome-cta"
@@ -2273,7 +2287,7 @@ watch(tasks, (next, previous) => {
                 <AppIcon name="upload" :size="16" />
                 <span>{{ importingZip ? '正在解析导入…' : '导入本地文档 / 视频 / 知识包' }}</span>
               </button>
-              <p class="mobile-welcome-hint">支持直接导入手机本地 .md / .txt / .epub / .docx / .pdf / .mp4 / .webm，以及桌面端导出的离线知识包 (.zip)。</p>
+              <p class="mobile-welcome-hint">支持 .md / .txt / .epub / .docx / .pdf / .mp4 / .webm 与离线知识包 (.zip)。</p>
             </section>
           </div>
           <div v-else :key="'read-' + activeId + '/' + selected?.id">

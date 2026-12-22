@@ -1,6 +1,11 @@
 import { ref, watch } from 'vue'
+import { Capacitor } from '@capacitor/core'
 
 export type ThemeMode =
+  | 'koma-paper'
+  | 'koma-sky'
+  | 'koma-grid'
+  | 'koma-night'
   | 'light'
   | 'eink'
   | 'paper'
@@ -44,6 +49,10 @@ export const DEFAULT_OBJECT_ANNOTATE: Readonly<ObjectAnnotateSettings> = {
 }
 
 export const THEME_BG_COLORS: Record<ThemeMode, string> = {
+  'koma-paper': '#faf5ec',
+  'koma-sky': '#eef4fc',
+  'koma-grid': '#f6f5f1',
+  'koma-night': '#1c1917',
   light: '#ffffff',
   eink: '#f4f4f1',
   paper: '#faf8f3',
@@ -59,6 +68,7 @@ export const THEME_BG_COLORS: Record<ThemeMode, string> = {
 }
 
 export const DARK_THEME_MODES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
+  'koma-night',
   'forest',
   'dark',
   'mocha',
@@ -79,6 +89,10 @@ function syncMetaThemeColor(mode: ThemeMode) {
 }
 
 const VALID_THEMES: ReadonlySet<string> = new Set<ThemeMode>([
+  'koma-paper',
+  'koma-sky',
+  'koma-grid',
+  'koma-night',
   'light',
   'eink',
   'paper',
@@ -97,6 +111,7 @@ const VALID_CODE_FONTS: ReadonlySet<string> = new Set<CodeFontMode>(['jetbrains'
 const VALID_LEADINGS: ReadonlySet<string> = new Set<LineHeightMode>(['compact', 'normal', 'relaxed'])
 
 const THEME_KEY = 'learning-library:theme'
+const KOMA_MIGRATED_KEY = 'learning-library:koma-migrated-v060'
 const SIZE_KEY = 'learning-library:text-size'
 const MEASURE_KEY = 'learning-library:measure'
 const FONT_KEY = 'learning-library:font-family'
@@ -143,8 +158,32 @@ function readDictionarySettings(): DictionarySettings {
   }
 }
 
+function isMobileDefaultThemeEnv(): boolean {
+  if (Capacitor.isNativePlatform()) return true
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(max-width: 768px)').matches
+  }
+  return false
+}
+
+function getDefaultTheme(): ThemeMode {
+  return isMobileDefaultThemeEnv() ? 'koma-paper' : 'paper'
+}
+
+function readInitialTheme(): ThemeMode {
+  const fallback = getDefaultTheme()
+  const stored = localStorage.getItem(THEME_KEY)
+  if (isMobileDefaultThemeEnv() && !localStorage.getItem(KOMA_MIGRATED_KEY)) {
+    localStorage.setItem(KOMA_MIGRATED_KEY, '1')
+    if (!stored || stored === 'paper') {
+      return 'koma-paper'
+    }
+  }
+  return stored && VALID_THEMES.has(stored) ? (stored as ThemeMode) : fallback
+}
+
 export function useTheme() {
-  const theme = ref<ThemeMode>(readValid(THEME_KEY, VALID_THEMES, 'paper'))
+  const theme = ref<ThemeMode>(readInitialTheme())
   const textSize = ref(localStorage.getItem(SIZE_KEY) || '标准')
   const measure = ref(localStorage.getItem(MEASURE_KEY) || '标准')
   const fontFamily = ref<FontFamilyMode>(readValid(FONT_KEY, VALID_FONTS, 'serif'))
@@ -189,7 +228,7 @@ export function useTheme() {
   )
 
   function resetAppearance() {
-    theme.value = 'paper'
+    theme.value = getDefaultTheme()
     textSize.value = '标准'
     measure.value = '标准'
     fontFamily.value = 'serif'

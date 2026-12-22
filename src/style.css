@@ -605,6 +605,307 @@
   --scrollbar-track: transparent;
 }
 
+/* =========================================================
+   阅格 Koma — Soft Comic Themes (A / B / C + Midnight Koma)
+   ========================================================= */
+
+/* Plan A · 治愈轻漫纸本风 (Default Mobile Theme) */
+:root[data-theme="koma-paper"] {
+  color-scheme: light;
+  --bg: #faf5ec;
+  --bg-elevated: #fffdf8;
+  --surface: #f3ebd9;
+  --surface-hover: #eadfcd;
+  --surface-active: #e2ebd9;
+  --ink: #3a322c;
+  --ink-strong: #2b241f;
+  --muted: #6f645b;
+  --subtle: #978a7f;
+  --line: #d9cebe;
+  --line-strong: #3a322c;
+
+  --accent: #698668;
+  --accent-hover: #567155;
+  --accent-soft: #e6efe5;
+  --accent-ink: #fffdf8;
+
+  --koma-ink-line: #3a322c;
+  --koma-accent-primary: #8fa98e;
+  --koma-accent-secondary: #e99a7d;
+  --koma-accent-warm: #f7e3b5;
+  --koma-shadow: 3px 3px 0 rgba(58, 50, 44, 0.14);
+  --koma-shadow-sm: 2px 2px 0 rgba(58, 50, 44, 0.12);
+  --koma-paper-pattern: radial-gradient(rgba(58, 50, 44, 0.055) 1px, transparent 1px);
+  --koma-paper-size: 16px 16px;
+  --koma-bg-gradient: none;
+
+  --danger: #c65343;
+  --danger-soft: #fcece9;
+  --warn: #b67b24;
+  --warn-soft: #fcf2dc;
+  --success: #5d845c;
+  --success-soft: #e7f1e6;
+
+  --highlight-bg: rgba(246, 206, 112, 0.36);
+  --highlight-active: rgba(233, 154, 125, 0.44);
+  --highlight-border: #d98768;
+  --hl-amber-bg: rgba(249, 214, 122, 0.38);
+  --hl-amber-active: rgba(244, 194, 86, 0.56);
+  --hl-amber-line: #cf962c;
+  --hl-amber-dot: #e8b349;
+  --hl-sage-bg: rgba(143, 169, 142, 0.32);
+  --hl-sage-active: rgba(121, 153, 120, 0.50);
+  --hl-sage-line: #658464;
+  --hl-sage-dot: #8fa98e;
+  --hl-sky-bg: rgba(138, 184, 224, 0.30);
+  --hl-sky-active: rgba(114, 168, 214, 0.48);
+  --hl-sky-line: #5488b8;
+  --hl-sky-dot: #7aa7e0;
+  --hl-rose-bg: rgba(233, 154, 125, 0.34);
+  --hl-rose-active: rgba(226, 132, 98, 0.52);
+  --hl-rose-line: #cc7456;
+  --hl-rose-dot: #e99a7d;
+
+  --code-bg: #f6efe2;
+  --code-border: #dfd3c0;
+  --code-accent: #8fa98e;
+  --code-out-bg: #efe7d7;
+  --syn-kw: #3f5d7a;
+  --syn-st: #4f7750;
+  --syn-num: #b8563d;
+  --syn-fn: #3c6588;
+  --syn-bu: #3a707a;
+  --syn-co: #8a7f74;
+  --syn-at: #845994;
+  --syn-op: #5d5248;
+  --shadow-sm: 0 2px 4px rgba(58, 50, 44, 0.07);
+  --shadow-md: 0 8px 22px rgba(58, 50, 44, 0.11);
+  --shadow-lg: 0 18px 46px rgba(58, 50, 44, 0.17);
+  --backdrop: rgba(45, 38, 32, 0.42);
+  --scrollbar-thumb: rgba(111, 100, 91, 0.28);
+  --scrollbar-thumb-hover: rgba(111, 100, 91, 0.48);
+  --scrollbar-track: transparent;
+}
+
+/* Plan B · 清透都市轻漫风 */
+:root[data-theme="koma-sky"] {
+  color-scheme: light;
+  --bg: #eef4fc;
+  --bg-elevated: #fcfdff;
+  --surface: #e4eefb;
+  --surface-hover: #d8e6f7;
+  --surface-active: #cfe1f7;
+  --ink: #2e3f5c;
+  --ink-strong: #20304a;
+  --muted: #5d7091;
+  --subtle: #889ab8;
+  --line: #cad9ec;
+  --line-strong: #526a93;
+
+  --accent: #4c82c4;
+  --accent-hover: #3c6fad;
+  --accent-soft: #deecfc;
+  --accent-ink: #ffffff;
+
+  --koma-ink-line: #526a93;
+  --koma-accent-primary: #7aa7e0;
+  --koma-accent-secondary: #e79ab4;
+  --koma-accent-warm: #fce7ef;
+  --koma-shadow: 3px 3px 0 rgba(82, 106, 147, 0.13);
+  --koma-shadow-sm: 2px 2px 0 rgba(82, 106, 147, 0.11);
+  --koma-paper-pattern: radial-gradient(rgba(82, 106, 147, 0.055) 1px, transparent 1px);
+  --koma-paper-size: 18px 18px;
+  --koma-bg-gradient: linear-gradient(180deg, #eef4fc 0%, #f8fafe 100%);
+
+  --danger: #c6546e;
+  --danger-soft: #fdecf0;
+  --warn: #b57b28;
+  --warn-soft: #fdf4df;
+  --success: #3e876e;
+  --success-soft: #e3f4ee;
+
+  --highlight-bg: rgba(122, 167, 224, 0.28);
+  --highlight-active: rgba(231, 154, 180, 0.42);
+  --highlight-border: #5a8bc7;
+  --hl-amber-bg: rgba(250, 214, 126, 0.34);
+  --hl-amber-active: rgba(244, 196, 86, 0.52);
+  --hl-amber-line: #c9922c;
+  --hl-amber-dot: #e7b54a;
+  --hl-sage-bg: rgba(126, 192, 168, 0.28);
+  --hl-sage-active: rgba(102, 178, 150, 0.46);
+  --hl-sage-line: #458a72;
+  --hl-sage-dot: #66b296;
+  --hl-sky-bg: rgba(122, 167, 224, 0.30);
+  --hl-sky-active: rgba(98, 150, 216, 0.48);
+  --hl-sky-line: #4c82c4;
+  --hl-sky-dot: #7aa7e0;
+  --hl-rose-bg: rgba(231, 154, 180, 0.34);
+  --hl-rose-active: rgba(222, 130, 162, 0.50);
+  --hl-rose-line: #c26586;
+  --hl-rose-dot: #e79ab4;
+
+  --code-bg: #f1f6fd;
+  --code-border: #d5e2f2;
+  --code-accent: #7aa7e0;
+  --code-out-bg: #e9f0fa;
+  --syn-kw: #2e568c;
+  --syn-st: #2f7a62;
+  --syn-num: #bf4d6b;
+  --syn-fn: #3668a8;
+  --syn-bu: #2f758a;
+  --syn-co: #7e90ad;
+  --syn-at: #8459b0;
+  --syn-op: #526a93;
+  --shadow-sm: 0 2px 4px rgba(46, 63, 92, 0.06);
+  --shadow-md: 0 8px 22px rgba(46, 63, 92, 0.10);
+  --shadow-lg: 0 18px 46px rgba(46, 63, 92, 0.16);
+  --backdrop: rgba(34, 48, 72, 0.40);
+  --scrollbar-thumb: rgba(82, 106, 147, 0.26);
+  --scrollbar-thumb-hover: rgba(82, 106, 147, 0.46);
+  --scrollbar-track: transparent;
+}
+
+/* Plan C · 现代漫格杂志风 */
+:root[data-theme="koma-grid"] {
+  color-scheme: light;
+  --bg: #f6f5f1;
+  --bg-elevated: #ffffff;
+  --surface: #eceae3;
+  --surface-hover: #e2dfd6;
+  --surface-active: #fcecd5;
+  --ink: #26262a;
+  --ink-strong: #17171a;
+  --muted: #5d5d66;
+  --subtle: #8b8b94;
+  --line: #d4d2c9;
+  --line-strong: #26262a;
+
+  --accent: #d9774d;
+  --accent-hover: #c2643c;
+  --accent-soft: #fdecd8;
+  --accent-ink: #ffffff;
+
+  --koma-ink-line: #26262a;
+  --koma-accent-primary: #f4a27e;
+  --koma-accent-secondary: #fde992;
+  --koma-accent-warm: #fde992;
+  --koma-shadow: 3px 3px 0 rgba(38, 38, 42, 0.16);
+  --koma-shadow-sm: 2px 2px 0 rgba(38, 38, 42, 0.14);
+  --koma-paper-pattern:
+    linear-gradient(to right, rgba(38, 38, 42, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(38, 38, 42, 0.032) 1px, transparent 1px);
+  --koma-paper-size: 24px 24px;
+  --koma-bg-gradient: none;
+
+  --danger: #c6453b;
+  --danger-soft: #fdebe9;
+  --warn: #ad7716;
+  --warn-soft: #fef6d8;
+  --success: #2f7d58;
+  --success-soft: #e4f3eb;
+
+  --highlight-bg: rgba(253, 233, 146, 0.56);
+  --highlight-active: rgba(244, 162, 126, 0.48);
+  --highlight-border: #d98258;
+  --hl-amber-bg: rgba(253, 233, 146, 0.58);
+  --hl-amber-active: rgba(249, 212, 88, 0.72);
+  --hl-amber-line: #c79a1e;
+  --hl-amber-dot: #f2cf52;
+  --hl-sage-bg: rgba(142, 198, 158, 0.34);
+  --hl-sage-active: rgba(114, 184, 136, 0.50);
+  --hl-sage-line: #3e875b;
+  --hl-sage-dot: #65b283;
+  --hl-sky-bg: rgba(132, 184, 234, 0.32);
+  --hl-sky-active: rgba(102, 166, 226, 0.48);
+  --hl-sky-line: #3f7cb8;
+  --hl-sky-dot: #6ca6de;
+  --hl-rose-bg: rgba(244, 162, 126, 0.38);
+  --hl-rose-active: rgba(235, 134, 92, 0.54);
+  --hl-rose-line: #cc6d45;
+  --hl-rose-dot: #f4a27e;
+
+  --code-bg: #f1f0eb;
+  --code-border: #d8d6cd;
+  --code-accent: #f4a27e;
+  --code-out-bg: #e9e7e0;
+  --syn-kw: #224468;
+  --syn-st: #266b47;
+  --syn-num: #bf442e;
+  --syn-fn: #26598a;
+  --syn-bu: #1f6473;
+  --syn-co: #7c7c85;
+  --syn-at: #7b429c;
+  --syn-op: #4e4e57;
+  --shadow-sm: 0 2px 4px rgba(38, 38, 42, 0.06);
+  --shadow-md: 0 8px 22px rgba(38, 38, 42, 0.11);
+  --shadow-lg: 0 18px 46px rgba(38, 38, 42, 0.18);
+  --backdrop: rgba(24, 24, 28, 0.44);
+  --scrollbar-thumb: rgba(38, 38, 42, 0.24);
+  --scrollbar-thumb-hover: rgba(38, 38, 42, 0.44);
+  --scrollbar-track: transparent;
+}
+
+/* Midnight Koma · 午夜轻漫暗色适配 */
+:root[data-theme="koma-night"] {
+  color-scheme: dark;
+  --bg: #1c1917;
+  --bg-elevated: #26221f;
+  --surface: #302a26;
+  --surface-hover: #3b342f;
+  --surface-active: #394037;
+  --ink: #ebe4da;
+  --ink-strong: #f7f1e8;
+  --muted: #b0a599;
+  --subtle: #84796e;
+  --line: #3e3731;
+  --line-strong: #7e7267;
+
+  --accent: #95b594;
+  --accent-hover: #abc7aa;
+  --accent-soft: rgba(149, 181, 148, 0.18);
+  --accent-ink: #1c1917;
+
+  --koma-ink-line: rgba(235, 224, 210, 0.34);
+  --koma-accent-primary: #95b594;
+  --koma-accent-secondary: #e6a389;
+  --koma-accent-warm: rgba(230, 163, 137, 0.22);
+  --koma-shadow: 3px 3px 0 rgba(0, 0, 0, 0.38);
+  --koma-shadow-sm: 2px 2px 0 rgba(0, 0, 0, 0.32);
+  --koma-paper-pattern: radial-gradient(rgba(235, 224, 210, 0.045) 1px, transparent 1px);
+  --koma-paper-size: 18px 18px;
+  --koma-bg-gradient: none;
+
+  --danger: #e48478;
+  --danger-soft: rgba(228, 132, 120, 0.16);
+  --warn: #e0b265;
+  --warn-soft: rgba(224, 178, 101, 0.16);
+  --success: #8ec198;
+  --success-soft: rgba(142, 193, 152, 0.16);
+
+  --highlight-bg: rgba(232, 190, 106, 0.20);
+  --highlight-active: rgba(230, 163, 137, 0.34);
+  --highlight-border: #d9a068;
+  --code-bg: #221e1b;
+  --code-border: #3a332d;
+  --code-accent: #95b594;
+  --code-out-bg: #181513;
+  --syn-kw: #9bbce0;
+  --syn-st: #95c79d;
+  --syn-num: #eb9d8a;
+  --syn-fn: #94bde6;
+  --syn-bu: #86c7cb;
+  --syn-co: #8a7f75;
+  --syn-at: #c7a6e0;
+  --syn-op: #b9aea2;
+  --shadow-sm: 0 2px 4px rgba(0, 0, 0, 0.30);
+  --shadow-md: 0 10px 26px rgba(0, 0, 0, 0.44);
+  --shadow-lg: 0 20px 52px rgba(0, 0, 0, 0.60);
+  --backdrop: rgba(10, 8, 7, 0.68);
+  --scrollbar-thumb: rgba(235, 224, 210, 0.24);
+  --scrollbar-thumb-hover: rgba(235, 224, 210, 0.42);
+  --scrollbar-track: transparent;
+}
+
 /* Global Reusable Auto-Hide Scrollbars (hidden by default, revealed while scrolling) */
 * {
   box-sizing: border-box;
@@ -1328,6 +1629,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .highlight-layer { position: absolute; inset: 0; pointer-events: none; z-index: 0; }
 
 /* Theme-specific semantic highlight tuning for dark & eink themes */
+:root[data-theme="koma-night"],
 :root[data-theme="dark"],
 :root[data-theme="midnight"],
 :root[data-theme="forest"],
@@ -1379,7 +1681,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .highlight-rect[data-color="sky"]   { --hl-bg: var(--hl-sky-bg);   --hl-active: var(--hl-sky-active);   --hl-line: var(--hl-sky-line); }
 .highlight-rect[data-color="rose"]  { --hl-bg: var(--hl-rose-bg);  --hl-active: var(--hl-rose-active);  --hl-line: var(--hl-rose-line); }
 
-:root:not([data-theme="dark"]):not([data-theme="midnight"]):not([data-theme="forest"]):not([data-theme="mocha"]):not([data-theme="dusk"]) .highlight-rect[data-style="highlight"] { mix-blend-mode: multiply; }
+:root:not([data-theme="koma-night"]):not([data-theme="dark"]):not([data-theme="midnight"]):not([data-theme="forest"]):not([data-theme="mocha"]):not([data-theme="dusk"]) .highlight-rect[data-style="highlight"] { mix-blend-mode: multiply; }
 .highlight-rect.active {
   background: var(--hl-active);
   box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--hl-line) 92%, transparent);
@@ -1944,11 +2246,13 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   padding: 0.05em 0.25em;
   border-radius: 3px;
 }
+:root[data-theme="koma-night"] .snapshot img,
 :root[data-theme="dark"] .snapshot img,
 :root[data-theme="midnight"] .snapshot img,
 :root[data-theme="forest"] .snapshot img,
 :root[data-theme="mocha"] .snapshot img,
 :root[data-theme="dusk"] .snapshot img,
+:root[data-theme="koma-night"] .editable-body img,
 :root[data-theme="dark"] .editable-body img,
 :root[data-theme="midnight"] .editable-body img,
 :root[data-theme="forest"] .editable-body img,
@@ -3453,6 +3757,7 @@ body.is-table-resizing-row * {
 }
 
 /* Dark & E-ink theme refinements for Learning Plan */
+:root[data-theme="koma-night"] .weighted-seg:not(.done),
 :root[data-theme="dark"] .weighted-seg:not(.done),
 :root[data-theme="midnight"] .weighted-seg:not(.done),
 :root[data-theme="forest"] .weighted-seg:not(.done),
@@ -8245,6 +8550,7 @@ button:active:not(:disabled) {
 }
 
 /* Dark theme callout softening */
+:root[data-theme="koma-night"],
 :root[data-theme="dark"],
 :root[data-theme="midnight"],
 :root[data-theme="forest"],
@@ -15069,5 +15375,688 @@ body {
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--accent);
+  }
+}
+
+
+/* =========================================================
+   阅格 Koma — Brand Mark & Visual Theme Switcher Cards
+   ========================================================= */
+
+.wordmark .koma-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  box-shadow: none;
+}
+
+.wordmark .wordmark-text {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.wordmark .wordmark-en {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  opacity: 0.9;
+}
+
+/* Visual Koma Theme Cards (Desktop + Mobile) */
+.koma-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.koma-theme-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms ease;
+}
+
+.koma-theme-card:hover {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+
+.koma-theme-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.koma-theme-preview {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 44px;
+  padding: 6px 7px;
+  border-radius: 9px;
+  border: 1.5px solid;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.12);
+}
+
+.koma-preview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.koma-preview-badge {
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  letter-spacing: 0.02em;
+}
+
+.koma-preview-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.koma-preview-dots i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+}
+
+.koma-preview-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.koma-preview-lines i {
+  display: block;
+  height: 3px;
+  border-radius: 999px;
+}
+
+.koma-theme-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 2px;
+}
+
+.koma-theme-name {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink-strong);
+}
+
+.koma-theme-sub {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--muted);
+}
+
+/* Mobile-only Shelf Hero stays hidden on desktop */
+.koma-shelf-hero {
+  display: none;
+}
+
+/* =========================================================
+   阅格 Koma — Mobile Comic UI Overhaul (<= 768px only)
+   ========================================================= */
+@media (max-width: 768px) {
+  :root[data-theme^="koma-"] {
+    --mobile-nav-h: 74px;
+  }
+
+  /* Subtle comic paper grain / halftone / manga-grid backdrop */
+  :root[data-theme^="koma-"] .reading-app {
+    background-color: var(--bg);
+    background-image: var(--koma-paper-pattern), var(--koma-bg-gradient);
+    background-size: var(--koma-paper-size), 100% 100%;
+  }
+
+  /* Soft comic top bar */
+  :root[data-theme^="koma-"] .app-bar {
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    border-bottom: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 24%, transparent);
+  }
+
+  :root[data-theme^="koma-"] .mobile-bar-title {
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  :root[data-theme^="koma-"] .app-bar .top-btn.active {
+    border: 1.5px solid var(--koma-ink-line);
+    box-shadow: var(--koma-shadow-sm);
+  }
+
+  /* Floating Capsule Bottom Navigation Dock */
+  :root[data-theme^="koma-"] .mobile-bottom-nav {
+    left: 12px;
+    right: 12px;
+    bottom: calc(8px + var(--safe-bottom));
+    min-height: 58px;
+    padding: 5px 8px;
+    border-radius: 26px;
+    border: 1.5px solid var(--koma-ink-line);
+    background: color-mix(in srgb, var(--bg-elevated) 96%, transparent);
+    box-shadow: var(--koma-shadow), 0 10px 26px rgba(0, 0, 0, 0.12);
+  }
+
+  :root[data-theme^="koma-"] .mobile-nav-item {
+    min-height: 46px;
+    border-radius: 18px;
+  }
+
+  :root[data-theme^="koma-"] .mobile-nav-item.active .mobile-nav-icon-wrap {
+    background: var(--accent-soft);
+    border: 1.5px solid var(--koma-ink-line);
+    box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--koma-ink-line) 22%, transparent);
+  }
+
+  :root[data-theme^="koma-"] .mobile-nav-label {
+    font-weight: 600;
+  }
+
+  :root[data-theme^="koma-"] .mobile-nav-badge {
+    background: var(--koma-accent-secondary);
+    color: #2b241f;
+    border: 1px solid var(--koma-ink-line);
+  }
+
+  /* Clear toast & floating selection bar above floating dock */
+  :root[data-theme^="koma-"] .toast-stack {
+    bottom: calc(var(--mobile-nav-h) + var(--safe-bottom) + 14px);
+  }
+
+  /* Unified Comic Bottom Sheets */
+  :root[data-theme^="koma-"] .catalog-rail,
+  :root[data-theme^="koma-"] .companion-rail,
+  :root[data-theme^="koma-"] .settings-panel,
+  :root[data-theme^="koma-"] .export-panel,
+  :root[data-theme^="koma-"] dialog.library-dialog,
+  :root[data-theme^="koma-"] dialog.review-dialog,
+  :root[data-theme^="koma-"] .cmdk-dialog,
+  :root[data-theme^="koma-"] .floating-sheet-shell.is-mobile .floating-sheet-card,
+  :root[data-theme^="koma-"] .ll-vp-settings-panel,
+  :root[data-theme^="koma-"] .ll-vp-note-popover {
+    border-top: 1.5px solid var(--koma-ink-line) !important;
+    border-radius: 24px 24px 0 0 !important;
+    background: var(--bg-elevated) !important;
+  }
+
+  :root[data-theme^="koma-"] .mobile-sheet-grabber {
+    width: 42px;
+    height: 4.5px;
+    background: color-mix(in srgb, var(--koma-ink-line) 36%, transparent);
+  }
+
+  /* Mobile Welcome Empty State (Comic Panel) */
+  .mobile-welcome-wrap {
+    padding: 20px 16px 36px;
+  }
+
+  .mobile-welcome-card {
+    border-radius: 22px;
+    padding: 28px 20px 24px;
+    text-align: center;
+  }
+
+  .koma-welcome-emblem {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 72px;
+    height: 72px;
+    margin: 0 auto 10px;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  .mobile-welcome-pill {
+    display: inline-block;
+    padding: 3px 11px;
+    margin-bottom: 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid var(--line);
+  }
+
+  .koma-title-en {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  :root[data-theme^="koma-"] .mobile-welcome-card {
+    background: var(--bg-elevated);
+    border: 1.5px solid var(--koma-ink-line);
+    box-shadow: var(--koma-shadow);
+  }
+
+  :root[data-theme^="koma-"] .mobile-welcome-pill {
+    background: var(--koma-accent-warm);
+    color: var(--ink-strong);
+    border: 1.5px solid var(--koma-ink-line);
+  }
+
+  :root[data-theme^="koma-"] .mobile-welcome-cta {
+    border: 1.5px solid var(--koma-ink-line);
+    border-radius: 16px;
+    box-shadow: var(--koma-shadow-sm);
+    font-weight: 600;
+  }
+
+  /* Mobile Shelf / Library Feed Redesign */
+  .source-manager {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .shelf-sidebar {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    border-right: none !important;
+    border-bottom: 1px solid var(--line);
+    padding: 0 0 10px !important;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    flex-shrink: 0;
+  }
+
+  .shelf-sidebar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .shelf-sidebar .shelf-nav-group,
+  .shelf-sidebar .shelf-custom-list {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .shelf-sidebar .shelf-divider,
+  .shelf-sidebar .shelf-section-title,
+  .shelf-sidebar .shelf-empty-hint,
+  .shelf-sidebar .shelf-row-actions {
+    display: none;
+  }
+
+  .shelf-sidebar .shelf-section-head {
+    margin: 0;
+    padding: 0;
+    flex-shrink: 0;
+  }
+
+  .shelf-sidebar .shelf-item,
+  .shelf-sidebar .shelf-add-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+    min-height: 34px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .shelf-sidebar .shelf-item.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .source-main {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
+  .source-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .source-toolbar .search-box {
+    max-width: 100% !important;
+    flex: 1 1 160px;
+  }
+
+  .source-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 12px !important;
+  }
+
+  /* Mobile Continue-Reading Comic Hero + Panel Quick Actions */
+  .koma-shelf-hero {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .koma-hero-card {
+    padding: 14px 15px;
+    border-radius: 18px;
+    border: 1.5px solid var(--line-strong);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .koma-hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .koma-hero-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+
+  .koma-hero-kind {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    color: var(--muted);
+    border: 1px solid var(--line);
+  }
+
+  .koma-hero-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--ink-strong);
+  }
+
+  .koma-hero-desc {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .koma-hero-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .koma-hero-meta {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .koma-hero-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 34px;
+    padding: 0 13px;
+    border-radius: 999px;
+    border: 1.5px solid transparent;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .koma-quick-panels {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .koma-panel-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px 6px;
+    border-radius: 15px;
+    border: 1.5px solid var(--line);
+    background: var(--bg-elevated);
+    color: var(--ink);
+    cursor: pointer;
+    transition: transform 110ms ease, box-shadow 110ms ease;
+  }
+
+  .koma-panel-tile:active {
+    transform: translate(1.5px, 1.5px);
+  }
+
+  .koma-panel-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .koma-panel-icon.is-secondary {
+    background: color-mix(in srgb, var(--koma-accent-secondary, var(--accent)) 22%, transparent);
+    color: var(--ink-strong);
+  }
+
+  .koma-panel-icon.is-warm {
+    background: color-mix(in srgb, var(--koma-accent-warm, var(--warn-soft)) 65%, transparent);
+    color: var(--ink-strong);
+  }
+
+  .koma-panel-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  /* Comic-style Ink Borders & Offset Sticker Shadows for Koma Themes */
+  :root[data-theme^="koma-"] .koma-hero-card {
+    border: 1.5px solid var(--koma-ink-line);
+    background: var(--bg-elevated);
+    box-shadow: var(--koma-shadow);
+  }
+
+  :root[data-theme^="koma-"] .koma-hero-badge {
+    background: var(--koma-accent-warm);
+    color: var(--ink-strong);
+    border: 1.5px solid var(--koma-ink-line);
+  }
+
+  :root[data-theme^="koma-"] .koma-hero-cta {
+    border-color: var(--koma-ink-line);
+    box-shadow: var(--koma-shadow-sm);
+  }
+
+  :root[data-theme^="koma-"] .koma-panel-tile {
+    border: 1.5px solid var(--koma-ink-line);
+    box-shadow: var(--koma-shadow-sm);
+  }
+
+  :root[data-theme^="koma-"] .shelf-sidebar .shelf-item.active {
+    border: 1.5px solid var(--koma-ink-line);
+    box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--koma-ink-line) 20%, transparent);
+  }
+
+  :root[data-theme^="koma-"] .source-card {
+    border-radius: 16px;
+    border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 75%, transparent);
+    background: var(--bg-elevated);
+    box-shadow: var(--koma-shadow-sm);
+  }
+
+  :root[data-theme^="koma-"] .source-card.active {
+    border-color: var(--koma-ink-line);
+    box-shadow: var(--koma-shadow);
+  }
+
+  /* Reading Typography & Comic Framing */
+  :root[data-theme^="koma-"] .reading-header {
+    border-bottom: 1.5px dashed color-mix(in srgb, var(--koma-ink-line) 28%, transparent);
+  }
+
+  :root[data-theme^="koma-"] .reading-actions button,
+  :root[data-theme^="koma-"] .reader-meta-actions button,
+  :root[data-theme^="koma-"] .reading-pill-btn {
+    border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 55%, transparent) !important;
+    background: var(--bg-elevated);
+    box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--koma-ink-line) 12%, transparent);
+  }
+
+  :root[data-theme^="koma-"] .snapshot blockquote {
+    border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 42%, transparent);
+    border-left: 4px solid var(--koma-accent-secondary);
+    border-radius: 6px 16px 16px 6px;
+    background: var(--bg-elevated);
+    box-shadow: var(--koma-shadow-sm);
+  }
+
+  :root[data-theme^="koma-"] .chapter-pager button,
+  :root[data-theme^="koma-"] .pager-card {
+    border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 60%, transparent);
+    background: var(--bg-elevated);
+    box-shadow: var(--koma-shadow-sm);
+  }
+
+  /* Speech-Bubble Style Annotations & Sticky Notes */
+  :root[data-theme^="koma-"] .annotation-item,
+  :root[data-theme^="koma-"] .note-card,
+  :root[data-theme^="koma-"] .companion-card,
+  :root[data-theme^="koma-"] .task-card {
+    border-radius: 18px 18px 18px 6px;
+    border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 65%, transparent);
+    background: var(--bg-elevated);
+    box-shadow: var(--koma-shadow-sm);
+  }
+
+  /* Soft Pastel Highlighter Selection Capsule */
+  :root[data-theme^="koma-"] .selection-toolbar,
+  :root[data-theme^="koma-"] .annotation-popover {
+    border: 1.5px solid var(--koma-ink-line) !important;
+    border-radius: 24px !important;
+    box-shadow: var(--koma-shadow), 0 12px 28px rgba(0, 0, 0, 0.16) !important;
+  }
+
+  :root[data-theme^="koma-"] .selection-toolbar .hl-swatch-btn,
+  :root[data-theme^="koma-"] .annotation-popover .hl-swatch-btn {
+    border: 1.5px solid var(--koma-ink-line);
+  }
+
+  /* Comic Cloze Flashcard Review Deck */
+  :root[data-theme^="koma-"] .review-card,
+  :root[data-theme^="koma-"] .review-empty-guide {
+    border-radius: 20px;
+    border: 1.5px solid var(--koma-ink-line);
+    background: var(--bg-elevated);
+    box-shadow: var(--koma-shadow);
+  }
+
+  :root[data-theme^="koma-"] .review-cloze-blank {
+    border: 1.5px dashed var(--koma-ink-line);
+    border-radius: 12px;
+    background: var(--koma-accent-warm);
+    color: var(--ink-strong);
+    font-weight: 600;
+  }
+
+  :root[data-theme^="koma-"] .review-rate-btn,
+  :root[data-theme^="koma-"] .review-pill {
+    border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 55%, transparent);
+    border-radius: 14px;
+  }
+
+  :root[data-theme^="koma-"] .review-pill.active {
+    border-color: var(--koma-ink-line);
+    background: var(--accent-soft);
+    box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--koma-ink-line) 16%, transparent);
+  }
+
+  /* Portrait Video Player & Comic Capsule Quick-Action Dock */
+  :root[data-theme^="koma-"] .ll-video-player:not(.is-fullscreen) {
+    border-radius: 18px;
+    border: 1.5px solid var(--koma-ink-line);
+    box-shadow: var(--koma-shadow-sm);
+  }
+
+  :root[data-theme^="koma-"] .ll-vp-dock-pill {
+    border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 60%, transparent);
+    background: var(--bg-elevated);
+    box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--koma-ink-line) 12%, transparent);
+  }
+
+  :root[data-theme^="koma-"] .ll-vp-dock-pill.is-active,
+  :root[data-theme^="koma-"] .ll-vp-dock-pill.is-pending {
+    border-color: var(--koma-ink-line);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  /* Koma Theme Switcher Cards on Mobile */
+  .koma-theme-grid {
+    gap: 10px;
+  }
+
+  .koma-theme-card {
+    padding: 8px;
+    border-radius: 16px;
+  }
+
+  :root[data-theme^="koma-"] .koma-theme-card.active {
+    border-color: var(--koma-ink-line);
+    box-shadow: var(--koma-shadow-sm);
   }
 }

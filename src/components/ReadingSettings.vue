@@ -104,9 +104,64 @@ interface ThemeOption {
   bg: string
   ink: string
   accent: string
+  secondary?: string
   border: string
+  badge?: string
   isDark?: boolean
+  isKoma?: boolean
 }
+
+const komaThemes: ThemeOption[] = [
+  {
+    value: 'koma-paper',
+    label: '治愈轻漫',
+    tagline: '暖奶油纸本',
+    badge: '方案 A',
+    bg: '#faf5ec',
+    ink: '#3a322c',
+    accent: '#8fa98e',
+    secondary: '#e99a7d',
+    border: '#3a322c',
+    isKoma: true,
+  },
+  {
+    value: 'koma-sky',
+    label: '清透轻漫',
+    tagline: '晴空雾蓝风',
+    badge: '方案 B',
+    bg: '#eef4fc',
+    ink: '#364a6d',
+    accent: '#7aa7e0',
+    secondary: '#e79ab4',
+    border: '#526a93',
+    isKoma: true,
+  },
+  {
+    value: 'koma-grid',
+    label: '漫格杂志',
+    tagline: '温润漫纸白',
+    badge: '方案 C',
+    bg: '#f6f5f1',
+    ink: '#26262a',
+    accent: '#f4a27e',
+    secondary: '#fde992',
+    border: '#26262a',
+    isKoma: true,
+  },
+  {
+    value: 'koma-night',
+    label: '午夜轻漫',
+    tagline: '暖墨暗色',
+    badge: '暗色',
+    bg: '#1c1917',
+    ink: '#ede6dc',
+    accent: '#92b491',
+    secondary: '#e6a389',
+    border: '#8f8377',
+    isDark: true,
+    isKoma: true,
+  },
+]
 
 const themes: ThemeOption[] = [
   { value: 'light', label: '浅色', tagline: '纯净素白', bg: '#ffffff', ink: '#1f2924', accent: '#2a6049', border: '#dde2de' },
@@ -122,6 +177,8 @@ const themes: ThemeOption[] = [
   { value: 'midnight', label: '午夜', tagline: '深海靛蓝', bg: '#121822', ink: '#dce5f2', accent: '#7aa7f7', border: '#273449', isDark: true },
   { value: 'dusk', label: '暗紫', tagline: '静谧紫灰', bg: '#181622', ink: '#e4e1ef', accent: '#b39ddb', border: '#2e2a40', isDark: true },
 ]
+
+const allThemes = [...komaThemes, ...themes]
 
 const FONT_STACKS: Record<FontFamilyMode, string> = {
   serif: '"Lora", "Songti SC", "Source Han Serif SC", "Noto Serif SC", Georgia, serif',
@@ -186,7 +243,7 @@ function selectDictionaryAccent(accent: DictionaryAccent) {
   dictionary.value = { ...dictionary.value, accent }
 }
 
-const currentTheme = computed(() => themes.find(t => t.value === theme.value) ?? themes.find(t => t.value === 'paper') ?? themes[0])
+const currentTheme = computed(() => allThemes.find(t => t.value === theme.value) ?? themes.find(t => t.value === 'paper') ?? themes[0])
 const sizeOptions = ['小', '标准', '大'].map(s => ({ value: s, label: s }))
 const measureOptions = ['紧凑', '标准', '宽'].map(m => ({ value: m, label: m }))
 
@@ -234,7 +291,48 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
       </div>
 
       <div class="settings-group">
-        <span class="settings-label">阅读主题</span>
+        <span class="settings-label">阅格漫画风格</span>
+        <div class="koma-theme-grid" role="group" aria-label="阅格漫画风格">
+          <button
+            v-for="t in komaThemes"
+            :key="t.value"
+            type="button"
+            class="koma-theme-card"
+            :class="{ active: theme === t.value, 'is-dark': t.isDark }"
+            :aria-label="t.label"
+            :aria-pressed="theme === t.value"
+            :title="`${t.label} · ${t.tagline}`"
+            @click="theme = t.value"
+          >
+            <span
+              class="koma-theme-preview"
+              :style="{ background: t.bg, borderColor: t.border, color: t.ink }"
+              aria-hidden="true"
+            >
+              <span class="koma-preview-top">
+                <span class="koma-preview-badge" :style="{ background: t.accent, color: t.isDark ? '#1c1917' : '#ffffff' }">{{ t.badge }}</span>
+                <span class="koma-preview-dots">
+                  <i :style="{ background: t.accent }" />
+                  <i :style="{ background: t.secondary }" />
+                </span>
+              </span>
+              <span class="koma-preview-lines">
+                <i :style="{ background: t.ink, opacity: 0.72, width: '68%' }" />
+                <i :style="{ background: t.accent, opacity: 0.85, width: '48%' }" />
+              </span>
+            </span>
+            <span class="koma-theme-meta">
+              <span class="koma-theme-name">{{ t.label }}</span>
+              <span class="koma-theme-sub">{{ t.tagline }}</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-divider" aria-hidden="true" />
+
+      <div class="settings-group">
+        <span class="settings-label">经典护眼主题</span>
         <div class="theme-grid" role="group" aria-label="阅读主题">
           <button
             v-for="t in themes"

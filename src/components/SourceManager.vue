@@ -43,6 +43,13 @@ const uploadInput = ref<HTMLInputElement>()
 const uploading = ref(false)
 const uploadAccept = computed(() => acceptFromSources(props.convertSources ?? []))
 const canUpload = computed(() => !!props.uploadFiles && (props.convertSources?.length ?? 0) > 0)
+const activeSourceItem = computed(() => props.sources.find(s => s.id === props.activeId) ?? props.sources[0] ?? null)
+const kindBadgeLabels: Record<SourceConfig['kind'], string> = {
+  book: '书籍',
+  course: '课程',
+  website: '网站',
+  file: '文件',
+}
 
 // Shelf navigation state
 type ShelfFilter = 'all' | 'pinned' | 'ungrouped' | string
@@ -1014,6 +1021,54 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       </div>
 
       <div ref="sourceScrollRef" class="source-scroll">
+        <!-- Mobile Koma Shelf Hero & Comic Panel Quick Actions (hidden on desktop) -->
+        <section v-if="!form && !search.trim() && selectedShelf === 'all'" class="koma-shelf-hero" aria-label="继续阅读与快捷入口">
+          <div v-if="activeSourceItem" class="koma-hero-card">
+            <div class="koma-hero-top">
+              <span class="koma-hero-badge">继续阅读</span>
+              <span class="koma-hero-kind">{{ kindBadgeLabels[activeSourceItem.kind] }}</span>
+            </div>
+            <h3 class="koma-hero-title">{{ activeSourceItem.name }}</h3>
+            <p v-if="activeSourceItem.description" class="koma-hero-desc">{{ activeSourceItem.description }}</p>
+            <div class="koma-hero-foot">
+              <span class="koma-hero-meta">共 {{ sources.length }} 份资料 · 本地离线可读</span>
+              <button
+                type="button"
+                class="koma-hero-cta"
+                @click="emit('select', activeSourceItem.id)"
+              >
+                <span>进入阅读</span>
+                <AppIcon name="chevron-right" :size="14" />
+              </button>
+            </div>
+          </div>
+
+          <div class="koma-quick-panels" role="group" aria-label="快捷入口">
+            <button type="button" class="koma-panel-tile" @click="openSourceForm({ mode: 'new' })">
+              <span class="koma-panel-icon"><AppIcon name="plus" :size="15" /></span>
+              <span class="koma-panel-label">新建资料</span>
+            </button>
+            <button
+              type="button"
+              class="koma-panel-tile"
+              :disabled="uploading || restoring"
+              @click="canUpload ? uploadInput?.click() : backupInput?.click()"
+            >
+              <span class="koma-panel-icon is-secondary"><AppIcon name="upload" :size="15" /></span>
+              <span class="koma-panel-label">{{ canUpload ? '导入文件' : '导入备份' }}</span>
+            </button>
+            <button
+              type="button"
+              class="koma-panel-tile"
+              :disabled="restoring || backingUp"
+              @click="backupInput?.click()"
+            >
+              <span class="koma-panel-icon is-warm"><AppIcon name="database" :size="15" /></span>
+              <span class="koma-panel-label">恢复知识包</span>
+            </button>
+          </div>
+        </section>
+
         <SourceForm
           v-if="form"
           ref="sourceFormRef"
