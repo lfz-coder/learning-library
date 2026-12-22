@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { SourceConfig } from '../types/library'
 import {
   getOfflineDictionaryStatus,
   isLocalBackend,
@@ -7,11 +8,28 @@ import {
   removeOfflineDictionary,
   type OfflineDictionaryStatus,
 } from '../lib/backend'
+import {
+  disableDesktopLanTransfer,
+  enableDesktopLanTransfer,
+  getDesktopLanStatus,
+  refreshDesktopLanCode,
+  type DesktopLanStatus,
+} from '../lib/lanTransfer'
 import { clearDictionaryLookupCache } from '../lib/dictionary'
 import { useConfirm } from '../composables/useConfirm'
 import { useStoragePaths } from '../composables/useStoragePaths'
 import { useToast } from '../composables/useToast'
 import AppIcon from './AppIcon.vue'
+import AppUpdateCard from './AppUpdateCard.vue'
+import LanTransferCard from './LanTransferCard.vue'
+
+defineProps<{
+  sources?: SourceConfig[]
+}>()
+
+const emit = defineEmits<{
+  restored: []
+}>()
 
 const {
   storageInfo,
@@ -100,8 +118,78 @@ const exportInput = ref('')
 const createIfMissing = ref(true)
 const feedbackText = ref('')
 const feedbackTone = ref<'success' | 'error' | ''>('')
-const copiedKey = ref<'dataDir' | 'contentDir' | ''>('')
+const copiedKey = ref<'dataDir' | 'contentDir' | 'lanUrl' | 'lanCode' | ''>('')
 let copiedTimer: number | undefined
+
+// Desktop LAN Transfer state (OFF by default)
+const desktopLan = ref<DesktopLanStatus | null>(null)
+const desktopLanBusy = ref(false)
+const desktopLanError = ref('')
+
+// Mobile LAN connection state shared with AppUpdateCard
+const mobileLanConn = ref<{ connected: boolean; baseUrl: string; pairCode: string }>({
+  connected: false,
+  baseUrl: '',
+  pairCode: '',
+})
+
+async function refreshDesktopLanStatus() {
+  if (localMode) return
+  try {
+    desktopLan.value = await getDesktopLanStatus()
+    desktopLanError.value = ''
+  } catch {
+    desktopLan.value = null
+  }
+}
+
+async function handleEnableDesktopLan() {
+  if (desktopLanBusy.value) return
+  desktopLanBusy.value = true
+  desktopLanError.value = ''
+  try {
+    desktopLan.value = await enableDesktopLanTransfer()
+    showToast('手机局域网快传已开启', 'success')
+  } catch (err) {
+    desktopLanError.value = err instanceof Error ? err.message : '开启局域网快传失败'
+    showToast(desktopLanError.value, 'error')
+  } finally {
+    desktopLanBusy.value = false
+  }
+}
+
+async function handleDisableDesktopLan() {
+  if (desktopLanBusy.value) return
+  desktopLanBusy.value = true
+  desktopLanError.value = ''
+  try {
+    desktopLan.value = await disableDesktopLanTransfer()
+    showToast('手机局域网快传已关闭，端口已立即释放', 'info')
+  } catch (err) {
+    desktopLanError.value = err instanceof Error ? err.message : '关闭局域网快传失败'
+  } finally {
+    desktopLanBusy.value = false
+  }
+}
+
+async function handleRefreshDesktopLanCode() {
+  if (desktopLanBusy.value) return
+  desktopLanBusy.value = true
+  desktopLanError.value = ''
+  try {
+    desktopLan.value = await refreshDesktopLanCode()
+    showToast('已刷新 6 位配对码', 'info')
+  } catch (err) {
+    desktopLanError.value = err instanceof Error ? err.message : '刷新配对码失败'
+  } finally {
+    desktopLanBusy.value = false
+  }
+}
+
+function formatPairCodeDisplay(code?: string): string {
+  if (!code || code.length !== 6) return code || '------'
+  return `${code.slice(0, 3)} ${code.slice(3)}`
+}
 
 const isDirectoryMode = computed(() => storageInfo.value?.exportMode === 'directory')
 const hasConfiguredExportDir = computed(() => Boolean(storageInfo.value?.defaultExportDir))
@@ -119,6 +207,7 @@ watch(
 onMounted(() => {
   void refresh(true)
   void refreshDictStatus()
+  void refreshDesktopLanStatus()
 })
 
 onBeforeUnmount(() => {
@@ -142,7 +231,7 @@ function sourceLabel(source?: 'default' | 'env', envVar?: string): string {
   return '默认路径'
 }
 
-async function copyPath(key: 'dataDir' | 'contentDir', text?: string) {
+async function copyPath(key: 'dataDir' | 'contentDir' | 'lanUrl' | 'lanCode', text?: string) {
   if (!text) return
   try {
     if (navigator.clipboard?.writeText) {
@@ -379,10 +468,23 @@ async function handleResetToBrowser() {
           </p>
         </div>
       </div>
+      <LanTransferCard
+        :sources="sources"
+        @synced="emit('restored')"
+        @dictionary-updated="refreshDictStatus"
+        @connection-change="mobileLanConn = $event"
+      />
+
+      <AppUpdateCard
+        :lan-connected="mobileLanConn.connected"
+        :lan-base-url="mobileLanConn.baseUrl"
+        :lan-pair-code="mobileLanConn.pairCode"
+      />
     </template>
 
-    <!-- 2B. Desktop Configurable Default Export Directory -->
-    <div v-else class="storage-card">
+    <!-- 2B. Desktop Configurable Default Export Directory & On-Demand LAN Transfer -->
+    <template v-else>
+    <div class="storage-card">
       <div class="storage-card-header">
         <span class="storage-card-title">默认导出路径</span>
         <span
@@ -477,5 +579,104 @@ async function handleResetToBrowser() {
         </p>
       </div>
     </div>
+
+    <!-- Desktop On-Demand LAN Secure Transfer Card (OFF by default) -->
+    <div class="storage-card" data-testid="desktop-lan-transfer-card">
+      <div class="storage-card-header">
+        <span class="storage-card-title">手机局域网快传</span>
+        <span
+          class="storage-mode-pill"
+          :data-mode="desktopLan?.enabled ? 'directory' : 'browser'"
+          data-testid="desktop-lan-status-pill"
+        >
+          {{ desktopLan?.enabled ? `已开启 · 端口 ${desktopLan.port}` : '已关闭（默认）' }}
+        </span>
+      </div>
+
+      <p class="storage-export-desc">
+        默认关闭以确保安全。开启后会临时启动独立的局域网传输端口并生成 6 位随机配对码，供安卓手机在同一 Wi-Fi 下高速互传资料、一键同步离线词典及检测本地新版本 APK；关闭后端口立即释放。
+      </p>
+
+      <div v-if="desktopLan?.enabled" class="lan-desktop-active">
+        <div class="lan-desktop-credential">
+          <div class="lan-credential-block">
+            <span class="lan-credential-label">局域网连接地址</span>
+            <div class="lan-credential-row">
+              <code class="storage-path-code" data-testid="desktop-lan-url">{{ desktopLan.primaryUrl }}</code>
+              <button
+                type="button"
+                class="btn-sm"
+                @click="copyPath('lanUrl', desktopLan.primaryUrl)"
+              >
+                <AppIcon :name="copiedKey === 'lanUrl' ? 'check' : 'copy'" :size="13" />
+                <span>{{ copiedKey === 'lanUrl' ? '已复制' : '复制地址' }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="lan-credential-block">
+            <span class="lan-credential-label">6 位配对码</span>
+            <div class="lan-credential-row">
+              <strong class="lan-pair-code-big" data-testid="desktop-lan-code">
+                {{ formatPairCodeDisplay(desktopLan.pairCode) }}
+              </strong>
+              <button
+                type="button"
+                class="btn-sm"
+                @click="copyPath('lanCode', desktopLan.pairCode)"
+              >
+                <AppIcon :name="copiedKey === 'lanCode' ? 'check' : 'copy'" :size="13" />
+                <span>{{ copiedKey === 'lanCode' ? '已复制' : '复制配对码' }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <p class="storage-readonly-note">
+          {{ desktopLan.hasDictionary ? `可同步离线词典（${formatBytes(desktopLan.dictionaryBytes)}）` : '未检测到离线词典 ecdict.db' }}
+          <template v-if="desktopLan.latestApk?.available">
+            · 已就绪本地安装包 v{{ desktopLan.latestApk.versionName }} ({{ desktopLan.latestApk.versionCode }})
+          </template>
+        </p>
+
+        <div class="storage-export-secondary-actions">
+          <button
+            type="button"
+            class="btn-sm"
+            :disabled="desktopLanBusy"
+            @click="handleRefreshDesktopLanCode"
+          >
+            <AppIcon name="refresh" :size="13" />
+            <span>刷新配对码</span>
+          </button>
+          <button
+            type="button"
+            class="btn-danger btn-sm"
+            :disabled="desktopLanBusy"
+            data-testid="desktop-lan-disable-btn"
+            @click="handleDisableDesktopLan"
+          >
+            <span>立即关闭</span>
+          </button>
+        </div>
+      </div>
+
+      <div v-else class="storage-export-secondary-actions">
+        <button
+          type="button"
+          class="btn-primary btn-sm"
+          :disabled="desktopLanBusy"
+          data-testid="desktop-lan-enable-btn"
+          @click="handleEnableDesktopLan"
+        >
+          <span>{{ desktopLanBusy ? '正在开启…' : '开启手机局域网快传' }}</span>
+        </button>
+      </div>
+
+      <p v-if="desktopLanError" class="storage-feedback" data-tone="error" role="alert">
+        {{ desktopLanError }}
+      </p>
+    </div>
+    </template>
   </section>
 </template>

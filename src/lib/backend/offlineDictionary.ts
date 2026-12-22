@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import type { DictionaryLookupResult, DictionaryMeaning } from '../dictionary'
 
 export interface EcdictRow {
@@ -36,10 +36,55 @@ interface OfflineDictionaryPluginInterface {
   pickAndInstall(): Promise<OfflineDictionaryStatus>
   installFromBase64(options: { base64: string; fileName?: string }): Promise<OfflineDictionaryStatus>
   installFromPath(options: { path: string; fileName?: string }): Promise<OfflineDictionaryStatus>
+  downloadAndInstall(options: {
+    url: string
+    headers?: Record<string, string>
+    taskId?: string
+  }): Promise<OfflineDictionaryStatus>
+  cancelDownload(): Promise<{ cancelled: boolean }>
   remove(): Promise<{ removed: boolean; freedBytes: number }>
+  addListener(
+    eventName: 'dictionaryDownloadProgress',
+    listenerFunc: (event: { taskId: string; loadedBytes: number; totalBytes: number; percent: number }) => void,
+  ): Promise<PluginListenerHandle>
 }
 
 const OfflineDictionaryNative = registerPlugin<OfflineDictionaryPluginInterface>('OfflineDictionary')
+
+export async function downloadAndInstallOfflineDictionaryNative(
+  url: string,
+  headers?: Record<string, string>,
+  onProgress?: (ev: { loadedBytes: number; totalBytes: number; percent: number }) => void,
+): Promise<OfflineDictionaryStatus> {
+  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
+    throw new Error('一键同步离线词典仅在安卓客户端支持')
+  }
+  const taskId = `dict-${Date.now()}`
+  let listener: PluginListenerHandle | null = null
+  try {
+    if (onProgress) {
+      listener = await OfflineDictionaryNative.addListener('dictionaryDownloadProgress', ev => {
+        if (ev.taskId === taskId) {
+          onProgress({
+            loadedBytes: ev.loadedBytes,
+            totalBytes: ev.totalBytes,
+            percent: ev.percent,
+          })
+        }
+      })
+    }
+    return await OfflineDictionaryNative.downloadAndInstall({ url, headers, taskId })
+  } finally {
+    if (listener) {
+      await listener.remove().catch(() => {})
+    }
+  }
+}
+
+export async function cancelOfflineDictionaryDownloadNative(): Promise<void> {
+  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) return
+  await OfflineDictionaryNative.cancelDownload().catch(() => {})
+}
 
 function uint8ToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000

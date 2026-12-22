@@ -430,7 +430,7 @@ defineExpose({ open, close })
 
         <!-- Tab 3: Trash & Storage Paths -->
         <section v-else-if="tab === 'trash'" class="task-list-panel">
-          <StoragePathsCard />
+          <StoragePathsCard :sources="sources" @restored="emit('restored')" />
 
           <div class="trash-toolbar">
             <div class="trash-summary">
