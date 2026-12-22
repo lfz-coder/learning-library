@@ -262,10 +262,10 @@ test('ZIP import + FTS5 search + subtitle timestamp jump + notes + SM-2 review',
   assert.equal(submitRes.schedule.reps, 1)
   assert.equal(submitRes.schedule.intervalDays, 1)
 
-  // Verify M2–M4 desktop-only endpoints fail gently with UnsupportedFeatureError
+  // Verify desktop-only endpoints fail gently with UnsupportedFeatureError
   await assert.rejects(
-    () => router.handle('/api/import', 'POST', { source: sources[0] }),
-    err => err instanceof UnsupportedFeatureError && err.message.includes('后续版本'),
+    () => router.handle('/api/mcp/config', 'GET'),
+    err => err instanceof UnsupportedFeatureError && err.message.includes('桌面版'),
   )
 })
 

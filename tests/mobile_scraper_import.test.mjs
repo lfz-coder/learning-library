@@ -1,0 +1,546 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { strToU8 } from 'fflate'
+
+import { runMigrations } from '../src/lib/backend/migrations.ts'
+import { LocalBackendRouter } from '../src/lib/backend/localRouter.ts'
+import {
+  classifyBilibiliQualities,
+  evaluateQualityDecision,
+  extractBilibiliEpisodes,
+  parseBilibiliUrl,
+} from '../src/lib/backend/mobileVideoImport.ts'
+import { extractArticleFromHtml } from '../src/lib/backend/mobileWebImport.ts'
+
+class NodeSqliteExecutor {
+  constructor() {
+    this.db = new DatabaseSync(':memory:')
+    this.inTx = false
+  }
+  async execute(sql) {
+    this.db.exec(sql)
+  }
+  async run(sql, params = []) {
+    const res = this.db.prepare(sql).run(...params)
+    return {
+      changes: Number(res.changes ?? 0),
+      lastId: res.lastInsertRowid !== undefined ? Number(res.lastInsertRowid) : undefined,
+    }
+  }
+  async query(sql, params = []) {
+    return this.db.prepare(sql).all(...params)
+  }
+  async transaction(fn) {
+    if (this.inTx) return fn()
+    this.inTx = true
+    this.db.exec('BEGIN')
+    try {
+      const r = await fn()
+      this.db.exec('COMMIT')
+      return r
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    } finally {
+      this.inTx = false
+    }
+  }
+}
+
+class MemoryFileStore {
+  constructor() {
+    this.files = new Map()
+  }
+  async writeText(relPath, content) {
+    this.files.set(relPath, strToU8(content))
+  }
+  async writeBytes(relPath, data) {
+    this.files.set(relPath, new Uint8Array(data))
+  }
+  async readText(relPath) {
+    const buf = this.files.get(relPath)
+    return buf ? new TextDecoder().decode(buf) : null
+  }
+  async readBytes(relPath) {
+    return this.files.get(relPath) ?? null
+  }
+  async exists(relPath) {
+    return this.files.has(relPath)
+  }
+  async deletePath(relPath) {
+    for (const k of Array.from(this.files.keys())) {
+      if (k === relPath || k.startsWith(relPath + '/')) this.files.delete(k)
+    }
+  }
+  toPublicUrl(relPath) {
+    return `https://localhost/_capacitor_file_/content/${relPath}`
+  }
+}
+
+function makeMockBiliScraper(fs, state = {}) {
+  const calls = {
+    loginDialogs: 0,
+    foregroundStarts: 0,
+    foregroundStops: 0,
+    cancelledTasks: [],
+    muxCalls: [],
+    renderCalls: 0,
+  }
+  const cookies = { ...(state.cookies || {}) }
+
+  const scraper = {
+    calls,
+    cookies,
+    async getCookies() {
+      return {
+        cookieHeader: Object.entries(cookies)
+          .map(([k, v]) => `${k}=${v}`)
+          .join('; '),
+        cookies: { ...cookies },
+      }
+    },
+    async openLoginDialog(opts) {
+      calls.loginDialogs++
+      if (state.onLoginDialog) {
+        return state.onLoginDialog(opts, cookies)
+      }
+      // By default return cancelled so caller tests banner actions (confirm-login / fallback-quality / cancel)
+      return { confirmed: false, cancelled: true, cookieHeader: '', cookies: {} }
+    },
+    async httpGet(opts) {
+      if (state.onHttpGet) {
+        const custom = await state.onHttpGet(opts, cookies)
+        if (custom) return custom
+      }
+      const url = opts.url
+      if (url.includes('/x/web-interface/nav')) {
+        const loggedIn = Boolean(cookies.SESSDATA)
+        return {
+          status: 200,
+          finalUrl: url,
+          contentType: 'application/json',
+          bytes: 120,
+          body: JSON.stringify({
+            code: 0,
+            data: {
+              isLogin: loggedIn,
+              vipStatus: state.isVip ? 1 : 0,
+              uname: loggedIn ? 'tester' : '',
+            },
+          }),
+        }
+      }
+      if (url.includes('/x/web-interface/view')) {
+        return {
+          status: 200,
+          finalUrl: url,
+          contentType: 'application/json',
+          bytes: 300,
+          body: JSON.stringify({
+            code: 0,
+            data: {
+              bvid: 'BV1Ha4y1v7Kp',
+              aid: 123456,
+              cid: 1001,
+              title: '测试多P教程',
+              desc: '视频简介内容',
+              duration: 120,
+              pic: 'http://i0.hdslb.com/bfs/archive/cover.jpg',
+              owner: { name: 'UP主' },
+              pages: state.multiPart
+                ? [
+                    { page: 1, cid: 1001, part: '第一讲 基础', duration: 60 },
+                    { page: 2, cid: 1002, part: '第二讲 进阶', duration: 90 },
+                  ]
+                : [{ page: 1, cid: 1001, part: '正片', duration: 120 }],
+            },
+          }),
+        }
+      }
+      if (url.includes('/x/player/playurl')) {
+        const loggedIn = Boolean(cookies.SESSDATA)
+        const dashVideos = [
+          { id: 32, width: 854, height: 480, bandwidth: 900000, codecs: 'avc1.64001e', baseUrl: 'https://cdn.example/v480.m4s' },
+        ]
+        if (loggedIn) {
+          dashVideos.unshift({
+            id: 80,
+            width: 1920,
+            height: 1080,
+            bandwidth: 3200000,
+            codecs: 'avc1.640028',
+            baseUrl: 'https://cdn.example/v1080.m4s',
+          })
+        }
+        return {
+          status: 200,
+          finalUrl: url,
+          contentType: 'application/json',
+          bytes: 500,
+          body: JSON.stringify({
+            code: 0,
+            data: {
+              accept_quality: [120, 80, 64, 32, 16],
+              accept_description: ['4K 超清', '1080P 高清', '720P 高清', '480P 清晰', '360P 流畅'],
+              dash: {
+                video: dashVideos,
+                audio: [{ id: 30280, bandwidth: 128000, codecs: 'mp4a.40.2', baseUrl: 'https://cdn.example/a128.m4s' }],
+              },
+            },
+          }),
+        }
+      }
+      if (url.includes('/x/player/wbi/v2') || url.includes('/x/player/v2')) {
+        return {
+          status: 200,
+          finalUrl: url,
+          contentType: 'application/json',
+          bytes: 200,
+          body: JSON.stringify({
+            code: 0,
+            data: {
+              subtitle: {
+                subtitles: [
+                  { lan: 'zh-CN', lan_doc: '中文（简体）', subtitle_url: '//aisub.example/sub.json' },
+                ],
+              },
+            },
+          }),
+        }
+      }
+      if (url.includes('aisub.example/sub.json')) {
+        return {
+          status: 200,
+          finalUrl: url,
+          contentType: 'application/json',
+          bytes: 180,
+          body: JSON.stringify({
+            body: [
+              { from: 12.5, to: 16.0, content: '这里讲解反向传播的核心梯度公式' },
+              { from: 20.0, to: 24.5, content: '接下来演示代码实现' },
+            ],
+          }),
+        }
+      }
+      if (opts.responseType === 'file' && opts.destRelPath) {
+        const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4])
+        await fs.writeBytes(opts.destRelPath, fakePng)
+        return {
+          status: 200,
+          finalUrl: url,
+          contentType: 'image/png',
+          bytes: fakePng.byteLength,
+          relPath: opts.destRelPath,
+        }
+      }
+      return { status: 404, finalUrl: url, contentType: 'text/plain', bytes: 0, body: '' }
+    },
+    async renderPage(opts) {
+      calls.renderCalls++
+      if (state.onRenderPage) return state.onRenderPage(opts)
+      return {
+        title: '渲染页标题',
+        finalUrl: opts.url,
+        html: '<article><h1>渲染页标题</h1><p>这是一段通过静音 WebView 渲染出来的完整技术文章正文，字数超过六十个字符用于验证提取逻辑。</p></article>',
+      }
+    },
+    async downloadAndMuxMedia(opts) {
+      calls.muxCalls.push(opts)
+      if (state.onDownloadAndMux) {
+        return state.onDownloadAndMux(opts, fs)
+      }
+      const fakeMp4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+      await fs.writeBytes(opts.destRelPath, fakeMp4)
+      return { relPath: opts.destRelPath, bytes: fakeMp4.byteLength, muxed: Boolean(opts.audioUrl) }
+    },
+    async cancelTask({ taskId }) {
+      calls.cancelledTasks.push(taskId)
+      return { cancelled: true }
+    },
+    async startForeground() {
+      calls.foregroundStarts++
+    },
+    async updateForeground() {},
+    async stopForeground() {
+      calls.foregroundStops++
+    },
+  }
+  return scraper
+}
+
+test('bilibili url parsing, quality classification, episodes, and decision engine', () => {
+  assert.deepEqual(parseBilibiliUrl('https://www.bilibili.com/video/BV1Ha4y1v7Kp/?p=2'), {
+    bvid: 'BV1Ha4y1v7Kp',
+    aid: null,
+    page: 2,
+  })
+  assert.deepEqual(parseBilibiliUrl('https://example.com/article'), {
+    bvid: null,
+    aid: null,
+    page: 1,
+  })
+
+  const playurl = {
+    accept_quality: [120, 80, 64, 32, 16],
+    accept_description: ['4K 超清', '1080P 高清', '720P 高清', '480P 清晰', '360P 流畅'],
+    dash: {
+      video: [{ id: 32, width: 854, height: 480, bandwidth: 900000, codecs: 'avc1.64001e' }],
+      audio: [{ id: 30280, bandwidth: 128000, codecs: 'mp4a.40.2' }],
+    },
+  }
+
+  const anon = classifyBilibiliQualities(playurl, { durationSec: 100, loggedIn: false, isVip: false, muxerAvailable: true })
+  assert.equal(anon.maxAvailableQn, 32)
+  assert.equal(anon.recommendedQn, 32)
+  assert.equal(anon.qualities.find(q => q.qn === 80)?.access, 'login_required')
+  assert.equal(anon.qualities.find(q => q.qn === 120)?.access, 'vip_required')
+  assert.equal(anon.qualities.find(q => q.qn === 32)?.hasAudio, true)
+
+  const probeAnon = { supported: true, platform: 'bilibili', url: 'https://www.bilibili.com/video/BV1Ha4y1v7Kp/', loggedIn: false, isVip: false, ...anon }
+  const d1080 = evaluateQualityDecision(probeAnon, 80)
+  assert.equal(d1080.action, 'need_login')
+  assert.equal(d1080.actionHint, 'video_quality_login')
+  assert.equal(d1080.fallbackQn, 32)
+
+  const logged = classifyBilibiliQualities(playurl, { durationSec: 100, loggedIn: true, isVip: false, muxerAvailable: true })
+  const probeLogged = { supported: true, platform: 'bilibili', url: 'https://www.bilibili.com/video/BV1Ha4y1v7Kp/', loggedIn: true, isVip: false, ...logged }
+  assert.equal(evaluateQualityDecision(probeLogged, 80).action, 'download')
+  const d4k = evaluateQualityDecision(probeLogged, 120)
+  assert.equal(d4k.action, 'need_vip_or_downgrade')
+  assert.equal(d4k.actionHint, 'video_vip_downgrade')
+  assert.equal(d4k.fallbackQn, 80)
+
+  const epInfo = extractBilibiliEpisodes(
+    {
+      bvid: 'BV1Ha4y1v7Kp',
+      title: '多P课程',
+      pages: [
+        { page: 1, cid: 11, part: '导论', duration: 65 },
+        { page: 2, cid: 12, part: '实战', duration: 130 },
+      ],
+    },
+    { currentBvid: 'BV1Ha4y1v7Kp', currentPage: 2 },
+  )
+  assert.equal(epInfo.isMultiPart, true)
+  assert.equal(epInfo.episodes.length, 2)
+  assert.equal(epInfo.episodes[1].isCurrent, true)
+})
+
+test('probe-video + Bilibili login unlock + MediaMuxer + CC subtitle FTS5 search', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+  const scraper = makeMockBiliScraper(fs, {
+    multiPart: true,
+    onLoginDialog(_opts, cookies) {
+      // Simulate user logging in inside MutedLoginDialog and clicking "我已登录，继续"
+      cookies.SESSDATA = 'mock-sessdata-123'
+      return {
+        confirmed: true,
+        cancelled: false,
+        cookieHeader: 'SESSDATA=mock-sessdata-123',
+        cookies: { SESSDATA: 'mock-sessdata-123' },
+      }
+    },
+  })
+  const router = new LocalBackendRouter(db, fs, undefined, scraper)
+
+  // 1. Probe anonymous
+  const probe = await router.handle('/api/import/probe-video', 'POST', {
+    url: 'https://www.bilibili.com/video/BV1Ha4y1v7Kp/',
+  })
+  assert.equal(probe.supported, true)
+  assert.equal(probe.platform, 'bilibili')
+  assert.equal(probe.isMultiPart, true)
+  assert.equal(probe.episodes.length, 2)
+  assert.equal(probe.qualities.find(q => q.qn === 80)?.access, 'login_required')
+
+  // 2. Start import requesting 1080P (80) and both episodes
+  const now = new Date().toISOString()
+  const task = await router.handle('/api/import', 'POST', {
+    source: {
+      id: 'bili-src-1',
+      name: '测试多P教程',
+      homepage: 'https://www.bilibili.com/video/BV1Ha4y1v7Kp/',
+      description: '',
+      kind: 'course',
+      crawlPattern: '',
+      enabled: true,
+      videoQuality: '80',
+      selectedEpisodes: ['BV1Ha4y1v7Kp:p1', 'BV1Ha4y1v7Kp:p2'],
+      createdAt: now,
+      updatedAt: now,
+    },
+  })
+  const settled = await router.importQueue.waitForTask(task.id)
+  assert.equal(settled.status, 'succeeded')
+  assert.equal(scraper.calls.loginDialogs, 1)
+  assert.equal(scraper.calls.muxCalls.length, 2)
+  assert.equal(scraper.calls.muxCalls[0].videoUrl, 'https://cdn.example/v1080.m4s')
+  assert.equal(scraper.calls.muxCalls[0].audioUrl, 'https://cdn.example/a128.m4s')
+  assert.equal(scraper.calls.foregroundStarts, 1)
+  assert.equal(scraper.calls.foregroundStops, 1)
+
+  // 3. Verify 2 chapters imported and FTS5 hits subtitle cue text
+  const pages = await db.query('SELECT id, title FROM imported_pages WHERE source_id = ? ORDER BY catalog_order', ['bili-src-1'])
+  assert.equal(pages.length, 2)
+  assert.equal(pages[0].title, '第一讲 基础')
+  assert.equal(pages[1].title, '第二讲 进阶')
+
+  const searchRes = await router.handle('/api/search?q=' + encodeURIComponent('反向传播'), 'GET')
+  assert.ok(searchRes.items.length >= 1)
+  assert.equal(searchRes.items[0].sourceId, 'bili-src-1')
+  assert.ok(typeof searchRes.items[0].videoTimestamp === 'number' && searchRes.items[0].videoTimestamp >= 12)
+})
+
+test('Bilibili VIP quality fallback-quality downgrades cleanly and stops foreground service', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+  const scraper = makeMockBiliScraper(fs, {
+    cookies: { SESSDATA: 'non-vip-cookie' },
+    isVip: false,
+  })
+  const router = new LocalBackendRouter(db, fs, undefined, scraper)
+
+  const now = new Date().toISOString()
+  const task = await router.handle('/api/import', 'POST', {
+    source: {
+      id: 'bili-vip-1',
+      name: 'VIP画质降级测试',
+      homepage: 'https://www.bilibili.com/video/BV1Ha4y1v7Kp/',
+      description: '',
+      kind: 'course',
+      crawlPattern: '',
+      enabled: true,
+      videoQuality: '120', // 4K VIP
+      createdAt: now,
+      updatedAt: now,
+    },
+  })
+
+  // Wait briefly for task to hit waiting_login
+  for (let i = 0; i < 30; i++) {
+    const list = await router.handle('/api/import', 'GET')
+    if (list[0]?.status === 'waiting_login') break
+    await new Promise(r => setTimeout(r, 10))
+  }
+  const waiting = (await router.handle('/api/import', 'GET'))[0]
+  assert.equal(waiting.status, 'waiting_login')
+  assert.equal(waiting.actionHint, 'video_vip_downgrade')
+
+  // Trigger one-click downgrade
+  await router.handle(`/api/import/${encodeURIComponent(task.id)}/fallback-quality`, 'POST')
+  const settled = await router.importQueue.waitForTask(task.id)
+  assert.equal(settled.status, 'succeeded')
+  assert.equal(scraper.calls.muxCalls.length, 1)
+  assert.equal(scraper.calls.muxCalls[0].videoUrl, 'https://cdn.example/v1080.m4s')
+  assert.equal(scraper.calls.foregroundStops, 1)
+})
+
+test('webpage & CSDN article extraction, image rewrite, XSS sanitization, and login flow', async () => {
+  const rawCsdn = `
+    <html><head><title>深入理解 Transformer - CSDN博客</title></head>
+    <body>
+      <nav>导航栏</nav>
+      <div id="content_views" class="markdown_views">
+        <h1>深入理解 Transformer</h1>
+        <p>自注意力机制是 Transformer 架构的核心思想，能够并行建模长距离依赖关系，并在自然语言处理、计算机视觉与多模态学习任务中取得突破性效果。通过多头注意力与残差连接，模型能够高效捕捉全局语义上下文。</p>
+        <img data-src="https://img-blog.csdnimg.cn/diagram.png" alt="架构图" />
+        <script>alert('xss')</script>
+      </div>
+    </body></html>
+  `
+  const extracted = extractArticleFromHtml(rawCsdn, 'https://blog.csdn.net/demo/article/details/123')
+  assert.equal(extracted.title, '深入理解 Transformer')
+  assert.equal(extracted.needsLogin, false)
+  assert.equal(extracted.imageUrls.length, 1)
+  assert.ok(!extracted.html.includes('<script>'))
+
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+  const scraper = makeMockBiliScraper(fs, {
+    async onHttpGet(opts) {
+      if (opts.url === 'https://blog.csdn.net/demo/article/details/123') {
+        return { status: 200, finalUrl: opts.url, contentType: 'text/html', bytes: rawCsdn.length, body: rawCsdn }
+      }
+      return null
+    },
+  })
+  const router = new LocalBackendRouter(db, fs, undefined, scraper)
+  const now = new Date().toISOString()
+  const task = await router.handle('/api/import', 'POST', {
+    source: {
+      id: 'web-csdn-1',
+      name: 'CSDN 文章',
+      homepage: 'https://blog.csdn.net/demo/article/details/123',
+      description: '',
+      kind: 'website',
+      crawlPattern: '',
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+  })
+  const settled = await router.importQueue.waitForTask(task.id)
+  assert.equal(settled.status, 'succeeded')
+
+  const pages = await db.query('SELECT id, local_path FROM imported_pages WHERE source_id = ?', ['web-csdn-1'])
+  assert.equal(pages.length, 1)
+  const savedHtml = await fs.readText(`web-csdn-1/${pages[0].local_path}`)
+  assert.ok(savedHtml.includes('/content/web-csdn-1/assets/img-'))
+  assert.ok(!savedHtml.includes('https://img-blog.csdnimg.cn/diagram.png'))
+  assert.ok(!savedHtml.includes('<script>'))
+
+  const hit = await router.handle('/api/search?q=' + encodeURIComponent('自注意力机制'), 'GET')
+  assert.ok(hit.items.length >= 1)
+})
+
+test('cancel and failure roll back uncommitted assets, DB rows, and stop foreground service', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+
+  let releaseDownload
+  const downloadStarted = new Promise(resolve => {
+    releaseDownload = resolve
+  })
+
+  const scraper = makeMockBiliScraper(fs, {
+    async onDownloadAndMux(opts, memFs) {
+      // Simulate partial file written before failure/cancel
+      await memFs.writeBytes(opts.destRelPath, new Uint8Array([1, 2, 3]))
+      releaseDownload()
+      await new Promise(r => setTimeout(r, 80))
+      throw new Error('导入已取消')
+    },
+  })
+  const router = new LocalBackendRouter(db, fs, undefined, scraper)
+  const now = new Date().toISOString()
+  const task = await router.handle('/api/import', 'POST', {
+    source: {
+      id: 'bili-cancel-1',
+      name: '取消回滚测试',
+      homepage: 'https://www.bilibili.com/video/BV1Ha4y1v7Kp/',
+      description: '',
+      kind: 'course',
+      crawlPattern: '',
+      enabled: true,
+      videoQuality: '32',
+      createdAt: now,
+      updatedAt: now,
+    },
+  })
+
+  await downloadStarted
+  await router.handle(`/api/import/${encodeURIComponent(task.id)}`, 'DELETE')
+  const settled = await router.importQueue.waitForTask(task.id)
+  assert.equal(settled.status, 'cancelled')
+  assert.ok(scraper.calls.cancelledTasks.includes(task.id))
+  assert.equal(scraper.calls.foregroundStops, 1)
+  assert.equal(fs.files.size, 0)
+  const pages = await db.query('SELECT id FROM imported_pages WHERE source_id = ?', ['bili-cancel-1'])
+  assert.equal(pages.length, 0)
+})
