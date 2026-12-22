@@ -16,6 +16,7 @@ import {
   type SubtitleTrackItem,
 } from '../lib/subtitles'
 import { uploadMedia } from '../lib/noteStorage'
+import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import {
   buildVideoTimestampNoteMarkdown,
   captureVideoFrame,
@@ -145,6 +146,44 @@ const subtitleUploading = ref(false)
 const subtitleClearing = ref(false)
 const subtitleError = ref('')
 let subtitleAbortCtrl: AbortController | null = null
+
+const {
+  isMobileViewport,
+  sheetDragStyle: settingsDragStyle,
+  onHandlePointerDown: onSettingsSheetDrag,
+} = useBottomSheetDrag({
+  onClose: () => { settingsOpen.value = false },
+})
+
+const {
+  sheetDragStyle: noteDragStyle,
+  onHandlePointerDown: onNoteSheetDrag,
+} = useBottomSheetDrag({
+  onClose: () => closeNotePopover(),
+  disabled: () => noteSaving.value,
+})
+
+function onCloseMobileOverlay(event: Event) {
+  if (notePopoverOpen.value) {
+    event.preventDefault()
+    closeNotePopover()
+    return
+  }
+  if (settingsOpen.value) {
+    event.preventDefault()
+    settingsOpen.value = false
+    return
+  }
+  if (speedMenuOpen.value) {
+    event.preventDefault()
+    speedMenuOpen.value = false
+    return
+  }
+  if (volumeOpen.value) {
+    event.preventDefault()
+    volumeOpen.value = false
+  }
+}
 
 let hideTimer: number | undefined
 let feedbackTimer: number | undefined
@@ -1291,7 +1330,10 @@ function onFullscreenChange() {
 }
 
 function onDocumentClick(event: MouseEvent) {
-  const target = event.target as Node | null
+  const target = event.target as Element | null
+  if (target && typeof target.closest === 'function' && target.closest('.ll-vp-settings-panel, .ll-vp-note-popover')) {
+    return
+  }
   if (!playerEl.value || !target || !playerEl.value.contains(target)) {
     speedMenuOpen.value = false
     settingsOpen.value = false
@@ -1307,6 +1349,7 @@ onMounted(() => {
   document.addEventListener('fullscreenchange', onFullscreenChange)
   document.addEventListener('click', onDocumentClick)
   window.addEventListener(VIDEO_SEEK_EVENT, onVideoSeekEvent)
+  window.addEventListener('ll:close-mobile-overlay', onCloseMobileOverlay)
   if (activeTrack.value) {
     void loadTrackCues(activeTrack.value)
   }
@@ -1326,6 +1369,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   document.removeEventListener('click', onDocumentClick)
   window.removeEventListener(VIDEO_SEEK_EVENT, onVideoSeekEvent)
+  window.removeEventListener('ll:close-mobile-overlay', onCloseMobileOverlay)
   const el = videoEl.value
   if (el) {
     try {
@@ -1701,16 +1745,26 @@ onBeforeUnmount(() => {
                 </svg>
               </button>
 
-              <div
-                v-if="notePopoverOpen"
-                class="ll-vp-note-popover"
-                data-testid="video-note-popover"
-                role="dialog"
-                aria-label="记录视频时间戳笔记"
-                @click.stop
-                @keydown="onNoteKeydown"
-              >
-                <div class="ll-vp-note-head">
+              <Teleport to="body" :disabled="!isMobileViewport">
+                <div
+                  v-if="notePopoverOpen"
+                  class="ll-vp-sheet-backdrop"
+                  @click.stop="closeNotePopover"
+                />
+                <div
+                  v-if="notePopoverOpen"
+                  class="ll-vp-note-popover"
+                  :style="noteDragStyle"
+                  data-testid="video-note-popover"
+                  role="dialog"
+                  aria-label="记录视频时间戳笔记"
+                  @click.stop
+                  @keydown="onNoteKeydown"
+                >
+                <div class="mobile-sheet-grabber-wrap" @pointerdown="onNoteSheetDrag">
+                  <span class="mobile-sheet-grabber" aria-hidden="true" />
+                </div>
+                <div class="ll-vp-note-head" @pointerdown="onNoteSheetDrag">
                   <span class="ll-vp-note-ts">
                     <span class="ll-ts-icon" aria-hidden="true">▶</span>
                     <span>{{ noteTimestampBadge }}</span>
@@ -1802,7 +1856,8 @@ onBeforeUnmount(() => {
                     {{ noteSaving ? '保存中…' : '保存到笔记' }}
                   </button>
                 </div>
-              </div>
+                </div>
+              </Teleport>
             </div>
 
             <button
@@ -1892,15 +1947,25 @@ onBeforeUnmount(() => {
                 <span v-if="hasCustomSettings" class="ll-vp-settings-dot" aria-hidden="true" />
               </button>
 
-              <div
-                v-if="settingsOpen"
-                class="ll-vp-settings-panel"
-                data-testid="video-settings-panel"
-                role="dialog"
-                aria-label="播放设置"
-                @click.stop
-              >
-                <div class="ll-vp-settings-head">
+              <Teleport to="body" :disabled="!isMobileViewport">
+                <div
+                  v-if="settingsOpen"
+                  class="ll-vp-sheet-backdrop"
+                  @click.stop="settingsOpen = false"
+                />
+                <div
+                  v-if="settingsOpen"
+                  class="ll-vp-settings-panel"
+                  :style="settingsDragStyle"
+                  data-testid="video-settings-panel"
+                  role="dialog"
+                  aria-label="播放设置"
+                  @click.stop
+                >
+                <div class="mobile-sheet-grabber-wrap" @pointerdown="onSettingsSheetDrag">
+                  <span class="mobile-sheet-grabber" aria-hidden="true" />
+                </div>
+                <div class="ll-vp-settings-head" @pointerdown="onSettingsSheetDrag">
                   <span class="ll-vp-settings-title">播放设置</span>
                   <div class="ll-vp-settings-head-actions">
                     <button
@@ -2189,7 +2254,8 @@ onBeforeUnmount(() => {
                     </label>
                   </div>
                 </div>
-              </div>
+                </div>
+              </Teleport>
             </div>
 
             <button
@@ -2229,6 +2295,81 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Mobile Portrait Minimal Quick-Action Capsule Dock (hidden on desktop & fullscreen) -->
+    <div
+      v-if="!isFullscreen"
+      class="ll-vp-mobile-dock"
+      data-testid="video-mobile-dock"
+      role="toolbar"
+      aria-label="视频学习快捷操作"
+      @click.stop
+    >
+      <button
+        v-if="canSaveNotes"
+        type="button"
+        class="ll-vp-dock-pill"
+        :class="{ 'is-active': notePopoverOpen }"
+        data-testid="video-mobile-note-btn"
+        @click="notePopoverOpen ? closeNotePopover() : void openNotePopover(false)"
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+        </svg>
+        <span>记笔记</span>
+      </button>
+
+      <button
+        v-if="canSaveNotes"
+        type="button"
+        class="ll-vp-dock-pill"
+        :disabled="capturingFrame"
+        data-testid="video-mobile-capture-btn"
+        @click="void openNotePopover(true)"
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+          <circle cx="12" cy="13" r="4" />
+        </svg>
+        <span>截帧</span>
+      </button>
+
+      <button
+        type="button"
+        class="ll-vp-dock-pill"
+        :class="{ 'is-active': abLoop.active, 'is-pending': abLoop.a !== null && !abLoop.active }"
+        data-testid="video-mobile-ab-btn"
+        @click="handleAbStep"
+      >
+        <span>{{ abLoop.active ? 'A-B 循环中' : abLoop.a !== null ? '设终点 B' : 'A-B 循环' }}</span>
+      </button>
+
+      <button
+        v-if="localTracks.length > 0 || canManageSubtitles"
+        type="button"
+        class="ll-vp-dock-pill"
+        :class="{ 'is-active': transcriptOpen || (subtitlesEnabled && hasSubtitles) }"
+        data-testid="video-mobile-transcript-btn"
+        @click="toggleTranscriptPanel"
+      >
+        <span>字幕/逐字稿</span>
+      </button>
+
+      <button
+        type="button"
+        class="ll-vp-dock-pill"
+        :class="{ 'is-active': settingsOpen || hasCustomSettings }"
+        data-testid="video-mobile-settings-btn"
+        @click="toggleSettingsPanel"
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+        <span>画面设置</span>
+      </button>
     </div>
 
     <!-- Hidden subtitle file input -->
