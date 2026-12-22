@@ -268,3 +268,112 @@ test('ZIP import + FTS5 search + subtitle timestamp jump + notes + SM-2 review',
     err => err instanceof UnsupportedFeatureError && err.message.includes('后续版本'),
   )
 })
+
+function buildPackage({ withNewChapter = false } = {}) {
+  const fm = (title, pageId) => ['---', `title: "${title}"`, 'source: "线代"', 'source_id: "linalg-book"', `page_id: "${pageId}"`, 'progress: 10%', '---', '']
+  const files = {
+    'README.md': strToU8(['# 线代', '', '## 目录', '', '- [第一章](01-a.md)', ...(withNewChapter ? ['- [第二章](02-b.md)'] : [])].join('\n')),
+    '01-a.md': strToU8([...fm('第一章', 'ch-a'), '# 第一章', '', '向量空间的定义。', '', '---', '', '## 我的学习笔记', '', '桌面端笔记'].join('\n')),
+  }
+  if (withNewChapter) files['02-b.md'] = strToU8([...fm('第二章', 'ch-b'), '# 第二章', '', '特征值分解。'].join('\n'))
+  return zipSync(files)
+}
+
+test('re-import updates the same source in place and keeps notes written on the phone', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  const first = await router.importZip(buildPackage(), 'linalg.zip')
+  assert.equal(first.sourceId, 'linalg-book')
+
+  // Reader edits on the phone after the first import.
+  await router.handle('/api/library/linalg-book/chapters/ch-a/state', 'PUT', { note: '手机上写的新笔记', progress: 80 })
+  await router.handle('/api/sources/linalg-book/group', 'PUT', { groupId: null })
+  await router.handle('/api/sources/linalg-book/pin', 'PUT', { pinned: true })
+
+  const second = await router.importZip(buildPackage({ withNewChapter: true }), 'linalg-v2.zip')
+  assert.equal(second.sourceId, 'linalg-book')
+
+  const sources = await router.handle('/api/sources', 'GET')
+  assert.equal(sources.length, 1, 're-import must not duplicate the source')
+  assert.equal(sources[0].pinned, true, 'shelf state survives re-import')
+
+  const catalog = await router.handle('/api/library/linalg-book/chapters', 'GET')
+  assert.deepEqual(catalog.pages.map(p => p.id), ['ch-a', 'ch-b'])
+
+  const state = await router.handle('/api/library/linalg-book/chapters/ch-a/state', 'GET')
+  assert.equal(state.state.note, '手机上写的新笔记')
+  assert.equal(state.state.progress, 80)
+
+  const hit = await router.handle('/api/search?q=' + encodeURIComponent('手机上写'), 'GET')
+  assert.equal(hit.counts.page_note, 1)
+  const stale = await router.handle('/api/search?q=' + encodeURIComponent('桌面端笔记'), 'GET')
+  assert.equal(stale.counts.page_note, 0, 'index reflects the stored (phone) note, not the package copy')
+  const newChapter = await router.handle('/api/search?q=' + encodeURIComponent('特征值'), 'GET')
+  assert.equal(newChapter.counts.chapter, 1)
+})
+
+test('desktop backup ZIP restores manifest sources, edits, annotations, vocabulary and search', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  const now = '2026-12-01T00:00:00+00:00'
+  const backup = {
+    formatVersion: 2,
+    sources: [{ id: 'book-1', name: '深度学习', homepage: '', description: '', kind: 'book', crawlPattern: '', enabled: true, createdAt: now, updatedAt: now, pinned: true }],
+    importedPages: [],
+    chapterEdits: [{ source_id: 'book-1', id: 'p2', title: '第二节（已编辑）', parent_id: null, body: '<p>反向传播的个人改写</p>', deleted: 0, revision: 3, sort_order: null, deleted_at: null, explicit_parent: 0 }],
+    readingStates: [{ source_id: 'book-1', page_id: 'p1', note: '要复习', progress: 50, bookmarked: 1, review_flag: 1, plan_json: '[]' }],
+    notes: [{ id: 'n1', source_id: 'book-1', page_id: 'p1', page_title: '第一节', quote: '梯度', content: '重点', created_at: now, updated_at: now,
+      anchor: JSON.stringify({ start: 3, exact: '梯度', prefix: '', suffix: '' }), color: 'sky', style: 'underline', tags: JSON.stringify(['考点']), cloze: 1 }],
+    vocabulary: [{ id: 'v1', word: 'Tensor', word_lower: 'tensor', phonetic: '', meanings_json: '[{"pos":"n.","text":"张量"}]', tags_json: '[]', lemma: null, lemma_hint: null,
+      source_id: 'book-1', page_id: 'p1', page_title: '第一节', context_snippet: '', note: '', lookup_count: 2, mastered: 0, created_at: now, updated_at: now }],
+    reviewSchedules: [{ item_type: 'vocab', item_id: 'v1', source_id: 'book-1', interval_days: 3, ease_factor: 2.6, reps: 2, lapses: 0, due_at: '2099-01-01T00:00:00+00:00', last_reviewed_at: now, last_rating: 'good', updated_at: now }],
+  }
+  const manifest = { sourceId: 'book-1', pages: [
+    { id: 'p1', title: '第一节', parent_id: null, local_path: 'pages/p1.html', order: 0 },
+    { id: 'p2', title: '第二节', parent_id: null, local_path: 'pages/p2.html', order: 1 },
+  ] }
+  const zipBytes = zipSync({
+    'backup.json': strToU8(JSON.stringify(backup)),
+    'content/book-1/manifest.json': strToU8(JSON.stringify(manifest)),
+    'content/book-1/pages/p1.html': strToU8('<p>梯度下降是优化方法</p>'),
+    'content/book-1/pages/p2.html': strToU8('<p>原始第二节</p>'),
+  })
+
+  const summary = await router.importZip(zipBytes, 'learning-library-backup.zip')
+  assert.equal(summary.format, 'backup-zip')
+  assert.equal(summary.pagesImported, 2)
+
+  const catalog = await router.handle('/api/library/book-1/chapters', 'GET')
+  assert.deepEqual(catalog.pages.map(p => p.title), ['第一节', '第二节（已编辑）'])
+  const edited = await router.handle('/api/library/book-1/chapters/p2', 'GET')
+  assert.ok(edited.body.includes('个人改写'))
+
+  const notes = await router.handle('/api/notes?sourceId=book-1&pageId=p1', 'GET')
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].anchor.exact, '梯度', 'desktop `anchor` column is restored')
+  assert.deepEqual(notes[0].tags, ['考点'], 'desktop `tags` column is restored')
+  assert.equal(notes[0].color, 'sky')
+
+  const vocab = await router.handle('/api/vocabulary', 'GET')
+  assert.equal(vocab.total, 1)
+  assert.equal(vocab.items[0].schedule.reps, 2, 'review schedule is restored')
+
+  const bodyHit = await router.handle('/api/search?q=' + encodeURIComponent('梯度下降'), 'GET')
+  assert.ok(bodyHit.items.some(i => i.docType === 'chapter' && i.pageId === 'p1'), 'manifest chapters are indexed')
+  const editHit = await router.handle('/api/search?q=' + encodeURIComponent('个人改写'), 'GET')
+  assert.ok(editHit.items.some(i => i.pageId === 'p2'), 'edited chapter body is indexed')
+})
+
+test('oversized packages are rejected before unzipping', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, new MemoryFileStore())
+  const fake = { byteLength: 1024 * 1024 * 1024 + 1 }
+  await assert.rejects(() => router.importZip(fake, 'huge.zip'), /超过 1 GB/)
+})

@@ -31,11 +31,11 @@ export class CapacitorFileStore implements FileStore {
   private contentRootUri = ''
 
   async init(): Promise<void> {
-    await Filesystem.mkdir({
-      path: CONTENT_DIR,
-      directory: Directory.Data,
-      recursive: true,
-    }).catch(() => undefined)
+    // stat first: mkdir on an existing dir rejects, which logs a misleading console error every launch.
+    const exists = await Filesystem.stat({ path: CONTENT_DIR, directory: Directory.Data }).then(() => true, () => false)
+    if (!exists) {
+      await Filesystem.mkdir({ path: CONTENT_DIR, directory: Directory.Data, recursive: true })
+    }
     const { uri } = await Filesystem.getUri({
       path: CONTENT_DIR,
       directory: Directory.Data,
@@ -58,12 +58,23 @@ export class CapacitorFileStore implements FileStore {
   }
 
   async writeBytes(relPath: string, data: Uint8Array): Promise<void> {
+    // Videos can be hundreds of MB: one base64 string that size would blow the WebView heap
+    // and the bridge message limit, so stream it to disk in bounded chunks.
+    const CHUNK = 3 * 1024 * 1024
+    const path = this.fullPath(relPath)
     await Filesystem.writeFile({
-      path: this.fullPath(relPath),
-      data: uint8ToBase64(data),
+      path,
+      data: uint8ToBase64(data.subarray(0, CHUNK)),
       directory: Directory.Data,
       recursive: true,
     })
+    for (let offset = CHUNK; offset < data.length; offset += CHUNK) {
+      await Filesystem.appendFile({
+        path,
+        data: uint8ToBase64(data.subarray(offset, offset + CHUNK)),
+        directory: Directory.Data,
+      })
+    }
   }
 
   async readText(relPath: string): Promise<string | null> {
@@ -108,16 +119,13 @@ export class CapacitorFileStore implements FileStore {
 
   async deletePath(relPath: string): Promise<void> {
     const path = this.fullPath(relPath)
-    await Filesystem.rmdir({
-      path,
-      directory: Directory.Data,
-      recursive: true,
-    }).catch(async () => {
-      await Filesystem.deleteFile({
-        path,
-        directory: Directory.Data,
-      }).catch(() => undefined)
-    })
+    const info = await Filesystem.stat({ path, directory: Directory.Data }).catch(() => null)
+    if (!info) return
+    if (info.type === 'directory') {
+      await Filesystem.rmdir({ path, directory: Directory.Data, recursive: true })
+    } else {
+      await Filesystem.deleteFile({ path, directory: Directory.Data })
+    }
   }
 
   toPublicUrl(relPath: string): string {

@@ -17,7 +17,8 @@ import type { SearchDocType, SearchHit, SearchResponse, SearchStatus } from '../
 import { computePlanProgress } from '../learningPlan'
 import { normalizeColor, normalizeStyle, normalizeTags } from '../noteMeta'
 import { parseVttClient, type SubtitleCue } from '../subtitles'
-import { buildFtsQuery, buildSnippet, extractQueryTerms, extractSearchableText, formatDisplayTimestamp, tokenizeForFts } from './fts'
+import { buildFtsQuery, buildSnippet, extractQueryTerms, formatDisplayTimestamp } from './fts'
+import { deleteSearchDoc, deleteSearchDocsBySource, indexChapter, upsertSearchDoc } from './searchIndex'
 import { computeNextSchedule, defaultSchedule } from './sm2'
 import { importOfflinePackageZip, type ZipImportSummary } from './zipImport'
 import { UnsupportedFeatureError, type FileStore, type SqlExecutor } from './types'
@@ -275,9 +276,20 @@ export class LocalBackendRouter {
         return { requests: 0, pages: 0, assets: 0, errors: 0, warnings: 0, workers: 0, queueDepth: 0, tasks: 0 }
       }
       if (path === '/api/diagnostics') return []
-      if (path === '/api/convert/formats') return { sources: [], targets: {}, pandoc: false }
+      if (path === '/api/convert/formats') return { enabled: false, sources: [], ingestTargets: [], downloadTargets: [] }
       if (path === '/api/storage/paths') {
-        return { dataDir: 'App 私有目录', contentDir: 'App 私有目录/content', exportDir: '', isDefaultExportDir: true }
+        const dir = (path: string) => ({ path, source: 'default' as const, envVar: '', sizeBytes: 0, exists: true })
+        return {
+          dataDir: dir('App 私有目录（手机本地）'),
+          contentDir: dir('App 私有目录/content'),
+          defaultExportDir: '',
+          defaultExportDirValid: false,
+          defaultExportDirError: '',
+          exportMode: 'browser',
+          platform: 'android',
+          canOpenInFinder: false,
+          suggestedExportDirs: [],
+        }
       }
       if (path === '/api/storage/orphans') {
         return {
@@ -290,7 +302,7 @@ export class LocalBackendRouter {
         }
       }
       if (path === '/api/mcp/config') {
-        return { enabled: false, url: '', token: '', mode: 'disabled' }
+        throw new UnsupportedFeatureError('MCP 服务仅在桌面版提供')
       }
       if (path === '/api/dictionary/lookup') {
         throw new UnsupportedFeatureError('离线词典功能将在后续版本提供，可手动添加生词')
@@ -390,7 +402,7 @@ export class LocalBackendRouter {
 
   private async purgeSource(id: string): Promise<{ id: string; freedBytes: number }> {
     await this.db.transaction(async () => {
-      await this.deleteSearchDocsBySource(id)
+      await deleteSearchDocsBySource(this.db, id)
       await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [id])
       await this.db.run('DELETE FROM chapter_edits WHERE source_id = ?', [id])
       await this.db.run('DELETE FROM imported_pages WHERE source_id = ?', [id])
@@ -666,8 +678,8 @@ export class LocalBackendRouter {
 
   private async purgeChapter(sourceId: string, pageId: string): Promise<{ id: string; sourceId: string; freedBytes: number }> {
     await this.db.transaction(async () => {
-      await this.deleteSearchDoc(`chapter:${sourceId}:${pageId}`)
-      await this.deleteSearchDoc(`page_note:${sourceId}:${pageId}`)
+      await deleteSearchDoc(this.db, `chapter:${sourceId}:${pageId}`)
+      await deleteSearchDoc(this.db, `page_note:${sourceId}:${pageId}`)
       await this.db.run('DELETE FROM chapter_edits WHERE source_id = ? AND id = ?', [sourceId, pageId])
       await this.db.run('DELETE FROM imported_pages WHERE source_id = ? AND id = ?', [sourceId, pageId])
       await this.db.run('DELETE FROM reading_states WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
@@ -760,7 +772,7 @@ export class LocalBackendRouter {
       const { pages } = await this.listChapters(sourceId)
       const page = pages.find(p => p.id === pageId)
       if (nextNote.trim()) {
-        await this.upsertSearchDoc({
+        await upsertSearchDoc(this.db, {
           docKey: `page_note:${sourceId}:${pageId}`,
           docType: 'page_note',
           sourceId,
@@ -772,7 +784,7 @@ export class LocalBackendRouter {
           now,
         })
       } else {
-        await this.deleteSearchDoc(`page_note:${sourceId}:${pageId}`)
+        await deleteSearchDoc(this.db, `page_note:${sourceId}:${pageId}`)
       }
     }
 
@@ -878,7 +890,7 @@ export class LocalBackendRouter {
       [id, sourceId, pageId, pageTitle, quote, content, anchorJson, color, style, JSON.stringify(tags), cloze ? 1 : 0, createdAt, now],
     )
 
-    await this.upsertSearchDoc({
+    await upsertSearchDoc(this.db, {
       docKey: `note:${id}`,
       docType: 'note',
       sourceId,
@@ -917,7 +929,7 @@ export class LocalBackendRouter {
   private async deleteNote(id: string): Promise<{ deleted: boolean }> {
     await this.db.run('DELETE FROM notes WHERE id = ?', [id])
     await this.db.run("DELETE FROM review_schedules WHERE item_type = 'cloze' AND item_id = ?", [id])
-    await this.deleteSearchDoc(`note:${id}`)
+    await deleteSearchDoc(this.db, `note:${id}`)
     return { deleted: true }
   }
 
@@ -980,84 +992,7 @@ export class LocalBackendRouter {
   // ==================== Full-Text Search (FTS5 + Subtitles) ====================
 
   private async reindexChapter(sourceId: string, pageId: string, title: string, html: string): Promise<void> {
-    const now = utcNow()
-    const plain = extractSearchableText(html)
-    const subRows = await this.db.query<{ cues_json: string }>(
-      'SELECT cues_json FROM chapter_subtitles WHERE source_id = ? AND page_id = ?',
-      [sourceId, pageId],
-    )
-    const subTexts: string[] = []
-    for (const sr of subRows) {
-      const cues = safeJsonParse<SubtitleCue[]>(sr.cues_json, [])
-      for (const c of cues) subTexts.push(c.text)
-    }
-    const rawBody = subTexts.length ? `${plain}\n${subTexts.join(' ')}` : plain
-    await this.upsertSearchDoc({
-      docKey: `chapter:${sourceId}:${pageId}`,
-      docType: 'chapter',
-      sourceId,
-      pageId,
-      itemId: null,
-      rawTitle: title,
-      rawBody,
-      meta: { pageType: 'article' },
-      now,
-    })
-  }
-
-  private async upsertSearchDoc(params: {
-    docKey: string
-    docType: SearchDocType
-    sourceId: string
-    pageId: string
-    itemId: string | null
-    rawTitle: string
-    rawBody: string
-    meta: Record<string, unknown>
-    now: string
-  }): Promise<void> {
-    const tokTitle = tokenizeForFts(params.rawTitle)
-    const tokBody = tokenizeForFts(params.rawBody)
-    const existing = await this.db.query<{ rowid_id: number }>(
-      'SELECT rowid_id FROM search_docs WHERE doc_key = ?',
-      [params.docKey],
-    )
-    if (existing.length) {
-      const rowid = Number(existing[0].rowid_id)
-      await this.db.run('DELETE FROM search_fts WHERE rowid = ?', [rowid])
-      await this.db.run(
-        `UPDATE search_docs SET doc_type=?, source_id=?, page_id=?, item_id=?, title=?, body=?, raw_title=?, raw_body=?, meta_json=?, updated_at=?
-         WHERE rowid_id=?`,
-        [params.docType, params.sourceId, params.pageId, params.itemId, tokTitle, tokBody, params.rawTitle, params.rawBody, JSON.stringify(params.meta), params.now, rowid],
-      )
-      await this.db.run('INSERT INTO search_fts(rowid, title, body) VALUES (?, ?, ?)', [rowid, tokTitle, tokBody])
-    } else {
-      const res = await this.db.run(
-        `INSERT INTO search_docs(doc_key, doc_type, source_id, page_id, item_id, title, body, raw_title, raw_body, meta_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [params.docKey, params.docType, params.sourceId, params.pageId, params.itemId, tokTitle, tokBody, params.rawTitle, params.rawBody, JSON.stringify(params.meta), params.now],
-      )
-      const rowid = res.lastId ?? Number((await this.db.query<{ rowid_id: number }>('SELECT rowid_id FROM search_docs WHERE doc_key = ?', [params.docKey]))[0]?.rowid_id)
-      if (rowid) {
-        await this.db.run('INSERT INTO search_fts(rowid, title, body) VALUES (?, ?, ?)', [rowid, tokTitle, tokBody])
-      }
-    }
-  }
-
-  private async deleteSearchDoc(docKey: string): Promise<void> {
-    const existing = await this.db.query<{ rowid_id: number }>('SELECT rowid_id FROM search_docs WHERE doc_key = ?', [docKey])
-    for (const r of existing) {
-      await this.db.run('DELETE FROM search_fts WHERE rowid = ?', [Number(r.rowid_id)])
-    }
-    await this.db.run('DELETE FROM search_docs WHERE doc_key = ?', [docKey])
-  }
-
-  private async deleteSearchDocsBySource(sourceId: string): Promise<void> {
-    const existing = await this.db.query<{ rowid_id: number }>('SELECT rowid_id FROM search_docs WHERE source_id = ?', [sourceId])
-    for (const r of existing) {
-      await this.db.run('DELETE FROM search_fts WHERE rowid = ?', [Number(r.rowid_id)])
-    }
-    await this.db.run('DELETE FROM search_docs WHERE source_id = ?', [sourceId])
+    await indexChapter(this.db, { sourceId, pageId, title, html, now: utcNow() })
   }
 
   private async searchStatus(): Promise<SearchStatus> {

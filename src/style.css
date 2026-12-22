@@ -13932,8 +13932,10 @@ aside.dict-card {
 
 /* ==================== Android Safe Area & Local Welcome Card ==================== */
 .reading-app {
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  /* Android 15+ enforces edge-to-edge for targetSdk 35+; some WebViews report env() as 0 there,
+     so also honour the --safe-area-inset-* variables Capacitor's SystemBars injects. */
+  padding-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
 }
 
 @media (max-width: 640px) {

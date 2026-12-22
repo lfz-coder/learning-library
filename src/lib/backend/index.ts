@@ -37,6 +37,10 @@ export async function getLocalBackend(): Promise<LocalBackendRouter> {
       localFsInstance = fs
       return new LocalBackendRouter(db, fs)
     })()
+    // A transient failure (e.g. storage busy on first launch) must not poison every later call.
+    localRouterPromise.catch(() => {
+      localRouterPromise = null
+    })
   }
   return localRouterPromise
 }

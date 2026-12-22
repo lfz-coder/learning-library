@@ -1800,10 +1800,13 @@ onMounted(() => {
 
     let backHandle: { remove: () => Promise<void> } | null = null
     void CapacitorApp.addListener('backButton', () => {
-      // 1. Close topmost dialog / overlay / sheet
-      const openDialog = document.querySelector<HTMLDialogElement>('dialog[open]')
+      // 1. Close the topmost dialog the same way Esc would: fire `cancel` first so dialogs that
+      // own a pending promise (e.g. ConfirmDialog resolves false) settle instead of hanging.
+      const openDialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
+      const openDialog = openDialogs[openDialogs.length - 1]
       if (openDialog) {
-        openDialog.close()
+        const cancel = new Event('cancel', { cancelable: true })
+        if (openDialog.dispatchEvent(cancel)) openDialog.close()
         return
       }
       if (paletteOpen.value) {

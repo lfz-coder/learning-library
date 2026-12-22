@@ -7,6 +7,9 @@ if (signingPropsFile.exists()) {
     signingPropsFile.withInputStream { signingProps.load(it) }
     hasReleaseSigning = signingProps.getProperty('storeFile') && file(signingProps.getProperty('storeFile')).exists()
 }
+if (!hasReleaseSigning) {
+    logger.warn("[learning-library] Release signing config not found at ${signingPropsFile}; assembleRelease will produce an UNSIGNED APK that cannot upgrade existing installs.")
+}
 
 def resolvedVersionCode = (project.findProperty('androidVersionCode') ?: 1) as Integer
 def resolvedVersionName = (project.findProperty('androidVersionName') ?: '0.1.0') as String

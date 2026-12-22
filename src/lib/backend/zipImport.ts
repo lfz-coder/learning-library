@@ -1,7 +1,7 @@
 import { unzipSync, strFromU8 } from 'fflate'
 import { renderMarkdownToHtml } from '../markdown'
 import { parseVttClient } from '../subtitles'
-import { extractSearchableText, tokenizeForFts } from './fts'
+import { reindexSource } from './searchIndex'
 import type { FileStore, SqlExecutor } from './types'
 import type { ContentPage, NoteColor, NoteStyle, SourceConfig } from '../../types/library'
 
@@ -204,6 +204,7 @@ function splitExportedNotesSection(bodyMd: string): {
  * raw HTML <video> / <audio> / <source> / <track> blocks verbatim.
  */
 function fallbackMarkdownToHtml(md: string): string {
+  // Only used by Node unit tests (no DOM for DOMPurify); the app always uses renderMarkdownToHtml.
   return md
     .split(/\n{2,}/)
     .map(block => {
@@ -227,10 +228,21 @@ function markdownWithMediaToHtml(md: string): string {
   })
   let html = typeof document !== 'undefined' ? renderMarkdownToHtml(placeholderMd) : fallbackMarkdownToHtml(placeholderMd)
   for (let i = 0; i < mediaBlocks.length; i++) {
-    html = html.replace(`<p>__LL_MEDIA_BLOCK_${i}__</p>`, mediaBlocks[i])
-    html = html.replace(`__LL_MEDIA_BLOCK_${i}__`, mediaBlocks[i])
+    // Function replacements: media HTML may legitimately contain "$" sequences.
+    const block = mediaBlocks[i]
+    html = html.replace(`<p>__LL_MEDIA_BLOCK_${i}__</p>`, () => block)
+    html = html.replace(`__LL_MEDIA_BLOCK_${i}__`, () => block)
   }
   return html
+}
+
+function decodeAttr(value: string): string {
+  return value
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
 }
 
 function extractTrackPathsFromHtml(html: string): Array<{ relPath: string; label: string; srclang: string }> {
@@ -241,87 +253,28 @@ function extractTrackPathsFromHtml(html: string): Array<{ relPath: string; label
     const attrs = m[1]
     const srcMatch = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i)
     if (!srcMatch) continue
-    const rawSrc = srcMatch[1]
+    const rawSrc = decodeAttr(srcMatch[1])
     const assetsIdx = rawSrc.indexOf('assets/')
     if (assetsIdx < 0) continue
-    const relPath = rawSrc.slice(assetsIdx)
     const labelMatch = attrs.match(/\blabel\s*=\s*["']([^"']+)["']/i)
     const langMatch = attrs.match(/\bsrclang\s*=\s*["']([^"']+)["']/i)
     tracks.push({
-      relPath,
-      label: labelMatch?.[1] || '字幕',
-      srclang: langMatch?.[1] || 'zh',
+      relPath: rawSrc.slice(assetsIdx),
+      label: labelMatch ? decodeAttr(labelMatch[1]) : '字幕',
+      srclang: langMatch ? decodeAttr(langMatch[1]) : 'zh',
     })
   }
   return tracks
 }
 
-async function upsertSearchDoc(
-  db: SqlExecutor,
-  params: {
-    docKey: string
-    docType: 'chapter' | 'note' | 'page_note'
-    sourceId: string
-    pageId: string
-    itemId: string | null
-    rawTitle: string
-    rawBody: string
-    meta: Record<string, unknown>
-    now: string
-  },
-): Promise<void> {
-  const tokTitle = tokenizeForFts(params.rawTitle)
-  const tokBody = tokenizeForFts(params.rawBody)
-  const existing = await db.query<{ rowid_id: number }>(
-    'SELECT rowid_id FROM search_docs WHERE doc_key = ?',
-    [params.docKey],
-  )
-  if (existing.length) {
-    const rowid = Number(existing[0].rowid_id)
-    await db.run('DELETE FROM search_fts WHERE rowid = ?', [rowid])
-    await db.run(
-      `UPDATE search_docs
-       SET doc_type=?, source_id=?, page_id=?, item_id=?, title=?, body=?, raw_title=?, raw_body=?, meta_json=?, updated_at=?
-       WHERE rowid_id=?`,
-      [
-        params.docType,
-        params.sourceId,
-        params.pageId,
-        params.itemId,
-        tokTitle,
-        tokBody,
-        params.rawTitle,
-        params.rawBody,
-        JSON.stringify(params.meta),
-        params.now,
-        rowid,
-      ],
-    )
-    await db.run('INSERT INTO search_fts(rowid, title, body) VALUES (?, ?, ?)', [rowid, tokTitle, tokBody])
-  } else {
-    const res = await db.run(
-      `INSERT INTO search_docs(doc_key, doc_type, source_id, page_id, item_id, title, body, raw_title, raw_body, meta_json, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        params.docKey,
-        params.docType,
-        params.sourceId,
-        params.pageId,
-        params.itemId,
-        tokTitle,
-        tokBody,
-        params.rawTitle,
-        params.rawBody,
-        JSON.stringify(params.meta),
-        params.now,
-      ],
-    )
-    const rowid = res.lastId ?? Number((await db.query<{ rowid_id: number }>('SELECT rowid_id FROM search_docs WHERE doc_key = ?', [params.docKey]))[0]?.rowid_id)
-    if (rowid) {
-      await db.run('INSERT INTO search_fts(rowid, title, body) VALUES (?, ?, ?)', [rowid, tokTitle, tokBody])
-    }
-  }
+/** Desktop ids are reused when present so re-imports update in place; anything else is hashed. */
+function safeId(raw: string | undefined): string | null {
+  const value = (raw || '').trim()
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) ? value : null
 }
+
+/** Phones handle the whole archive in memory (fflate), so reject packages that would exhaust it. */
+export const MAX_IMPORT_ZIP_BYTES = 1024 * 1024 * 1024
 
 export async function importOfflinePackageZip(
   zipBytes: Uint8Array,
@@ -329,7 +282,15 @@ export async function importOfflinePackageZip(
   db: SqlExecutor,
   fs: FileStore,
 ): Promise<ZipImportSummary> {
-  const entries = unzipSync(zipBytes)
+  if (zipBytes.byteLength > MAX_IMPORT_ZIP_BYTES) {
+    throw new Error('知识包超过 1 GB，手机内存可能不足。请在桌面端按章节拆分导出后再分别导入。')
+  }
+  let entries: Record<string, Uint8Array>
+  try {
+    entries = unzipSync(zipBytes)
+  } catch {
+    throw new Error('无法解压该文件，请确认它是桌面版导出的离线知识包 ZIP')
+  }
   const cleanEntries = new Map<string, Uint8Array>()
   for (const [rawKey, data] of Object.entries(entries)) {
     const safe = sanitizeZipPath(rawKey)
@@ -345,9 +306,7 @@ export async function importOfflinePackageZip(
   const readmeRaw = cleanEntries.get('README.md')
   const readmeText = readmeRaw ? strFromU8(readmeRaw) : ''
   const readmeInfo = readmeText ? parseReadmeMetadata(readmeText) : { title: '', description: '', toc: [] }
-
   const sourceName = readmeInfo.title || baseName
-  const sourceId = `pkg-${slugifyId(sourceName, 'source')}-${shortHash(`${sourceName}:${cleanEntries.size}`).slice(0, 6)}`
 
   // Build ordered list of chapter markdown files
   let tocEntries = readmeInfo.toc.filter(item => cleanEntries.has(item.relPath))
@@ -361,42 +320,49 @@ export async function importOfflinePackageZip(
       depth: Math.max(0, relPath.split('/').length - 1),
     }))
   }
-
   if (!tocEntries.length) {
     throw new Error('压缩包中未找到可导入的章节内容（请使用桌面版导出的离线知识包 ZIP）')
   }
 
-  // Extract assets first
+  const parsedChapters = tocEntries.map(item => {
+    const { meta, body } = parseFrontmatter(strFromU8(cleanEntries.get(item.relPath)!))
+    return { item, meta, body }
+  })
+  // Prefer the desktop source id (newer exports put it in each chapter's frontmatter) so
+  // re-importing an updated package updates the same source instead of duplicating it.
+  const sourceId =
+    safeId(parsedChapters.find(ch => ch.meta.source_id)?.meta.source_id) ??
+    `pkg-${slugifyId(sourceName, 'source')}-${shortHash(sourceName).slice(0, 6)}`
+
+  // Re-import replaces the snapshot files, so clear stale chapter HTML first.
+  await fs.deletePath(`${sourceId}/pages`)
+
   let assetsImported = 0
   const vttTexts = new Map<string, string>()
   for (const [relPath, bytes] of cleanEntries.entries()) {
     if (!relPath.startsWith('assets/')) continue
     await fs.writeBytes(`${sourceId}/${relPath}`, bytes)
     assetsImported++
-    if (relPath.toLowerCase().endsWith('.vtt')) {
-      vttTexts.set(relPath, strFromU8(bytes))
-    }
+    if (relPath.toLowerCase().endsWith('.vtt')) vttTexts.set(relPath, strFromU8(bytes))
   }
 
-  // Prepare chapters & hierarchy
   const parentStack: Array<{ depth: number; id: string }> = []
   const pages: ContentPage[] = []
   const pageHtmlMap = new Map<string, string>()
   const pageNotesToSave: Array<{ pageId: string; progress: number; note: string }> = []
   const stickyNotesToSave: Array<{ pageId: string; pageTitle: string; quote: string; content: string }> = []
+  const usedIds = new Set<string>()
 
-  for (let i = 0; i < tocEntries.length; i++) {
-    const item = tocEntries[i]
-    const rawMd = strFromU8(cleanEntries.get(item.relPath)!)
-    const { meta, body } = parseFrontmatter(rawMd)
+  for (let i = 0; i < parsedChapters.length; i++) {
+    const { item, meta, body } = parsedChapters[i]
     const title = meta.title || item.title
     const progress = Number.parseInt(String(meta.progress || '0').replace('%', ''), 10) || 0
 
-    while (parentStack.length && parentStack[parentStack.length - 1].depth >= item.depth) {
-      parentStack.pop()
-    }
+    while (parentStack.length && parentStack[parentStack.length - 1].depth >= item.depth) parentStack.pop()
     const parentId = parentStack.length ? parentStack[parentStack.length - 1].id : null
-    const pageId = `p-${shortHash(`${sourceId}:${item.relPath}`).slice(0, 10)}`
+    let pageId = safeId(meta.page_id) ?? `p-${shortHash(`${sourceId}:${item.relPath}`).slice(0, 10)}`
+    if (usedIds.has(pageId)) pageId = `${pageId}-${i}`
+    usedIds.add(pageId)
     parentStack.push({ depth: item.depth, id: pageId })
 
     const rewrittenMd = rewriteAssetUrlsInMarkdown(body, item.relPath, sourceId)
@@ -429,11 +395,7 @@ export async function importOfflinePackageZip(
     }
   }
 
-  // Write manifest.json for compatibility
-  await fs.writeText(
-    `${sourceId}/manifest.json`,
-    JSON.stringify({ sourceId, sourceUrl: '', importedAt: now, pages }, null, 2),
-  )
+  await fs.writeText(`${sourceId}/manifest.json`, JSON.stringify({ sourceId, sourceUrl: '', importedAt: now, pages }, null, 2))
 
   const sourceConfig: SourceConfig = {
     id: sourceId,
@@ -452,9 +414,11 @@ export async function importOfflinePackageZip(
   let subtitlesIndexed = 0
 
   await db.transaction(async () => {
+    // Keep the phone's own shelf state (group, pin, original created_at) on re-import.
     await db.run(
-      `INSERT OR REPLACE INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
-       VALUES (?, ?, 0, NULL, NULL, 0, NULL, ?, ?)`,
+      `INSERT INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
+       VALUES (?, ?, 0, NULL, NULL, 0, NULL, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, archived = 0, archived_at = NULL, updated_at = excluded.updated_at`,
       [sourceId, JSON.stringify(sourceConfig), now, now],
     )
     await db.run('DELETE FROM imported_pages WHERE source_id = ?', [sourceId])
@@ -464,25 +428,10 @@ export async function importOfflinePackageZip(
       await db.run(
         `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          sourceId,
-          page.id,
-          page.parentId,
-          page.title,
-          page.slug,
-          page.pageType,
-          page.originalUrl,
-          page.localPath || '',
-          page.order,
-          now,
-        ],
+        [sourceId, page.id, page.parentId, page.title, page.slug, page.pageType, page.originalUrl, page.localPath || '', page.order, now],
       )
-
       const html = pageHtmlMap.get(page.id) || ''
-      const plainText = extractSearchableText(html)
-      const trackRefs = extractTrackPathsFromHtml(html)
-      const subtitleTexts: string[] = []
-      for (const tr of trackRefs) {
+      for (const tr of extractTrackPathsFromHtml(html)) {
         const vtt = vttTexts.get(tr.relPath)
         if (!vtt) continue
         const cues = parseVttClient(vtt)
@@ -492,43 +441,17 @@ export async function importOfflinePackageZip(
           [sourceId, page.id, tr.relPath, tr.label, tr.srclang, JSON.stringify(cues), now],
         )
         subtitlesIndexed += cues.length
-        for (const c of cues) subtitleTexts.push(c.text)
       }
-
-      const fullSearchBody = subtitleTexts.length ? `${plainText}\n${subtitleTexts.join(' ')}` : plainText
-      await upsertSearchDoc(db, {
-        docKey: `chapter:${sourceId}:${page.id}`,
-        docType: 'chapter',
-        sourceId,
-        pageId: page.id,
-        itemId: null,
-        rawTitle: page.title,
-        rawBody: fullSearchBody,
-        meta: { pageType: page.pageType, edited: false },
-        now,
-      })
     }
 
+    // Progress / notes written on the phone win over the copy inside the package.
     for (const st of pageNotesToSave) {
       await db.run(
-        `INSERT OR REPLACE INTO reading_states(source_id, page_id, note, progress, bookmarked, review_flag, plan_json, updated_at)
-         VALUES (?, ?, ?, ?, 0, 0, '[]', ?)`,
+        `INSERT INTO reading_states(source_id, page_id, note, progress, bookmarked, review_flag, plan_json, updated_at)
+         VALUES (?, ?, ?, ?, 0, 0, '[]', ?)
+         ON CONFLICT(source_id, page_id) DO NOTHING`,
         [sourceId, st.pageId, st.note, st.progress, now],
       )
-      if (st.note) {
-        const page = pages.find(p => p.id === st.pageId)
-        await upsertSearchDoc(db, {
-          docKey: `page_note:${sourceId}:${st.pageId}`,
-          docType: 'page_note',
-          sourceId,
-          pageId: st.pageId,
-          itemId: null,
-          rawTitle: page?.title || '',
-          rawBody: st.note,
-          meta: {},
-          now,
-        })
-      }
     }
 
     for (let idx = 0; idx < stickyNotesToSave.length; idx++) {
@@ -536,24 +459,18 @@ export async function importOfflinePackageZip(
       const noteId = `note-${shortHash(`${sourceId}:${sn.pageId}:${idx}:${sn.quote}`)}`
       const color: NoteColor = 'amber'
       const style: NoteStyle = 'highlight'
-      await db.run(
-        `INSERT OR REPLACE INTO notes(id, source_id, page_id, page_title, quote, content, anchor_json, color, style, tags_json, cloze, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, '[]', 0, ?, ?)`,
+      const res = await db.run(
+        `INSERT INTO notes(id, source_id, page_id, page_title, quote, content, anchor_json, color, style, tags_json, cloze, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, '[]', 0, ?, ?)
+         ON CONFLICT(id) DO NOTHING`,
         [noteId, sourceId, sn.pageId, sn.pageTitle, sn.quote, sn.content, color, style, now, now],
       )
-      notesImported++
-      await upsertSearchDoc(db, {
-        docKey: `note:${noteId}`,
-        docType: 'note',
-        sourceId,
-        pageId: sn.pageId,
-        itemId: noteId,
-        rawTitle: sn.pageTitle,
-        rawBody: `${sn.quote}\n${sn.content}`.trim(),
-        meta: { noteId, color, style, tags: [], cloze: false, quote: sn.quote, hasContent: Boolean(sn.content) },
-        now,
-      })
+      notesImported += res.changes > 0 ? 1 : 0
     }
+
+    // Rebuild the source's index from what is actually stored, so removed chapters drop out
+    // and the phone's newer notes (kept above) are what search finds.
+    await reindexSource(db, fs, sourceId, now)
   })
 
   return {
@@ -567,21 +484,42 @@ export async function importOfflinePackageZip(
   }
 }
 
+type BackupRow = Record<string, unknown>
+
+function str(value: unknown, fallback = ''): string {
+  return value === null || value === undefined ? fallback : String(value)
+}
+
+/** Desktop columns hold JSON as text (`tags`, `anchor`); older dumps may carry parsed values. */
+function jsonText(value: unknown, fallback: string): string {
+  if (value === null || value === undefined || value === '') return fallback
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
 async function importBackupZip(
   cleanEntries: Map<string, Uint8Array>,
   db: SqlExecutor,
   fs: FileStore,
 ): Promise<ZipImportSummary> {
   const now = new Date().toISOString()
-  const rawJson = strFromU8(cleanEntries.get('backup.json')!)
-  const payload = JSON.parse(rawJson) as {
-    sources?: SourceConfig[]
-    importedPages?: Array<Record<string, unknown>>
-    notes?: Array<Record<string, unknown>>
-    readingStates?: Array<Record<string, unknown>>
-    vocabulary?: Array<Record<string, unknown>>
-    reviewSchedules?: Array<Record<string, unknown>>
+  let payload: {
+    sources?: Array<SourceConfig & { archivedAt?: string }>
+    sourceGroups?: BackupRow[]
+    importedPages?: BackupRow[]
+    chapterEdits?: BackupRow[]
+    notes?: BackupRow[]
+    readingStates?: BackupRow[]
+    vocabulary?: BackupRow[]
+    reviewSchedules?: BackupRow[]
   }
+  try {
+    payload = JSON.parse(strFromU8(cleanEntries.get('backup.json')!))
+  } catch {
+    throw new Error('备份包中的 backup.json 格式无效')
+  }
+  const list = <T>(value: T[] | undefined): T[] => (Array.isArray(value) ? value : [])
+  const sources = list(payload.sources).filter(s => safeId(s?.id))
+  const sourceIds = new Set(sources.map(s => s.id))
 
   let assetsImported = 0
   for (const [relPath, bytes] of cleanEntries.entries()) {
@@ -590,60 +528,144 @@ async function importBackupZip(
     assetsImported++
   }
 
-  const sources = Array.isArray(payload.sources) ? payload.sources : []
-  const importedPages = Array.isArray(payload.importedPages) ? payload.importedPages : []
-  const notes = Array.isArray(payload.notes) ? payload.notes : []
-  const readingStates = Array.isArray(payload.readingStates) ? payload.readingStates : []
+  // Sources published from a manifest (e.g. crawled books) have no imported_pages rows on the
+  // desktop; the manifest is the catalog there, so mirror it into imported_pages here.
+  const manifestPages = new Map<string, BackupRow[]>()
+  for (const s of sources) {
+    const raw = await fs.readText(`${s.id}/manifest.json`)
+    if (!raw) continue
+    try {
+      const manifest = JSON.parse(raw) as { pages?: BackupRow[] }
+      if (Array.isArray(manifest.pages) && manifest.pages.length) manifestPages.set(s.id, manifest.pages)
+    } catch {
+      // A broken manifest falls back to the imported_pages rows from backup.json.
+    }
+  }
+
+  let pagesImported = 0
+  let notesImported = 0
 
   await db.transaction(async () => {
+    for (const g of list(payload.sourceGroups)) {
+      if (!safeId(str(g.id))) continue
+      await db.run(
+        `INSERT OR REPLACE INTO source_groups(id, name, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+        [str(g.id), str(g.name, '未命名分组'), Number(g.sortOrder ?? g.sort_order ?? 0), str(g.createdAt ?? g.created_at, now), str(g.updatedAt ?? g.updated_at, now)],
+      )
+    }
     for (const s of sources) {
       await db.run(
         `INSERT OR REPLACE INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
          VALUES (?, ?, 0, NULL, ?, ?, ?, ?, ?)`,
         [s.id, JSON.stringify(s), s.groupId ?? null, s.pinned ? 1 : 0, s.pinnedAt ?? null, s.createdAt || now, s.updatedAt || now],
       )
+      await db.run('DELETE FROM imported_pages WHERE source_id = ?', [s.id])
     }
-    for (const p of importedPages) {
-      const sid = String(p.source_id || '')
-      const pid = String(p.id || '')
-      if (!sid || !pid) continue
-      await db.run(
+
+    const insertPage = (sid: string, p: BackupRow, order: number) =>
+      db.run(
         `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [sid, pid, p.parent_id ?? null, String(p.title || ''), String(p.slug || ''), String(p.page_type || 'article'), String(p.original_url || ''), String(p.local_path || ''), Number(p.catalog_order ?? 0), now],
+        [
+          sid,
+          str(p.id),
+          (p.parent_id ?? p.parentId ?? null) as string | null,
+          str(p.title, '未命名章节'),
+          str(p.slug),
+          str(p.page_type ?? p.pageType, 'article'),
+          str(p.original_url ?? p.originalUrl),
+          str(p.local_path ?? p.localPath),
+          Number(p.order ?? p.catalog_order ?? order),
+          now,
+        ],
+      )
+
+    for (const [sid, mPages] of manifestPages) {
+      for (let i = 0; i < mPages.length; i++) {
+        if (!str(mPages[i].id)) continue
+        await insertPage(sid, mPages[i], i)
+        pagesImported++
+      }
+    }
+    for (const p of list(payload.importedPages)) {
+      const sid = str(p.source_id)
+      if (!sourceIds.has(sid) || manifestPages.has(sid) || !str(p.id)) continue
+      if (p.status && !['succeeded', 'completed'].includes(str(p.status))) continue
+      await insertPage(sid, p, pagesImported)
+      pagesImported++
+    }
+
+    for (const e of list(payload.chapterEdits)) {
+      const sid = str(e.source_id)
+      if (!sourceIds.has(sid) || !str(e.id)) continue
+      await db.run(
+        `INSERT OR REPLACE INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [sid, str(e.id), str(e.title, '未命名章节'), (e.parent_id ?? null) as string | null, (e.body ?? null) as string | null,
+          e.deleted ? 1 : 0, (e.deleted_at ?? null) as string | null, Number(e.revision ?? 1), (e.sort_order ?? null) as number | null, e.explicit_parent ? 1 : 0],
       )
     }
-    for (const st of readingStates) {
-      const sid = String(st.source_id || '')
-      const pid = String(st.page_id || '')
-      if (!sid || !pid) continue
+
+    for (const st of list(payload.readingStates)) {
+      const sid = str(st.source_id)
+      if (!sourceIds.has(sid) || !str(st.page_id)) continue
       await db.run(
         `INSERT OR REPLACE INTO reading_states(source_id, page_id, note, progress, bookmarked, review_flag, plan_json, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [sid, pid, String(st.note || ''), Number(st.progress || 0), st.bookmarked ? 1 : 0, st.review_flag ? 1 : 0, String(st.plan_json || '[]'), now],
+        [sid, str(st.page_id), str(st.note), Number(st.progress || 0), st.bookmarked ? 1 : 0, st.review_flag ? 1 : 0, jsonText(st.plan_json, '[]'), now],
       )
     }
-    for (const n of notes) {
-      const id = String(n.id || '')
-      const sid = String(n.source_id || '')
-      const pid = String(n.page_id || '')
-      if (!id || !sid || !pid) continue
+
+    for (const n of list(payload.notes)) {
+      const sid = str(n.source_id)
+      if (!sourceIds.has(sid) || !str(n.id) || !str(n.page_id)) continue
+      const anchor = n.anchor ?? n.anchor_json
       await db.run(
         `INSERT OR REPLACE INTO notes(id, source_id, page_id, page_title, quote, content, anchor_json, color, style, tags_json, cloze, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, sid, pid, String(n.page_title || ''), String(n.quote || ''), String(n.content || ''), n.anchor_json ? String(n.anchor_json) : null, String(n.color || 'amber'), String(n.style || 'highlight'), String(n.tags_json || '[]'), n.cloze ? 1 : 0, String(n.created_at || now), String(n.updated_at || now)],
+        [str(n.id), sid, str(n.page_id), str(n.page_title), str(n.quote), str(n.content),
+          anchor ? jsonText(anchor, '') : null, str(n.color, 'amber'), str(n.style, 'highlight'),
+          jsonText(n.tags ?? n.tags_json, '[]'), n.cloze ? 1 : 0, str(n.created_at, now), str(n.updated_at, now)],
+      )
+      notesImported++
+    }
+
+    for (const v of list(payload.vocabulary)) {
+      if (!str(v.id) || !str(v.word)) continue
+      await db.run(
+        `INSERT INTO vocabulary(id, word, word_lower, phonetic, meanings_json, tags_json, lemma, lemma_hint, source_id, page_id, page_title, context_snippet, note, lookup_count, mastered, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(word_lower) DO UPDATE SET
+           phonetic = excluded.phonetic, meanings_json = excluded.meanings_json, tags_json = excluded.tags_json,
+           note = excluded.note, context_snippet = excluded.context_snippet, mastered = excluded.mastered, updated_at = excluded.updated_at`,
+        [str(v.id), str(v.word), str(v.word_lower, str(v.word).toLowerCase()), str(v.phonetic), jsonText(v.meanings_json, '[]'),
+          jsonText(v.tags_json, '[]'), (v.lemma ?? null) as string | null, (v.lemma_hint ?? null) as string | null,
+          (v.source_id ?? null) as string | null, (v.page_id ?? null) as string | null, str(v.page_title), str(v.context_snippet),
+          str(v.note), Number(v.lookup_count ?? 1), v.mastered ? 1 : 0, str(v.created_at, now), str(v.updated_at, now)],
       )
     }
+
+    for (const r of list(payload.reviewSchedules)) {
+      if (!str(r.item_type) || !str(r.item_id)) continue
+      await db.run(
+        `INSERT OR REPLACE INTO review_schedules(item_type, item_id, interval_days, ease_factor, reps, lapses, due_at, last_reviewed_at, last_rating, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [str(r.item_type), str(r.item_id), Number(r.interval_days ?? 0), Number(r.ease_factor ?? 2.5), Number(r.reps ?? 0),
+          Number(r.lapses ?? 0), str(r.due_at, now), (r.last_reviewed_at ?? null) as string | null, (r.last_rating ?? null) as string | null, str(r.updated_at, now)],
+      )
+    }
+
+    for (const s of sources) await reindexSource(db, fs, s.id, now)
   })
 
   const firstSource = sources[0]
   return {
     format: 'backup-zip',
     sourceId: firstSource?.id || '',
-    sourceName: firstSource?.name || '备份知识库',
-    pagesImported: importedPages.length,
+    sourceName: sources.length > 1 ? `${firstSource.name} 等 ${sources.length} 个资料源` : firstSource?.name || '备份知识库',
+    pagesImported,
     assetsImported,
-    notesImported: notes.length,
+    notesImported,
     subtitlesIndexed: 0,
   }
 }
