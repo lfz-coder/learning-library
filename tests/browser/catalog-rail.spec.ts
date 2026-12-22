@@ -2,8 +2,8 @@ import { expect, test } from '@playwright/test'
 
 for (const width of [1728, 1280, 390]) {
   test(`long source and chapter titles keep the catalog controls usable at ${width}px`, async ({ page }) => {
-    const name = 'PixCake-AllQT 客户端架构全景指南 · 长书名布局测试'
-    const title = '5.1 链路一：冷启动与登录鉴权链路及相关客户端模块'
+    const name = 'PixCake-AllQT 客户端架构全景指南 · 长书名布局与底部抽屉宽度测试'
+    const title = '5.1 链路一：冷启动与登录鉴权链路及相关客户端模块架构与初始化流程'
     await page.setViewportSize({ width, height: 844 })
     await page.addInitScript(() => localStorage.setItem('learning-library:right-open', 'false'))
     await page.route('**/api/sources', route => route.fulfill({ json: [
@@ -18,7 +18,7 @@ for (const width of [1728, 1280, 390]) {
     await expect(rail.locator('.source-trigger-name')).toHaveAttribute('title', name)
     await expect(rail.locator('.tree-title')).toHaveAttribute('title', title)
     await page.evaluate(() => document.fonts.ready)
-    expect((await rail.boundingBox())!.width).toBe(width === 390 ? 300 : 272)
+    expect((await rail.boundingBox())!.width).toBe(width === 390 ? 390 : 272)
     expect((await page.locator('.center-stage').boundingBox())!.x).toBe(width === 390 ? 0 : 272)
     for (const selector of ['.source-trigger-name', '.tree-title']) {
       const text = rail.locator(selector)
