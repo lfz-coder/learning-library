@@ -14,3 +14,12 @@ __pycache__/
 *.py[cod]
 .DS_Store
 *.log
+.android-env.sh
+*.keystore
+*.jks
+*.apk
+*.aab
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
