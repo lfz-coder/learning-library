@@ -19,6 +19,7 @@ import { extractLookupCandidate } from '../lib/dictionary'
 import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { serializeRangeToMarkdown } from '../lib/selectionMarkdown'
 import { enhanceSnapshotTables, wrapSnapshotTables, type SnapshotTableController } from '../lib/snapshotTables'
+import { enhanceSnapshotVideos, type SnapshotVideoController } from '../lib/snapshotVideos'
 import { typesetSnapshot } from '../lib/math'
 import { copyCodeFromButton, highlightCodeBlocks } from '../lib/codeHighlight'
 import { observeThemeChange, renderMermaidBlocks } from '../lib/mermaid'
@@ -156,6 +157,7 @@ let tabs: SnapshotTabs | undefined
 let index: PassageIndex | undefined
 let locatedCache = new Map<string, LocateResult | null>()
 let tableResize: SnapshotTableController | undefined
+let videoPlayers: SnapshotVideoController | undefined
 let resize: ResizeObserver | undefined
 let frame = 0
 let hideHoverTimer: number | undefined
@@ -379,6 +381,8 @@ function prepare() {
   if (!body.value) return
   tableResize?.destroy()
   tableResize = undefined
+  videoPlayers?.destroy()
+  videoPlayers = undefined
   body.value.innerHTML = props.html
   const first = body.value.querySelector('h1')
   if (first?.textContent?.trim() === props.title.trim()) first.classList.add('article-title')
@@ -397,6 +401,11 @@ function prepare() {
   frameworkOptions.value = [...tabs.frameworkOptions]
   activeFramework.value = tabs.activeFramework
   showLocalTabs.value = false
+  videoPlayers = enhanceSnapshotVideos(body.value, {
+    sourceId: props.sourceId ?? null,
+    pageId: props.page?.id ?? null,
+    onAppendNote: props.page ? (markdown: string) => emit('append-to-note', markdown) : undefined,
+  })
   index = new PassageIndex(body.value)
   locatedCache = new Map()
   selectionBar.value = null
@@ -517,6 +526,8 @@ onBeforeUnmount(() => {
   clearSearchPulse()
   tableResize?.destroy()
   tableResize = undefined
+  videoPlayers?.destroy()
+  videoPlayers = undefined
   stopThemeObserver?.()
   previewObserver?.disconnect()
   resize?.disconnect()

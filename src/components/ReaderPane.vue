@@ -62,6 +62,7 @@ const emit = defineEmits<{
   'cancel-import': []
   'confirm-login': [taskId: string]
   'skip-page': [taskId: string]
+  'fallback-quality': [taskId: string]
   'show-tasks': []
 }>()
 
@@ -192,7 +193,13 @@ defineExpose({ scrollToNote, scrollToHeading, highlightSearchTerm, getSnapshotEl
             <AppIcon name="check" :size="13" />
             <span>我已登录，继续导入</span>
           </button>
-          <button type="button" class="btn-sm" @click="emit('skip-page', activeTask.id)">跳过此篇，继续后续</button>
+          <button
+            v-if="activeTask.actionHint === 'video_quality_login' || activeTask.actionHint === 'video_vip_downgrade'"
+            type="button"
+            class="btn-sm"
+            @click="emit('fallback-quality', activeTask.id)"
+          >使用当前最高画质继续</button>
+          <button v-else type="button" class="btn-sm" @click="emit('skip-page', activeTask.id)">跳过此篇，继续后续</button>
         </template>
         <button v-if="activeTask.status !== 'cancelling'" type="button" class="btn-ghost btn-sm" @click="emit('cancel-import')">取消导入</button>
       </div>

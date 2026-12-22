@@ -3,6 +3,7 @@ import { ref, watchPostEffect } from 'vue'
 import { renderMarkdownToHtml } from '../lib/markdown'
 import { typesetSnapshot } from '../lib/math'
 import { copyCodeFromButton, highlightCodeBlocks } from '../lib/codeHighlight'
+import { enhanceVideoTimestamps, handleTimestampBadgeClick } from '../lib/videoStudy'
 import { useImageLightbox } from '../composables/useImageLightbox'
 
 const props = defineProps<{ content: string; compact?: boolean }>()
@@ -10,6 +11,7 @@ const root = ref<HTMLElement>()
 const { openFromDoubleClick } = useImageLightbox()
 
 function handleClick(event: MouseEvent) {
+  if (handleTimestampBadgeClick(event)) return
   if (!(event.target instanceof Element)) return
   const btn = event.target.closest<HTMLButtonElement>('.code-copy-button')
   if (!btn) return
@@ -39,6 +41,7 @@ watchPostEffect(() => {
       img.classList.add('note-image', 'note-image-compact')
     }
     typesetSnapshot(el)
+    enhanceVideoTimestamps(el)
     return
   }
   for (const img of el.querySelectorAll('img')) {
@@ -50,6 +53,7 @@ watchPostEffect(() => {
   }
   typesetSnapshot(el)
   highlightCodeBlocks(el)
+  enhanceVideoTimestamps(el)
 })
 </script>
 <template>

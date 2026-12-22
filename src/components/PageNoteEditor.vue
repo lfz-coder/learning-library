@@ -4,6 +4,7 @@ import { renderMarkdownToHtml } from '../lib/markdown'
 import { wrapSnapshotTables } from '../lib/snapshotTables'
 import { typesetSnapshot } from '../lib/math'
 import { copyCodeFromButton, highlightCodeBlocks } from '../lib/codeHighlight'
+import { enhanceVideoTimestamps, handleTimestampBadgeClick } from '../lib/videoStudy'
 import { type LatexSnippet } from '../lib/editorCompletions'
 import { useConfirm } from '../composables/useConfirm'
 import FloatingPaperSheet from './FloatingPaperSheet.vue'
@@ -61,6 +62,7 @@ function setViewMode(mode: PageNoteViewMode, focusEditor = false) {
 }
 
 function handlePreviewClick(event: MouseEvent) {
+  if (handleTimestampBadgeClick(event)) return
   if (!(event.target instanceof Element)) return
   const btn = event.target.closest<HTMLButtonElement>('.code-copy-button')
   if (!btn) return
@@ -70,7 +72,7 @@ function handlePreviewClick(event: MouseEvent) {
 }
 
 function handlePreviewDblClick(event: MouseEvent) {
-  if (event.target instanceof Element && event.target.closest('.code-copy-button')) return
+  if (event.target instanceof Element && event.target.closest('.code-copy-button, .ll-ts-badge')) return
   if (viewMode.value !== 'preview') return
   setViewMode('edit', true)
 }
@@ -141,6 +143,7 @@ watchEffect(() => {
   wrapSnapshotTables(previewEl.value)
   typesetSnapshot(previewEl.value)
   highlightCodeBlocks(previewEl.value)
+  enhanceVideoTimestamps(previewEl.value)
 })
 
 function handleUpdate(value: string) {

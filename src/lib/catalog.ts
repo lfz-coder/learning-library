@@ -60,6 +60,7 @@ export const RICH_SANITIZE_OPTIONS = {
   ADD_TAGS: ['video', 'audio', 'source', 'figure', 'figcaption', 'details', 'summary', 'mark', 'u', 's'],
   ADD_ATTR: [
     'controls',
+    'muted',
     'preload',
     'src',
     'type',

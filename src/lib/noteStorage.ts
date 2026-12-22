@@ -1,5 +1,7 @@
 import type { NoteColor, NoteStyle, SelectionAnchor, SelectionNote } from '../types/library'
 import { normalizeColor, normalizeStyle, normalizeTags } from './noteMeta'
+import { saveOrDownloadText } from './exportDownload'
+import type { ExportOutcome } from './storagePaths'
 
 const KEY = 'learning-library:selection-notes'
 
@@ -143,7 +145,10 @@ export async function uploadMedia(file: Blob, filename = 'pasted-image'): Promis
   }
 }
 
-export function downloadNotes(notes: SelectionNote[], pageTitle?: string): void {
+export async function downloadNotes(
+  notes: SelectionNote[],
+  pageTitle?: string,
+): Promise<ExportOutcome> {
   const markdown = notes
     .map(note => {
       const metaParts: string[] = []
@@ -154,11 +159,9 @@ export function downloadNotes(notes: SelectionNote[], pageTitle?: string): void 
       return `## ${note.pageTitle}\n\n> ${note.quote.replaceAll('\n', '\n> ')}${metaLine}${body}\n\n---`
     })
     .join('\n\n')
-  const blob = new Blob([`# 学习笔记\n\n${markdown}`], { type: 'text/markdown;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${pageTitle || '学习笔记'}.md`
-  link.click()
-  URL.revokeObjectURL(url)
+  return saveOrDownloadText(
+    `${pageTitle || '学习笔记'}.md`,
+    `# 学习笔记\n\n${markdown}`,
+    'text/markdown;charset=utf-8',
+  )
 }
