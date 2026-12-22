@@ -66,6 +66,13 @@ class AssetUploadApiTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_plain_text_note_attachment(self):
+        body = json.dumps({"filename": "记录.txt", "data": "data:text/plain;charset=utf-8;base64,aGVsbG8="})
+        status, result = self._post("/api/media", "application/json", body.encode())
+        self.assertEqual(status, 201)
+        self.assertTrue(result["url"].endswith(".txt"))
+        self.assertEqual((self.content_root / "_media" / Path(result["url"]).name).read_bytes(), b"hello")
+
     def test_upload_image_deduplicates_by_sha256(self):
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"test-image-payload-1234"
         ctype, body = _encode_multipart("file", "diagram.png", "image/png", png_bytes)

@@ -950,7 +950,7 @@ class Handler(BaseHTTPRequestHandler):
                     .strip()
                     .lower()
                 )
-                ext = MIME_TO_EXT.get(content_type)
+                ext = ".txt" if content_type == "text/plain" else MIME_TO_EXT.get(content_type)
                 if not ext:
                     if content_type in ("application/octet-stream", "binary/octet-stream"):
                         ext = ".bin"
