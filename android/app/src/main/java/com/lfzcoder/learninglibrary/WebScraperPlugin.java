@@ -1,0 +1,867 @@
+package com.lfzcoder.learninglibrary;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
+
+/**
+ * Native Android web scraper, muted login WebView, streaming DASH downloader + MediaMuxer,
+ * and Foreground Service bridge for on-device M3 imports.
+ */
+@CapacitorPlugin(name = "WebScraper")
+public class WebScraperPlugin extends Plugin {
+    private static final String DEFAULT_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+    private static final String DESKTOP_UA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    private static final int DEFAULT_MAX_TEXT_BYTES = 8 * 1024 * 1024;
+    private static final int DEFAULT_MAX_FILE_BYTES = 24 * 1024 * 1024;
+    private static final int MAX_DOWNLOAD_RETRIES = 3;
+
+    private final ExecutorService ioPool = Executors.newFixedThreadPool(4);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ConcurrentHashMap<String, AtomicBoolean> taskCancelFlags = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, HttpURLConnection> activeConnections = new ConcurrentHashMap<>();
+    private volatile MutedLoginDialog activeLoginDialog = null;
+
+    private AtomicBoolean registerTaskFlag(String taskId) {
+        if (taskId == null || taskId.isEmpty()) {
+            return new AtomicBoolean(false);
+        }
+        AtomicBoolean flag = new AtomicBoolean(false);
+        taskCancelFlags.put(taskId, flag);
+        return flag;
+    }
+
+    private void unregisterTaskFlag(String taskId, AtomicBoolean flag) {
+        if (taskId != null && !taskId.isEmpty()) {
+            taskCancelFlags.remove(taskId, flag);
+            activeConnections.remove(taskId);
+        }
+    }
+
+    private File resolveContentDestFile(String destRelPath) throws IOException {
+        if (destRelPath == null || destRelPath.trim().isEmpty()) {
+            throw new IOException("目标路径不能为空");
+        }
+        String clean = destRelPath.replace('\\', '/').replaceAll("^/+", "");
+        if (clean.contains("..")) {
+            throw new IOException("非法目标路径: " + destRelPath);
+        }
+        File contentRoot = new File(getContext().getFilesDir(), "content").getCanonicalFile();
+        File target = new File(contentRoot, clean).getCanonicalFile();
+        String rootPath = contentRoot.getPath();
+        String targetPath = target.getPath();
+        if (!targetPath.equals(rootPath) && !targetPath.startsWith(rootPath + File.separator)) {
+            throw new IOException("目标路径超出 App 内容目录范围");
+        }
+        return target;
+    }
+
+    private File getImportTempDir() {
+        File dir = new File(getContext().getCacheDir(), "import_tmp");
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private static JSObject parseCookieMap(String cookieHeader) {
+        JSObject map = new JSObject();
+        if (cookieHeader == null || cookieHeader.trim().isEmpty()) {
+            return map;
+        }
+        for (String part : cookieHeader.split(";")) {
+            String trimmed = part.trim();
+            int eq = trimmed.indexOf('=');
+            if (eq > 0) {
+                String k = trimmed.substring(0, eq).trim();
+                String v = trimmed.substring(eq + 1).trim();
+                if (!k.isEmpty()) {
+                    map.put(k, v);
+                }
+            }
+        }
+        return map;
+    }
+
+    // ==================== 1. Login Dialog & CookieManager ====================
+
+    @PluginMethod
+    public void openLoginDialog(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("缺少登录页 URL");
+            return;
+        }
+        String title = call.getString("title", "站点登录验证（已静音）");
+        String hint = call.getString("hint", "完成登录后点击「我已登录，继续」");
+        String cookieUrl = call.getString("cookieUrl", url);
+        String userAgent = call.getString("userAgent", DEFAULT_UA);
+
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            call.reject("无法打开登录弹窗：Activity 不可用");
+            return;
+        }
+
+        mainHandler.post(() -> {
+            if (activeLoginDialog != null) {
+                activeLoginDialog.dismissCancel();
+                activeLoginDialog = null;
+            }
+            MutedLoginDialog dialog = new MutedLoginDialog(
+                activity,
+                url.trim(),
+                title,
+                hint,
+                cookieUrl,
+                userAgent,
+                (confirmed, cancelled, cookieHeader) -> {
+                    activeLoginDialog = null;
+                    JSObject res = new JSObject();
+                    res.put("confirmed", confirmed);
+                    res.put("cancelled", cancelled);
+                    res.put("cookieHeader", cookieHeader != null ? cookieHeader : "");
+                    res.put("cookies", parseCookieMap(cookieHeader));
+                    call.resolve(res);
+                }
+            );
+            activeLoginDialog = dialog;
+            dialog.show();
+        });
+    }
+
+    @PluginMethod
+    public void getCookies(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("缺少 URL");
+            return;
+        }
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.flush();
+            String cookieHeader = cm.getCookie(url.trim());
+            if (cookieHeader == null) cookieHeader = "";
+            JSObject res = new JSObject();
+            res.put("cookieHeader", cookieHeader);
+            res.put("cookies", parseCookieMap(cookieHeader));
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("读取 Cookie 失败: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void clearCookies(PluginCall call) {
+        mainHandler.post(() -> {
+            try {
+                CookieManager cm = CookieManager.getInstance();
+                cm.removeAllCookies(value -> {
+                    cm.flush();
+                    JSObject res = new JSObject();
+                    res.put("cleared", Boolean.TRUE.equals(value));
+                    call.resolve(res);
+                });
+            } catch (Exception e) {
+                call.reject("清理 Cookie 失败: " + e.getMessage());
+            }
+        });
+    }
+
+    // ==================== 2. Native HTTP GET (Text or Streaming File) ====================
+
+    @PluginMethod
+    public void httpGet(PluginCall call) {
+        String urlStr = call.getString("url", "");
+        if (urlStr == null || urlStr.trim().isEmpty()) {
+            call.reject("缺少请求 URL");
+            return;
+        }
+        JSObject headersObj = call.getObject("headers");
+        String referer = call.getString("referer", "");
+        int timeoutMs = Math.max(3000, Math.min(120000, call.getInt("timeoutMs", 20000)));
+        String responseType = call.getString("responseType", "text");
+        String destRelPath = call.getString("destRelPath", "");
+        String taskId = call.getString("taskId", "");
+        int defaultMax = "file".equals(responseType) ? DEFAULT_MAX_FILE_BYTES : DEFAULT_MAX_TEXT_BYTES;
+        int maxBytes = Math.max(64 * 1024, call.getInt("maxBytes", defaultMax));
+
+        AtomicBoolean cancelled = registerTaskFlag(taskId);
+        ioPool.execute(() -> {
+            HttpURLConnection conn = null;
+            File tmpFile = null;
+            try {
+                if (cancelled.get()) {
+                    throw new MediaMuxerHelper.CancelledException();
+                }
+                conn = openConnectionWithRedirects(urlStr.trim(), headersObj, referer, timeoutMs, -1L, taskId, cancelled);
+                int status = conn.getResponseCode();
+                String finalUrl = conn.getURL().toString();
+                String contentType = conn.getContentType() != null ? conn.getContentType() : "";
+                long contentLen = conn.getContentLengthLong();
+                if (contentLen > maxBytes) {
+                    throw new IOException("响应体超过大小限制");
+                }
+
+                InputStream rawIn = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                if (rawIn == null) {
+                    JSObject res = new JSObject();
+                    res.put("status", status);
+                    res.put("finalUrl", finalUrl);
+                    res.put("contentType", contentType);
+                    res.put("body", "");
+                    res.put("bytes", 0);
+                    call.resolve(res);
+                    return;
+                }
+
+                String encoding = conn.getContentEncoding();
+                InputStream in = wrapContentEncoding(rawIn, encoding);
+
+                if ("file".equals(responseType)) {
+                    if (status >= 400) {
+                        throw new IOException("HTTP " + status);
+                    }
+                    File destFile = resolveContentDestFile(destRelPath);
+                    File parent = destFile.getParentFile();
+                    if (parent != null && !parent.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        parent.mkdirs();
+                    }
+                    tmpFile = new File(parent, destFile.getName() + ".dl.tmp");
+                    long written = 0;
+                    try (InputStream is = in; FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                        byte[] buf = new byte[32 * 1024];
+                        int n;
+                        while ((n = is.read(buf)) >= 0) {
+                            if (cancelled.get()) {
+                                throw new MediaMuxerHelper.CancelledException();
+                            }
+                            if (n > 0) {
+                                written += n;
+                                if (written > maxBytes) {
+                                    throw new IOException("文件超过大小限制");
+                                }
+                                fos.write(buf, 0, n);
+                            }
+                        }
+                        fos.flush();
+                    }
+                    if (destFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        destFile.delete();
+                    }
+                    if (!tmpFile.renameTo(destFile)) {
+                        throw new IOException("无法落盘下载文件");
+                    }
+                    tmpFile = null;
+
+                    JSObject res = new JSObject();
+                    res.put("status", status);
+                    res.put("finalUrl", finalUrl);
+                    res.put("contentType", contentType);
+                    res.put("bytes", written);
+                    res.put("relPath", destRelPath);
+                    call.resolve(res);
+                } else {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    long readTotal = 0;
+                    try (InputStream is = in) {
+                        byte[] buf = new byte[32 * 1024];
+                        int n;
+                        while ((n = is.read(buf)) >= 0) {
+                            if (cancelled.get()) {
+                                throw new MediaMuxerHelper.CancelledException();
+                            }
+                            if (n > 0) {
+                                readTotal += n;
+                                if (readTotal > maxBytes) {
+                                    throw new IOException("响应体超过大小限制");
+                                }
+                                baos.write(buf, 0, n);
+                            }
+                        }
+                    }
+                    String body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                    JSObject res = new JSObject();
+                    res.put("status", status);
+                    res.put("finalUrl", finalUrl);
+                    res.put("contentType", contentType);
+                    res.put("body", body);
+                    res.put("bytes", readTotal);
+                    call.resolve(res);
+                }
+            } catch (Exception e) {
+                if (tmpFile != null && tmpFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmpFile.delete();
+                }
+                call.reject(e.getMessage() != null ? e.getMessage() : "网络请求失败");
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+                unregisterTaskFlag(taskId, cancelled);
+            }
+        });
+    }
+
+    // ==================== 3. Hidden Muted WebView Page Render ====================
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @PluginMethod
+    public void renderPage(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("缺少页面 URL");
+            return;
+        }
+        int timeoutMs = Math.max(4000, Math.min(45000, call.getInt("timeoutMs", 15000)));
+        int waitMs = Math.max(200, Math.min(5000, call.getInt("waitMs", 1200)));
+        String userAgent = call.getString("userAgent", DESKTOP_UA);
+        String taskId = call.getString("taskId", "");
+
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            call.reject("Activity 不可用");
+            return;
+        }
+
+        AtomicBoolean cancelled = registerTaskFlag(taskId);
+        AtomicBoolean finished = new AtomicBoolean(false);
+
+        mainHandler.post(() -> {
+            if (cancelled.get()) {
+                unregisterTaskFlag(taskId, cancelled);
+                call.reject("导入已取消");
+                return;
+            }
+            final WebView hiddenWv = new WebView(activity);
+            final ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+            final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
+            hiddenWv.setVisibility(View.INVISIBLE);
+            hiddenWv.setAlpha(0f);
+
+            Runnable cleanup = () -> {
+                unregisterTaskFlag(taskId, cancelled);
+                try {
+                    hiddenWv.stopLoading();
+                    hiddenWv.loadUrl("about:blank");
+                    hiddenWv.clearHistory();
+                    hiddenWv.removeAllViews();
+                    if (hiddenWv.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) hiddenWv.getParent()).removeView(hiddenWv);
+                    }
+                    hiddenWv.destroy();
+                } catch (Exception ignored) {
+                }
+            };
+
+            Runnable extractAndResolve = () -> {
+                if (!finished.compareAndSet(false, true)) return;
+                if (cancelled.get()) {
+                    cleanup.run();
+                    call.reject("导入已取消");
+                    return;
+                }
+                String extractJs = "(function(){try{return JSON.stringify({"
+                    + "title:document.title||'',"
+                    + "finalUrl:location.href||'',"
+                    + "html:document.documentElement?document.documentElement.outerHTML:''"
+                    + "});}catch(e){return JSON.stringify({title:'',finalUrl:'',html:''});}})();";
+                hiddenWv.evaluateJavascript(extractJs, raw -> {
+                    try {
+                        String jsonStr = decodeEvaluateJsString(raw);
+                        JSONObject parsed = new JSONObject(jsonStr);
+                        JSObject res = new JSObject();
+                        res.put("title", parsed.optString("title", ""));
+                        res.put("finalUrl", parsed.optString("finalUrl", url));
+                        res.put("html", parsed.optString("html", ""));
+                        cleanup.run();
+                        call.resolve(res);
+                    } catch (Exception e) {
+                        cleanup.run();
+                        call.reject("提取渲染页面失败: " + e.getMessage());
+                    }
+                });
+            };
+
+            Runnable timeoutGuard = () -> {
+                if (!finished.get()) {
+                    extractAndResolve.run();
+                }
+            };
+
+            WebSettings settings = hiddenWv.getSettings();
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(true);
+            settings.setMediaPlaybackRequiresUserGesture(true);
+            settings.setBlockNetworkImage(true);
+            settings.setLoadsImagesAutomatically(false);
+            if (userAgent != null && !userAgent.isEmpty()) {
+                settings.setUserAgentString(userAgent);
+            }
+
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                cm.setAcceptThirdPartyCookies(hiddenWv, true);
+            }
+
+            hiddenWv.setWebChromeClient(new WebChromeClient());
+            hiddenWv.setWebViewClient(new WebViewClient() {
+                @Override
+                public void onPageStarted(WebView view, String pageUrl, android.graphics.Bitmap favicon) {
+                    super.onPageStarted(view, pageUrl, favicon);
+                    view.evaluateJavascript(MutedLoginDialog.MUTE_SCRIPT, null);
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String pageUrl) {
+                    super.onPageFinished(view, pageUrl);
+                    view.evaluateJavascript(MutedLoginDialog.MUTE_SCRIPT, null);
+                    if (!finished.get()) {
+                        mainHandler.postDelayed(extractAndResolve, waitMs);
+                    }
+                }
+            });
+
+            try {
+                decor.addView(hiddenWv, lp);
+                mainHandler.postDelayed(timeoutGuard, timeoutMs);
+                hiddenWv.loadUrl(url.trim());
+            } catch (Exception e) {
+                if (finished.compareAndSet(false, true)) {
+                    cleanup.run();
+                    call.reject("隐藏 WebView 加载失败: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    // ==================== 4. Streaming Download + Native MediaMuxer ====================
+
+    @PluginMethod
+    public void downloadAndMuxMedia(PluginCall call) {
+        String taskId = call.getString("taskId", "dl-" + System.currentTimeMillis());
+        String videoUrl = call.getString("videoUrl", "");
+        String audioUrl = call.getString("audioUrl", "");
+        String destRelPath = call.getString("destRelPath", "");
+        JSObject headersObj = call.getObject("headers");
+        String referer = call.getString("referer", "https://www.bilibili.com/");
+        String title = call.getString("title", "正在下载视频");
+
+        if (videoUrl == null || videoUrl.trim().isEmpty()) {
+            call.reject("缺少视频流 URL");
+            return;
+        }
+        if (destRelPath == null || destRelPath.trim().isEmpty()) {
+            call.reject("缺少目标路径");
+            return;
+        }
+
+        AtomicBoolean cancelled = registerTaskFlag(taskId);
+
+        ioPool.execute(() -> {
+            File tmpDir = getImportTempDir();
+            String safePrefix = taskId.replaceAll("[^a-zA-Z0-9_-]", "_");
+            File videoTmp = new File(tmpDir, safePrefix + "_video.m4s");
+            File audioTmp = (audioUrl != null && !audioUrl.trim().isEmpty())
+                ? new File(tmpDir, safePrefix + "_audio.m4s")
+                : null;
+            File muxedTmp = new File(tmpDir, safePrefix + "_muxed.mp4");
+            File destFile = null;
+            boolean committed = false;
+
+            try {
+                destFile = resolveContentDestFile(destRelPath);
+                ImportForegroundService.startOrUpdate(getContext(), title, "正在下载视频流…", 5);
+
+                // 1. Download video stream (0% -> 75% if audio present, else 0% -> 95%)
+                int videoWeight = audioTmp != null ? 75 : 95;
+                streamDownloadWithResume(
+                    videoUrl.trim(),
+                    videoTmp,
+                    headersObj,
+                    referer,
+                    taskId,
+                    cancelled,
+                    (downloaded, total) -> {
+                        int pct = total > 0 ? (int) Math.min(videoWeight, (downloaded * videoWeight) / total) : 10;
+                        emitProgress(taskId, "downloading_video", downloaded, total, pct);
+                        ImportForegroundService.startOrUpdate(getContext(), title, "正在下载视频轨 " + pct + "%", pct);
+                    }
+                );
+
+                // 2. Download audio stream (75% -> 90%)
+                if (audioTmp != null) {
+                    streamDownloadWithResume(
+                        audioUrl.trim(),
+                        audioTmp,
+                        headersObj,
+                        referer,
+                        taskId,
+                        cancelled,
+                        (downloaded, total) -> {
+                            int pct = 75 + (total > 0 ? (int) Math.min(15, (downloaded * 15) / total) : 5);
+                            emitProgress(taskId, "downloading_audio", downloaded, total, pct);
+                            ImportForegroundService.startOrUpdate(getContext(), title, "正在下载音频轨 " + pct + "%", pct);
+                        }
+                    );
+                }
+
+                // 3. Mux or single-track atomic move (90% -> 100%)
+                if (cancelled.get()) {
+                    throw new MediaMuxerHelper.CancelledException();
+                }
+                emitProgress(taskId, "muxing", 0, 0, 92);
+                ImportForegroundService.startOrUpdate(getContext(), title, "正在无损封装音视频…", 92);
+
+                if (audioTmp != null) {
+                    MediaMuxerHelper.muxAudioVideo(videoTmp, audioTmp, muxedTmp, cancelled);
+                    MediaMuxerHelper.copyOrMoveAtomically(muxedTmp, destFile, cancelled);
+                } else {
+                    MediaMuxerHelper.copyOrMoveAtomically(videoTmp, destFile, cancelled);
+                }
+
+                long finalBytes = destFile.length();
+                committed = true;
+                emitProgress(taskId, "done", finalBytes, finalBytes, 100);
+
+                JSObject res = new JSObject();
+                res.put("relPath", destRelPath);
+                res.put("bytes", finalBytes);
+                res.put("muxed", audioTmp != null);
+                call.resolve(res);
+            } catch (Exception e) {
+                if (!committed && destFile != null && destFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    destFile.delete();
+                }
+                call.reject(e.getMessage() != null ? e.getMessage() : "视频下载合流失败");
+            } finally {
+                deleteQuietly(videoTmp);
+                deleteQuietly(audioTmp);
+                deleteQuietly(muxedTmp);
+                unregisterTaskFlag(taskId, cancelled);
+            }
+        });
+    }
+
+    // ==================== 5. Cancel & Foreground Service Controls ====================
+
+    @PluginMethod
+    public void cancelTask(PluginCall call) {
+        String taskId = call.getString("taskId", "");
+        if (taskId != null && !taskId.isEmpty()) {
+            AtomicBoolean flag = taskCancelFlags.get(taskId);
+            if (flag != null) {
+                flag.set(true);
+            }
+            HttpURLConnection conn = activeConnections.remove(taskId);
+            if (conn != null) {
+                ioPool.execute(() -> {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                });
+            }
+        }
+        mainHandler.post(() -> {
+            if (activeLoginDialog != null) {
+                activeLoginDialog.dismissCancel();
+                activeLoginDialog = null;
+            }
+        });
+        JSObject res = new JSObject();
+        res.put("cancelled", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void startForeground(PluginCall call) {
+        String title = call.getString("title", "正在导入学习资料");
+        String message = call.getString("message", "后台处理中…");
+        int progress = call.getInt("progress", 0);
+        ImportForegroundService.startOrUpdate(getContext(), title, message, progress);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void updateForeground(PluginCall call) {
+        String title = call.getString("title", "正在导入学习资料");
+        String message = call.getString("message", "后台处理中…");
+        int progress = call.getInt("progress", 0);
+        ImportForegroundService.startOrUpdate(getContext(), title, message, progress);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopForeground(PluginCall call) {
+        ImportForegroundService.stop(getContext());
+        call.resolve();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        for (AtomicBoolean flag : taskCancelFlags.values()) {
+            flag.set(true);
+        }
+        for (HttpURLConnection conn : activeConnections.values()) {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {
+            }
+        }
+        taskCancelFlags.clear();
+        activeConnections.clear();
+        ImportForegroundService.stop(getContext());
+        ioPool.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    // ==================== Internal Streaming Helpers ====================
+
+    private interface ProgressListener {
+        void onProgress(long downloaded, long total);
+    }
+
+    private void streamDownloadWithResume(
+        String urlStr,
+        File targetFile,
+        JSObject headersObj,
+        String referer,
+        String taskId,
+        AtomicBoolean cancelled,
+        ProgressListener listener
+    ) throws IOException {
+        if (targetFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            targetFile.delete();
+        }
+        long downloaded = 0;
+        long totalBytes = -1;
+        IOException lastError = null;
+
+        for (int attempt = 0; attempt < MAX_DOWNLOAD_RETRIES; attempt++) {
+            if (cancelled.get()) {
+                throw new MediaMuxerHelper.CancelledException();
+            }
+            HttpURLConnection conn = null;
+            try {
+                conn = openConnectionWithRedirects(urlStr, headersObj, referer, 30000, downloaded > 0 ? downloaded : -1L, taskId, cancelled);
+                int status = conn.getResponseCode();
+                if (status != 200 && status != 206) {
+                    throw new IOException("下载流失败 (HTTP " + status + ")");
+                }
+                boolean append = (status == 206 && downloaded > 0);
+                if (!append) {
+                    downloaded = 0;
+                }
+                long contentLen = conn.getContentLengthLong();
+                if (contentLen > 0) {
+                    totalBytes = append ? downloaded + contentLen : contentLen;
+                }
+
+                long lastEmitMs = 0L;
+                try (InputStream in = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(targetFile, append)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (cancelled.get()) {
+                            throw new MediaMuxerHelper.CancelledException();
+                        }
+                        if (n > 0) {
+                            fos.write(buf, 0, n);
+                            downloaded += n;
+                            long now = System.currentTimeMillis();
+                            if (now - lastEmitMs >= 300) {
+                                lastEmitMs = now;
+                                listener.onProgress(downloaded, totalBytes);
+                            }
+                        }
+                    }
+                    fos.flush();
+                }
+                listener.onProgress(downloaded, totalBytes > 0 ? totalBytes : downloaded);
+                if (downloaded <= 0) {
+                    throw new IOException("下载流为空");
+                }
+                return;
+            } catch (MediaMuxerHelper.CancelledException e) {
+                throw e;
+            } catch (IOException e) {
+                lastError = e;
+                if (attempt + 1 >= MAX_DOWNLOAD_RETRIES) {
+                    break;
+                }
+                try {
+                    Thread.sleep(600L * (attempt + 1));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new MediaMuxerHelper.CancelledException();
+                }
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        throw lastError != null ? lastError : new IOException("下载流失败");
+    }
+
+    private HttpURLConnection openConnectionWithRedirects(
+        String startUrl,
+        JSObject headersObj,
+        String referer,
+        int timeoutMs,
+        long rangeStart,
+        String taskId,
+        AtomicBoolean cancelled
+    ) throws IOException {
+        String currentUrl = startUrl;
+        for (int redirect = 0; redirect < 6; redirect++) {
+            if (cancelled.get()) {
+                throw new MediaMuxerHelper.CancelledException();
+            }
+            URL url = new URL(currentUrl);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", DESKTOP_UA);
+            conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Accept-Encoding", rangeStart >= 0 ? "identity" : "gzip, deflate");
+
+            if (referer != null && !referer.isEmpty()) {
+                conn.setRequestProperty("Referer", referer);
+            }
+            if (rangeStart >= 0) {
+                conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+            }
+
+            boolean hasCustomCookie = false;
+            if (headersObj != null) {
+                Iterator<String> keys = headersObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    String v = headersObj.getString(k);
+                    if (k != null && v != null) {
+                        if ("cookie".equalsIgnoreCase(k)) {
+                            hasCustomCookie = true;
+                        }
+                        conn.setRequestProperty(k, v);
+                    }
+                }
+            }
+
+            if (!hasCustomCookie) {
+                try {
+                    String cookie = CookieManager.getInstance().getCookie(currentUrl);
+                    if (cookie != null && !cookie.isEmpty()) {
+                        conn.setRequestProperty("Cookie", cookie);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            if (taskId != null && !taskId.isEmpty()) {
+                activeConnections.put(taskId, conn);
+            }
+
+            int status = conn.getResponseCode();
+            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) {
+                    throw new IOException("重定向缺少 Location 头");
+                }
+                currentUrl = new URL(url, loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new IOException("重定向次数过多");
+    }
+
+    private static InputStream wrapContentEncoding(InputStream in, String encoding) throws IOException {
+        if (encoding == null) return in;
+        String low = encoding.toLowerCase();
+        if (low.contains("gzip")) return new GZIPInputStream(in);
+        if (low.contains("deflate")) return new InflaterInputStream(in);
+        return in;
+    }
+
+    private void emitProgress(String taskId, String phase, long downloaded, long total, int percent) {
+        JSObject payload = new JSObject();
+        payload.put("taskId", taskId);
+        payload.put("phase", phase);
+        payload.put("downloadedBytes", downloaded);
+        payload.put("totalBytes", total);
+        payload.put("percent", percent);
+        notifyListeners("downloadProgress", payload);
+    }
+
+    private static String decodeEvaluateJsString(String raw) {
+        if (raw == null || "null".equals(raw)) return "{}";
+        try {
+            // evaluateJavascript returns a JSON-encoded string literal like "\"{\\\"title\\\":...}\""
+            return new JSONObject("{\"v\":" + raw + "}").getString("v");
+        } catch (JSONException e) {
+            return raw;
+        }
+    }
+
+    private static void deleteQuietly(File file) {
+        if (file != null && file.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
+    }
+}
