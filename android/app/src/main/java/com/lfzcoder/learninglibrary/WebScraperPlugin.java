@@ -59,6 +59,28 @@ public class WebScraperPlugin extends Plugin {
     private final ConcurrentHashMap<String, HttpURLConnection> activeConnections = new ConcurrentHashMap<>();
     private volatile MutedLoginDialog activeLoginDialog = null;
 
+    @Override
+    public void load() {
+        super.load();
+        ioPool.execute(this::cleanupImportTempDir);
+    }
+
+    private void cleanupImportTempDir() {
+        try {
+            File dir = new File(getContext().getCacheDir(), "import_tmp");
+            if (!dir.isDirectory()) return;
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            for (File f : files) {
+                if (f.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private AtomicBoolean registerTaskFlag(String taskId) {
         if (taskId == null || taskId.isEmpty()) {
             return new AtomicBoolean(false);
@@ -254,7 +276,16 @@ public class WebScraperPlugin extends Plugin {
                 }
 
                 String encoding = conn.getContentEncoding();
-                InputStream in = wrapContentEncoding(rawIn, encoding);
+                InputStream in;
+                try {
+                    in = wrapContentEncoding(rawIn, encoding);
+                } catch (IOException wrapErr) {
+                    try {
+                        rawIn.close();
+                    } catch (Exception ignored) {
+                    }
+                    throw wrapErr;
+                }
 
                 if ("file".equals(responseType)) {
                     if (status >= 400) {
@@ -383,7 +414,16 @@ public class WebScraperPlugin extends Plugin {
             hiddenWv.setVisibility(View.INVISIBLE);
             hiddenWv.setAlpha(0f);
 
+            final Runnable[] timeoutGuardHolder = new Runnable[1];
+            final Runnable[] extractHolder = new Runnable[1];
+
             Runnable cleanup = () -> {
+                if (timeoutGuardHolder[0] != null) {
+                    mainHandler.removeCallbacks(timeoutGuardHolder[0]);
+                }
+                if (extractHolder[0] != null) {
+                    mainHandler.removeCallbacks(extractHolder[0]);
+                }
                 unregisterTaskFlag(taskId, cancelled);
                 try {
                     hiddenWv.stopLoading();
@@ -426,12 +466,14 @@ public class WebScraperPlugin extends Plugin {
                     }
                 });
             };
+            extractHolder[0] = extractAndResolve;
 
             Runnable timeoutGuard = () -> {
                 if (!finished.get()) {
                     extractAndResolve.run();
                 }
             };
+            timeoutGuardHolder[0] = timeoutGuard;
 
             WebSettings settings = hiddenWv.getSettings();
             settings.setJavaScriptEnabled(true);
@@ -585,6 +627,9 @@ public class WebScraperPlugin extends Plugin {
                 deleteQuietly(audioTmp);
                 deleteQuietly(muxedTmp);
                 unregisterTaskFlag(taskId, cancelled);
+                if (taskCancelFlags.isEmpty()) {
+                    ImportForegroundService.stop(getContext());
+                }
             }
         });
     }
@@ -657,7 +702,13 @@ public class WebScraperPlugin extends Plugin {
         }
         taskCancelFlags.clear();
         activeConnections.clear();
+        MutedLoginDialog dlg = activeLoginDialog;
+        activeLoginDialog = null;
+        if (dlg != null) {
+            mainHandler.post(dlg::dismissCancel);
+        }
         ImportForegroundService.stop(getContext());
+        cleanupImportTempDir();
         ioPool.shutdownNow();
         super.handleOnDestroy();
     }

@@ -20,11 +20,16 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * On-demand offline ECDICT SQLite dictionary manager for Android.
@@ -41,6 +46,8 @@ public class OfflineDictionaryPlugin extends Plugin {
 
     private final Object dbLock = new Object();
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean downloadCancelled = new AtomicBoolean(false);
+    private volatile HttpURLConnection activeDownloadConn = null;
     private SQLiteDatabase readOnlyDb = null;
     private long cachedEntries = -1;
     private Set<String> cachedColumns = null;
@@ -403,6 +410,115 @@ public class OfflineDictionaryPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void downloadAndInstall(PluginCall call) {
+        String urlStr = call.getString("url", "").trim();
+        JSObject headersObj = call.getObject("headers");
+        String taskId = call.getString("taskId", "dict-" + System.currentTimeMillis());
+        if (urlStr.isEmpty()) {
+            call.reject("缺少词典下载地址");
+            return;
+        }
+        downloadCancelled.set(false);
+        ioExecutor.execute(() -> {
+            File temp = new File(getDictDir(), DICT_TEMP);
+            HttpURLConnection conn = null;
+            try {
+                if (temp.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    temp.delete();
+                }
+                URL url = new URL(urlStr);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(60000);
+                if (headersObj != null) {
+                    Iterator<String> keys = headersObj.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        String v = headersObj.getString(k);
+                        if (k != null && v != null) {
+                            conn.setRequestProperty(k, v);
+                        }
+                    }
+                }
+                activeDownloadConn = conn;
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    throw new IOException("下载离线词典失败 (HTTP " + status + ")");
+                }
+                long total = conn.getContentLengthLong();
+                long loaded = 0;
+                long lastEmit = 0;
+                try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(temp)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (downloadCancelled.get()) {
+                            throw new IOException("已取消同步离线词典");
+                        }
+                        if (n > 0) {
+                            out.write(buf, 0, n);
+                            loaded += n;
+                            long now = System.currentTimeMillis();
+                            if (now - lastEmit >= 300) {
+                                lastEmit = now;
+                                int pct = total > 0 ? (int) Math.min(99, (loaded * 100) / total) : 15;
+                                JSObject ev = new JSObject();
+                                ev.put("taskId", taskId);
+                                ev.put("loadedBytes", loaded);
+                                ev.put("totalBytes", total);
+                                ev.put("percent", pct);
+                                notifyListeners("dictionaryDownloadProgress", ev);
+                            }
+                        }
+                    }
+                    out.flush();
+                }
+                JSObject st = commitTempFile(temp);
+                JSObject doneEv = new JSObject();
+                doneEv.put("taskId", taskId);
+                doneEv.put("loadedBytes", loaded);
+                doneEv.put("totalBytes", total > 0 ? total : loaded);
+                doneEv.put("percent", 100);
+                notifyListeners("dictionaryDownloadProgress", doneEv);
+                call.resolve(st);
+            } catch (Exception e) {
+                if (temp.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    temp.delete();
+                }
+                call.reject(e.getMessage() != null ? e.getMessage() : "同步离线词典失败");
+            } finally {
+                activeDownloadConn = null;
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelDownload(PluginCall call) {
+        downloadCancelled.set(true);
+        HttpURLConnection conn = activeDownloadConn;
+        if (conn != null) {
+            new Thread(() -> {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }, "dict-cancel").start();
+        }
+        JSObject res = new JSObject();
+        res.put("cancelled", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
     public void remove(PluginCall call) {
         ioExecutor.execute(() -> {
             synchronized (dbLock) {
@@ -428,6 +544,14 @@ public class OfflineDictionaryPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        downloadCancelled.set(true);
+        HttpURLConnection conn = activeDownloadConn;
+        if (conn != null) {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {
+            }
+        }
         synchronized (dbLock) {
             closeDbLocked();
         }
