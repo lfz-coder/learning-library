@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">学习知识库</string>
-    <string name="title_activity_main">学习知识库</string>
+    <string name="app_name">阅格</string>
+    <string name="title_activity_main">阅格</string>
     <string name="package_name">com.lfzcoder.learninglibrary</string>
     <string name="custom_url_scheme">com.lfzcoder.learninglibrary</string>
 </resources>

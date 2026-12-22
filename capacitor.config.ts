@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 
 const config: CapacitorConfig = {
   appId: 'com.lfzcoder.learninglibrary',
-  appName: '学习知识库',
+  appName: '阅格',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

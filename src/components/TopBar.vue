@@ -71,11 +71,19 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
         <AppIcon name="menu" :size="16" />
       </button>
       <div class="wordmark">
-        <span class="book-mark" aria-hidden="true">学</span>
-        <span>学习资料库</span>
+        <span class="book-mark koma-brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="22" height="22" fill="none">
+            <rect x="1" y="1" width="26" height="26" rx="7" fill="#FBF2E3" stroke="#3A322C" stroke-width="1.4"/>
+            <path d="M5.5 10.2C8 9.2 11.4 9.5 14 11V20.5C11.4 19 8 18.7 5.5 19.7V10.2Z" fill="#FFFDF8" stroke="#3A322C" stroke-width="1.4" stroke-linejoin="round"/>
+            <path d="M14 11C16.6 9.5 20 9.2 22.5 10.2V19.7C20 18.7 16.6 19 14 20.5V11Z" fill="#FFFDF8" stroke="#3A322C" stroke-width="1.4" stroke-linejoin="round"/>
+            <path d="M16.5 7.4H20V14.2L18.25 12.8L16.5 14.2V7.4Z" fill="#E99A7D" stroke="#3A322C" stroke-width="1.2" stroke-linejoin="round"/>
+            <path d="M7.8 13.4H11.6M7.8 16H10.6" stroke="#8FA98E" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="wordmark-text">阅格 <small class="wordmark-en">Koma</small></span>
       </div>
-      <div class="mobile-bar-title" :title="chapterTitle || sourceName || '学习资料库'">
-        {{ chapterTitle || sourceName || '学习资料库' }}
+      <div class="mobile-bar-title" :title="chapterTitle || sourceName || '阅格 Koma'">
+        {{ chapterTitle || sourceName || '阅格 Koma' }}
       </div>
       <div v-if="sourceName" class="breadcrumb" aria-label="当前位置">
         <span class="breadcrumb-sep">/</span>
