@@ -1745,7 +1745,7 @@ onBeforeUnmount(() => {
                 </svg>
               </button>
 
-              <Teleport to="body" :disabled="!isMobileViewport">
+              <Teleport :to="isFullscreen && playerEl ? playerEl : 'body'" :disabled="!isMobileViewport">
                 <div
                   v-if="notePopoverOpen"
                   class="ll-vp-sheet-backdrop"
@@ -1947,7 +1947,7 @@ onBeforeUnmount(() => {
                 <span v-if="hasCustomSettings" class="ll-vp-settings-dot" aria-hidden="true" />
               </button>
 
-              <Teleport to="body" :disabled="!isMobileViewport">
+              <Teleport :to="isFullscreen && playerEl ? playerEl : 'body'" :disabled="!isMobileViewport">
                 <div
                   v-if="settingsOpen"
                   class="ll-vp-sheet-backdrop"

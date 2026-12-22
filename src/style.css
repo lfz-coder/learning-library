@@ -12000,7 +12000,7 @@ aside.dict-card {
   height: 100%;
   aspect-ratio: auto !important;
 }
-.ll-video-el {
+.ll-video-player .ll-video-el {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -14318,6 +14318,10 @@ body {
   }
 
   /* 2. Frosted Thumb Bottom Navigation Bar */
+  .toast-stack {
+    bottom: calc(var(--mobile-nav-h) + var(--safe-bottom) + 12px);
+  }
+
   .mobile-bottom-nav {
     display: flex;
     align-items: stretch;
@@ -15004,6 +15008,18 @@ body {
 
   .ll-vp-dock-pill:disabled {
     opacity: 0.5;
+  }
+
+  /* Keep the exit control reachable even when both groups exceed one row. */
+  .ll-video-player.is-fullscreen .ll-video-bar,
+  .ll-video-player.is-fullscreen .ll-video-bar-right {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .ll-video-player.is-fullscreen .ll-vp-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   /* Fullscreen restores full immersive control bar */

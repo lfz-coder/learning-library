@@ -10,6 +10,8 @@ async function openNewChapterEditor(page: Page) {
 
 test('formula palette inserts at the caret, markdown preserves LaTeX underscores, and theme/size preferences persist', async ({ page }) => {
   await page.goto('/')
+  await expect(page.locator('.tree-title').first()).toBeVisible()
+  const initialCount = await page.locator('.tree-title').count()
   await openNewChapterEditor(page)
   await page.getByLabel('章节标题').fill('公式草稿')
   const body = page.getByLabel('章节正文', { exact: true })
@@ -73,7 +75,8 @@ test('formula palette inserts at the caret, markdown preserves LaTeX underscores
   await page.locator('.tree-row').filter({ hasText: '公式草稿' }).hover()
   await page.getByRole('button', { name: '删除「公式草稿」' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '移入回收站' }).click()
-  await expect(page.locator('.tree-title')).toHaveCount(2)
+  await expect(page.locator('.tree-title')).toHaveCount(initialCount)
+  await expect(page.locator('.tree-title').filter({ hasText: '公式草稿' })).toHaveCount(0)
 })
 
 test('rich chapter editor inserts LaTeX and preserves surrounding document markup', async ({ page }) => {

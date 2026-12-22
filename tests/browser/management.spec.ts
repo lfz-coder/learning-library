@@ -141,7 +141,7 @@ test('edits to imported chapters survive reload and stale writes retain their dr
     await p.goto('/')
     await p.getByRole('button', { name: '切换资料源' }).click()
     await p.getByRole('menuitemradio', { name: new RegExp(sourceName) }).click()
-    await p.getByRole('button', { name: '选区检查', exact: true }).click()
+    await p.getByRole('button', { name: '下一节', exact: true }).click()
     await p.locator('.app-bar').getByRole('button', { name: '编辑章节' }).click()
   }
   const second = await context.newPage()
@@ -162,6 +162,8 @@ test('edits to imported chapters survive reload and stale writes retain their dr
 
 test('remove an import history entry without removing the chapter catalog', async ({ page }) => {
   await page.goto('/')
+  await expect(page.locator('.tree-title').first()).toBeVisible()
+  const before = await page.locator('.tree-title').allTextContents()
   await page.getByRole('button', { name: '资料管理' }).click()
   await page.getByRole('tab', { name: /导入任务/ }).click()
   const record = page.locator('.task').filter({ hasText: '历史导入测试' })
@@ -175,7 +177,7 @@ test('remove an import history entry without removing the chapter catalog', asyn
   await expect(record).toHaveCount(0)
 
   await page.reload()
-  await expect(page.locator('.tree-title')).toHaveCount(2)
+  await expect(page.locator('.tree-title')).toHaveText(before)
   await page.getByRole('button', { name: '资料管理' }).click()
   await page.getByRole('tab', { name: /导入任务/ }).click()
   await expect(record).toHaveCount(0)
@@ -214,10 +216,10 @@ test('single desktop manager entry, unified naming, backup menu restore warning/
 
   // Backup dropdown menu displays both JSON actions with clear descriptions
   await dialog.getByRole('button', { name: '数据备份', exact: true }).click()
-  const exportItem = page.getByRole('menuitem', { name: /导出全库数据 \(JSON\)/ })
-  const restoreItem = page.getByRole('menuitem', { name: /从 JSON 备份恢复/ })
-  await expect(exportItem).toContainText('不含离线快照与图片')
-  await expect(restoreItem).toContainText('仅支持上方导出的 .json 备份文件')
+  const exportItem = page.getByRole('menuitem', { name: /导出轻量元数据 \(JSON\)/ })
+  const restoreItem = page.getByRole('menuitem', { name: /从备份恢复/ })
+  await expect(exportItem).toContainText('仅含资料源配置、书架分组、自建章节、进度与便利贴')
+  await expect(restoreItem).toContainText('自动识别完整 .zip 备份或轻量 .json 备份文件')
   await page.keyboard.press('Escape')
 
   // Restoring JSON backup shows overwrite warning + archivedSources count and reports states in toast

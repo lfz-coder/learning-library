@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isLocalBackend } from '../lib/backend'
 import { computed, ref } from 'vue'
 import type { ContentPage, ImportMetrics, ImportTask, OrphanMediaScanResult, SourceConfig, SourceGroup, SourceInput } from '../types/library'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
@@ -196,11 +197,13 @@ async function confirmEmptyTrash() {
   if (ok) emit('empty-trash')
 }
 
-const TAB_ORDER: ManagerTab[] = ['sources', 'tasks', 'trash', 'diagnostics', 'mcp']
+const localMode = isLocalBackend()
+const TAB_ORDER: ManagerTab[] = localMode ? ['sources', 'tasks', 'trash'] : ['sources', 'tasks', 'trash', 'diagnostics', 'mcp']
 const tabListRef = ref<HTMLElement>()
 const dialogBodyRef = ref<HTMLElement>()
 
 function selectTab(next: ManagerTab) {
+  if (!TAB_ORDER.includes(next)) next = 'sources'
   tab.value = next
   emit('diagnostics-visible', next === 'diagnostics')
   dialogBodyRef.value?.scrollTo({ top: 0, behavior: 'auto' })
@@ -312,10 +315,11 @@ defineExpose({ open, close })
           :tabindex="tab === 'trash' ? 0 : -1"
           @click="selectTab('trash')"
         >
-          <span class="dialog-tab-label">回收站</span>
+          <span class="dialog-tab-label">{{ localMode ? '快传·更新·回收站' : '回收站' }}</span>
           <span v-if="totalTrash" class="dialog-tab-badge">{{ totalTrash }}</span>
         </button>
         <button
+          v-if="!localMode"
           type="button"
           role="tab"
           class="dialog-tab"
@@ -327,6 +331,7 @@ defineExpose({ open, close })
           <span class="dialog-tab-label">运行诊断</span>
         </button>
         <button
+          v-if="!localMode"
           type="button"
           role="tab"
           class="dialog-tab"

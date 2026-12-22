@@ -1,5 +1,12 @@
 import { expect, test } from '@playwright/test'
 
+// Keep snapshot fixtures independent of saved edits from earlier browser tests.
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/library/d2l-zh/chapters', route => route.fulfill({ json: {
+    pages: [{ id: 'page', sourceId: 'd2l-zh', title: '选区检查', localPath: 'page.html', order: 0 }], trash: [],
+  } }))
+})
+
 const sample = `<table>
   <thead><tr><th>项目</th><th>参数名称</th><th>需要检查的条件</th></tr></thead>
   <tbody>

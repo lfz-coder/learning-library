@@ -86,11 +86,13 @@ test('trash supports single purge, countdown badges, and empty trash on isolated
   await expect(srcARow).toHaveCount(0)
   await expect(page.locator('.toast-item').last()).toContainText('已彻底删除资料源')
 
-  // Empty trash clears remaining srcB and ch2
+  // Other specs may also have archived sources in this shared fixture.
+  const sourceCount = await dialog.locator('.trash-row').count() - 1
+  expect(sourceCount).toBeGreaterThanOrEqual(1)
   await dialog.getByRole('button', { name: '清空回收站' }).click()
   alertDlg = page.getByRole('alertdialog')
   await expect(alertDlg).toContainText('清空回收站')
-  await expect(alertDlg).toContainText('1 个资料源')
+  await expect(alertDlg).toContainText(`${sourceCount} 个资料源`)
   await expect(alertDlg).toContainText('1 篇章节')
   await alertDlg.getByRole('button', { name: '清空回收站' }).click()
 

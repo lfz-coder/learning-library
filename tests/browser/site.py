@@ -116,4 +116,8 @@ with tempfile.TemporaryDirectory() as tmp:
             self.end_headers()
             self.wfile.write(data)
 
-    ThreadingHTTPServer(("127.0.0.1",19731), App).serve_forever()
+    class FixtureServer(ThreadingHTTPServer):
+        # A cold browser can open more connections than Python 3.12's default backlog.
+        request_queue_size = 128
+
+    FixtureServer(("127.0.0.1",19731), App).serve_forever()

@@ -154,10 +154,10 @@ test('Tiptap rich editor uploads local image and inserts video/audio nodes that 
     await expect(editorAudio).toBeVisible()
     await expect(editorAudio).toHaveAttribute('src', 'https://example.org/demo-audio.mp3')
 
-    // 4. Save chapter and verify reading mode (after DOMPurify) preserves img, video[controls], audio[controls]
+    // 4. Save chapter and verify reading mode (after DOMPurify) preserves img, video.ll-video-el, audio[controls]
     await page.getByRole('button', { name: '保存章节' }).click()
     await expect(page.locator(`.snapshot img[src="${imgSrc}"]`)).toBeVisible()
-    await expect(page.locator(`.snapshot video[controls][src="${videoSrc}"]`)).toBeVisible()
+    await expect(page.locator(`.snapshot video.ll-video-el:has(source[src="${videoSrc}"])`)).toBeVisible()
     await expect(page.locator('.snapshot audio[controls][src="https://example.org/demo-audio.mp3"]')).toBeVisible()
   } finally {
     await request.delete(chapterUrl, { data: {} }).catch(() => null)

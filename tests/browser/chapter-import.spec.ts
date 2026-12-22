@@ -57,14 +57,14 @@ test('empty source dual actions and sidebar + menu import local documents as cha
   await addChapterBtn.click()
   const menu = page.getByRole('menu', { name: '新增章节' })
   await expect(menu.getByRole('menuitem', { name: /新建空白章节/ })).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: /导入本地文档为章节/ })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: /导入本地文档\/视频为章节/ })).toBeVisible()
 
   const mdDoc = '# 批量导入 Markdown\n\n这是从左侧菜单批量导入的 Markdown 章节正文。\n'
   const secondHtml = '<!doctype html><html><body><h1>批量导入 HTML</h1><p>第二篇批量导入内容。</p></body></html>'
 
   const [batchChooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    menu.getByRole('menuitem', { name: /导入本地文档为章节/ }).click(),
+    menu.getByRole('menuitem', { name: /导入本地文档\/视频为章节/ }).click(),
   ])
   await batchChooser.setFiles([
     { name: 'batch-one.md', mimeType: 'text/markdown', buffer: Buffer.from(mdDoc, 'utf-8') },
