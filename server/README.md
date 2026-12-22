@@ -1,8 +1,10 @@
-# 导入服务
+# 导入与本地后端服务（阅格 Koma）
 
-在 `learning-library` 目录执行 `python3 -m server.import_server`，服务监听 `127.0.0.1:8787`。Vite 开发服务器会把 `/api` 代理到该服务。
+在 `learning-library` 目录执行 `python3 -m server.import_server`（或通过根目录 `npm run start:all` 一键启动），服务默认监听 `127.0.0.1:8787`。Vite 开发服务器会把 `/api` 与 `/mcp` 代理到该服务。
 
-`POST /api/import` 接收资料源配置，输出到 `public/content/<source-id>/manifest.json`、`pages/` 和 `assets/`。通用适配器抓取同域页面，D2L、MkDocs 与 CSDN 专栏和文章有专用适配器。
+`POST /api/import` 接收资料源配置，输出到 `public/content/<source-id>/manifest.json`、`pages/` 和 `assets/`。通用适配器抓取同域页面，D2L、MkDocs 与 CSDN 专栏/文章有专用适配器；视频课程导入与媒体抓取支持 B 站（多 P / 画质 / 字幕 / 登录态）及三层通用媒体网址识别（直链 / 静态 HTML / 动态网络嗅探），并自动提取视频真实首帧封面。
+
+此外，后端内置按需开启的 **局域网安全快传服务**（`server/lan_transfer.py`，6 位配对码鉴权，支持电脑 ↔ Android 双向资料互导、流式同步 `ecdict.db` 词典与推送 APK）及 **本地 Streamable HTTP MCP 服务端**（`/mcp`，`server/mcp_server.py`）。
 
 ## 文件导入与格式转换（Filee）
 
