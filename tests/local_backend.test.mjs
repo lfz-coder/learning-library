@@ -60,6 +60,7 @@ class MemoryFileStore {
     const buf = this.files.get(relPath)
     return buf ? new TextDecoder().decode(buf) : null
   }
+  async listFiles() { return Array.from(this.files.keys()) }
   async readBytes(relPath) {
     return this.files.get(relPath) ?? null
   }
@@ -897,6 +898,8 @@ test('Review fixes: backup export/re-import round-trip and ZIP export size guard
   await router1.handle(`/api/sources/${imp.sourceId}/group`, 'PUT', { groupId: grp.id })
   await router1.handle(`/api/sources/${imp.sourceId}/pin`, 'PUT', { pinned: true })
 
+  await fs1.writeBytes('_media/sample.png', new Uint8Array([1, 2, 3]))
+  await fs1.writeText('removed-book/private.txt', 'not part of this backup')
   // Export backup ZIP on device 1 and import into fresh device 2
   const backupZip = await router1.exportPayload('/api/backup?format=zip')
   assert.ok(backupZip.bytes && backupZip.bytes.byteLength > 20)
@@ -917,6 +920,9 @@ test('Review fixes: backup export/re-import round-trip and ZIP export size guard
   const { pages: pages2 } = await router2.handle(`/api/library/${imp.sourceId}/chapters`, 'GET')
   assert.equal(pages2.length, 1)
 
+  assert.match(await fs2.readText(imp.sourceId + '/' + pages2[0].localPath), /这是备份正文/)
+  assert.deepEqual(await fs2.readBytes('_media/sample.png'), new Uint8Array([1, 2, 3]))
+  assert.equal(await fs2.exists('removed-book/private.txt'), false)
   // Verify ZIP export size guard via statSize
   const db3 = new NodeSqliteExecutor()
   const fs3 = new MemoryFileStore()
@@ -925,7 +931,31 @@ test('Review fixes: backup export/re-import round-trip and ZIP export size guard
   const router3 = new LocalBackendRouter(db3, fs3)
   const vid = await router3.importLocalFile(new Uint8Array([1, 2, 3, 4]), 'huge.mp4')
   await assert.rejects(
+    () => router3.exportPayload('/api/backup?format=zip'), /180 MB/,
+  )
+  await assert.rejects(
     () => router3.exportPayload(`/api/sources/${vid.sourceId}/export?format=zip`),
     /180 MB/,
   )
+})
+
+test('full Android backup restores video bytes, subtitle cues and subtitle search', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+  const original = new LocalBackendRouter(db, fs)
+  const { sourceId } = await original.importLocalFile(new Uint8Array([1, 2, 3, 4]), 'lesson.mp4')
+  const { pages } = await original.handle(`/api/library/${sourceId}/chapters`, 'GET')
+  await original.handle(`/api/sources/${sourceId}/chapters/${pages[0].id}/subtitles`, 'POST', {
+    filename: 'lesson.srt', content: '1\n00:00:01,000 --> 00:00:03,000\n备份字幕回归\n',
+  })
+  const backup = await original.exportPayload('/api/backup?format=zip')
+  const targetDb = new NodeSqliteExecutor()
+  await runMigrations(targetDb)
+  const targetFs = new MemoryFileStore()
+  const restored = new LocalBackendRouter(targetDb, targetFs)
+  await restored.importZip(backup.bytes, backup.filename)
+  for (const [path, bytes] of fs.files) assert.deepEqual(await targetFs.readBytes(path), bytes)
+  assert.match((await targetDb.query('SELECT cues_json FROM chapter_subtitles'))[0].cues_json, /备份字幕回归/)
+  assert.equal((await restored.handle('/api/search?q=备份字幕回归', 'GET')).items.length, 1)
 })

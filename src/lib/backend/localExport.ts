@@ -362,6 +362,7 @@ export async function exportLocalSourceZip(
 export async function exportLocalBackup(
   db: SqlExecutor,
   format: 'json' | 'zip',
+  fs: FileStore,
 ): Promise<LocalExportPayload> {
   const sourceRows = await db.query<{
     id: string
@@ -411,6 +412,7 @@ export async function exportLocalBackup(
     platform: 'android-local',
     sources,
     sourceGroups,
+    chapterSubtitles: await db.query('SELECT * FROM chapter_subtitles'),
     importedPages,
     chapterEdits,
     readingStates,
@@ -421,7 +423,22 @@ export async function exportLocalBackup(
   const jsonText = JSON.stringify(payload, null, 2)
   const dateTag = new Date().toISOString().slice(0, 10)
   if (format === 'zip') {
-    const archive = zipSync({ 'backup.json': strToU8(jsonText) }, { level: 6 })
+    if (!fs.listFiles) throw new Error('当前存储无法列出备份文件')
+    const metadata = strToU8(jsonText)
+    const files: Zippable = { 'backup.json': metadata }
+    const roots = new Set(['_media', ...sources.map(s => s.id)])
+    let total = metadata.length
+    for (const rel of await fs.listFiles()) {
+      if (!roots.has(rel.split('/')[0])) continue
+      const size = await fs.statSize?.(rel)
+      if (total + (size ?? 0) > MAX_LOCAL_ZIP_EXPORT_BYTES) throw new Error('完整备份超过 180 MB，请分资料源导出')
+      const bytes = await fs.readBytes(rel)
+      if (!bytes) throw new Error('读取备份文件失败，请重试')
+      total += bytes.length
+      if (total > MAX_LOCAL_ZIP_EXPORT_BYTES) throw new Error('完整备份超过 180 MB，请分资料源导出')
+      files['content/' + rel] = PRECOMPRESSED_EXT_RE.test(rel) ? [bytes, { level: 0 }] : bytes
+    }
+    const archive = zipSync(files, { level: 6 })
     return {
       filename: `learning-library-backup-${dateTag}.zip`,
       mime: 'application/zip',

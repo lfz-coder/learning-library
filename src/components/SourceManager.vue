@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
+import { isLocalBackend, importOfflineZipFile } from '../lib/backend'
 import SourceForm from './SourceForm.vue'
 import AppIcon from './AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './AppActionMenu.vue'
@@ -372,6 +373,29 @@ async function onBackupFilePicked(event: Event) {
   const lowerName = file.name.toLowerCase()
   const isZip = lowerName.endsWith('.zip') || file.type === 'application/zip' || file.type === 'application/x-zip-compressed'
 
+  if (isLocalBackend()) {
+    if (!isZip) {
+      showToast('手机端请使用 ZIP 备份恢复，JSON 仅含元数据。', 'error')
+      return
+    }
+    if (!await confirm({
+      title: '从 ZIP 备份恢复',
+      message: '备份中的同名文件和相同 ID 的记录将覆盖本地内容。请先备份当前资料，确定继续吗？',
+      confirmText: '确认恢复',
+    })) return
+    restoring.value = true
+    try {
+      const summary = await importOfflineZipFile(file)
+      showToast(`已恢复「${summary.sourceName}」：${summary.pagesImported} 篇章节，${summary.notesImported} 条便利贴`, 'success')
+      emit('restored')
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '恢复失败', 'error')
+    } finally {
+      restoring.value = false
+    }
+    return
+  }
+
   if (isZip) {
     const mb = (file.size / (1024 * 1024)).toFixed(1)
     const ok = await confirm({
@@ -620,8 +644,8 @@ const backupMenuItems = computed<ActionMenuItem[]>(() => [
   },
   {
     id: 'restore-backup',
-    label: '从备份恢复 (ZIP / JSON)',
-    description: '自动识别完整 .zip 备份或轻量 .json 备份文件',
+    label: isLocalBackend() ? '从 ZIP 备份恢复' : '从备份恢复 (ZIP / JSON)',
+    description: isLocalBackend() ? '支持电脑或手机导出的 .zip 备份' : '自动识别完整 .zip 备份或轻量 .json 备份文件',
     icon: 'rotate-ccw',
     dividerBefore: true,
     disabled: restoring.value || backingUp.value,
@@ -952,7 +976,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
             show-chevron
             :disabled="restoring || backingUp"
           />
-          <input ref="backupInput" type="file" accept=".zip,.json,application/zip,application/json" style="display: none" @change="onBackupFilePicked" />
+          <input ref="backupInput" type="file" :accept="isLocalBackend() ? '.zip,application/zip' : '.zip,.json,application/zip,application/json'"  style="display: none" @change="onBackupFilePicked" />
 
           <AppActionMenu
             v-if="canUpload"

@@ -135,6 +135,20 @@ export class CapacitorFileStore implements FileStore {
     }
   }
 
+  async listFiles(): Promise<string[]> {
+    const paths: string[] = []
+    const visit = async (prefix: string) => {
+      const { files } = await Filesystem.readdir({ directory: Directory.Data, path: this.fullPath(prefix) })
+      for (const entry of files) {
+        const rel = prefix + entry.name
+        if (entry.type === 'directory') await visit(rel + '/')
+        else paths.push(rel)
+      }
+    }
+    await visit('')
+    return paths
+  }
+
   async readBytes(relPath: string): Promise<Uint8Array | null> {
     try {
       const res = await Filesystem.readFile({

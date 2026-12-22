@@ -25,6 +25,7 @@ export interface SqlExecutor {
 }
 
 export interface FileStore {
+  listFiles?(): Promise<string[]>
   /** Write UTF-8 text relative to the content root (e.g. "my-src/pages/p1.html"). */
   writeText(relPath: string, content: string): Promise<void>
   /** Write binary bytes relative to the content root (e.g. "my-src/assets/clip.mp4"). */

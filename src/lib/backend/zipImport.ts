@@ -544,6 +544,7 @@ async function importBackupZip(
   let payload: {
     sources?: Array<SourceConfig & { archivedAt?: string }>
     sourceGroups?: BackupRow[]
+    chapterSubtitles?: BackupRow[]
     importedPages?: BackupRow[]
     chapterEdits?: BackupRow[]
     notes?: BackupRow[]
@@ -678,6 +679,15 @@ async function importBackupZip(
       )
     }
 
+    for (const row of list(payload.chapterSubtitles)) {
+      const sid = str(row.source_id)
+      const rel = sanitizeZipPath(str(row.rel_path))
+      if (!sourceIds.has(sid) || !str(row.page_id) || !rel) continue
+      await db.run(
+        'INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [sid, str(row.page_id), rel, str(row.label, '字幕'), str(row.srclang, 'zh'), jsonText(row.cues_json, '[]'), now],
+      )
+    }
     for (const n of list(payload.notes)) {
       const sid = str(n.source_id)
       if (!sourceIds.has(sid) || !str(n.id) || !str(n.page_id)) continue

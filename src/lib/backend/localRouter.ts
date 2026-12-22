@@ -131,7 +131,7 @@ export class LocalBackendRouter {
     }
     if (path === '/api/backup') {
       const fmt = (query.get('format') || 'json').toLowerCase() === 'zip' ? 'zip' : 'json'
-      return exportLocalBackup(this.db, fmt)
+      return exportLocalBackup(this.db, fmt, this.fs)
     }
     throw new UnsupportedFeatureError('该导出格式仅在桌面版支持')
   }
