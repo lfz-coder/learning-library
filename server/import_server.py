@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import mimetypes
 import os
 import select
 import socket
@@ -66,6 +67,13 @@ from .mcp_server import (
     list_tool_descriptors_for_ui,
 )
 from .search_index import SearchIndex
+from .storage_paths import (
+    decode_save_export_payload,
+    get_storage_paths_info,
+    open_allowed_path,
+    save_to_default_export_dir,
+    set_default_export_dir,
+)
 from .task_store import (
     NoteConflict,
     TaskStore,
@@ -93,6 +101,93 @@ STORE.search_index = SEARCH
 METRICS = {"requests": 0}
 # A 50 MB file is ~67 MB of base64, so the JSON envelope gets a little headroom.
 MAX_JSON_BYTES = int(MAX_UPLOAD_BYTES * 4 / 3) + 1024 * 1024
+
+_CONTENT_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".vtt": "text/vtt; charset=utf-8",
+    ".srt": "text/plain; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
+    ".pdf": "application/pdf",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".ogv": "video/ogg",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
+
+
+def _guess_content_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in _CONTENT_MIME_TYPES:
+        return _CONTENT_MIME_TYPES[ext]
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+def _parse_byte_range(range_header: str | None, file_size: int) -> tuple[int, int] | None:
+    """Parse a single HTTP byte Range header.
+
+    Returns (start, end) inclusive, None if no usable bytes Range header was provided,
+    or raises ValueError when the requested byte range is unsatisfiable (HTTP 416).
+    """
+    if not range_header:
+        return None
+    raw = range_header.strip()
+    if not raw.lower().startswith("bytes="):
+        return None
+    spec = raw[6:].strip()
+    if not spec or "," in spec:
+        return None
+    start_str, sep, end_str = spec.partition("-")
+    if not sep:
+        return None
+    start_str = start_str.strip()
+    end_str = end_str.strip()
+    if file_size <= 0:
+        raise ValueError("empty file")
+    if not start_str:
+        # Suffix range: bytes=-N
+        if not end_str or not end_str.isdigit():
+            return None
+        suffix = int(end_str)
+        if suffix <= 0:
+            raise ValueError("unsatisfiable suffix range")
+        start = max(0, file_size - suffix)
+        return start, file_size - 1
+    if not start_str.isdigit():
+        return None
+    start = int(start_str)
+    if start >= file_size:
+        raise ValueError("range start beyond end of file")
+    if not end_str:
+        end = file_size - 1
+    else:
+        if not end_str.isdigit():
+            return None
+        end = int(end_str)
+        if end < start:
+            raise ValueError("range end before start")
+        end = min(end, file_size - 1)
+    return start, end
 
 
 class PayloadTooLarge(Exception):
@@ -332,10 +427,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, capabilities(ext) if ext else formats_payload())
             elif method == "GET" and len(parts) == 4 and parts[:2] == ["api", "convert"] and parts[3] == "download":
                 job_id = parts[2]
+                params = dict(parse_qsl(query))
                 result = CONVERT_JOBS.get(job_id).get("result") or {}
-                self.send_file(CONVERT_JOBS.path(job_id),
-                               result.get("contentType") or "application/octet-stream",
-                               result.get("filename") or "converted")
+                filename = result.get("filename") or "converted"
+                if (params.get("saveTo") or "").strip().lower() == "default":
+                    saved = save_to_default_export_dir(STORE, filename, src_path=CONVERT_JOBS.path(job_id))
+                    self.send_json(200, saved)
+                else:
+                    self.send_file(CONVERT_JOBS.path(job_id),
+                                   result.get("contentType") or "application/octet-stream",
+                                   filename)
             elif method == "GET" and len(parts) == 3 and parts[:2] == ["api", "convert"]:
                 self.send_json(200, CONVERT_JOBS.get(parts[2]))
             elif method == "POST" and parts == ["api", "convert", "file"]:
@@ -403,9 +504,46 @@ class Handler(BaseHTTPRequestHandler):
                 task = FILE_IMPORTS.submit(self.read_json())
                 invalidate_source_frameworks_cache(task.get("sourceId"))
                 self.send_json(202, task)
+            elif method == "POST" and parts == ["probe-video"]:
+                from .video_import import is_bilibili_video_url, load_saved_bilibili_cookies, probe_video
+
+                data = self.read_json()
+                url = str(data.get("url") or "").strip()
+                if not url:
+                    raise ValueError("请提供视频链接")
+                proxy = str(data.get("proxy") or "").strip()
+                browser_prof = str(data.get("browserProfile") or data.get("browser_profile") or "").strip()
+                cookies: dict[str, str] | None = None
+                if is_bilibili_video_url(url):
+                    try:
+                        saved_cookies = load_saved_bilibili_cookies(DATA, browser_profile=browser_prof)
+                        if saved_cookies:
+                            cookies = saved_cookies
+                    except Exception:
+                        cookies = None
+                try:
+                    result = probe_video(url, cookies=cookies, proxy=proxy)
+                except (OSError, RuntimeError) as exc:
+                    self.send_json(502, {"error": f"探测视频画质失败：{exc}"})
+                    return True
+                self.send_json(200, result)
             elif method == "POST" and not parts:
                 data = self.read_json()
-                source = SourceConfig.from_dict(data["source"])
+                raw_source = dict(data["source"])
+                explicit_top_eps = None
+                for key in ("selectedEpisodes", "selected_episodes", "episodeIndices", "episode_indices"):
+                    if key in data and data[key] is not None:
+                        explicit_top_eps = data[key]
+                        break
+                if explicit_top_eps is not None:
+                    if not isinstance(explicit_top_eps, (list, tuple)):
+                        raise ValueError("selectedEpisodes 应为分集列表")
+                    cleaned_eps = [str(item).strip() for item in explicit_top_eps if str(item).strip()]
+                    if not cleaned_eps:
+                        raise ValueError("请至少选择一集")
+                    if "selectedEpisodes" not in raw_source:
+                        raw_source["selectedEpisodes"] = cleaned_eps
+                source = SourceConfig.from_dict(raw_source)
                 invalidate_source_frameworks_cache(source.id)
                 self.send_json(202, IMPORTS.start(source, data.get("taskId")))
             elif method == "DELETE" and parts == ["history"]:
@@ -420,6 +558,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(202, IMPORTS.confirm_login(parts[0]))
             elif method == "POST" and len(parts) == 2 and parts[1] == "skip-page":
                 self.send_json(202, IMPORTS.skip_page(parts[0]))
+            elif method == "POST" and len(parts) == 2 and parts[1] == "fallback-quality":
+                self.send_json(202, IMPORTS.fallback_quality(parts[0]))
             else:
                 self.send_json(404, {"error": "Not found"})
         except (KeyError, TypeError, ValueError) as exc:
@@ -612,10 +752,113 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
             return True
 
+    def handle_storage(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if path not in (
+            "/api/storage/paths",
+            "/api/storage/export-path",
+            "/api/storage/open-path",
+            "/api/storage/save-export",
+        ):
+            return False
+        try:
+            if method == "GET" and path == "/api/storage/paths":
+                self.send_json(200, get_storage_paths_info(STORE, DATA, ROOT))
+                return True
+            if method in ("PUT", "POST") and path == "/api/storage/export-path":
+                data = self.read_json()
+                raw_path = data.get("path")
+                create_if_missing = bool(data.get("createIfMissing", False))
+                set_default_export_dir(STORE, raw_path, create_if_missing=create_if_missing)
+                self.send_json(200, get_storage_paths_info(STORE, DATA, ROOT))
+                return True
+            if method == "POST" and path == "/api/storage/open-path":
+                data = self.read_json()
+                target = str(data.get("target") or "")
+                file_path = data.get("path")
+                result = open_allowed_path(
+                    STORE,
+                    DATA,
+                    ROOT,
+                    target,
+                    file_path if isinstance(file_path, str) else None,
+                )
+                self.send_json(200, result)
+                return True
+            if method == "POST" and path == "/api/storage/save-export":
+                data = self.read_json()
+                filename, raw_bytes = decode_save_export_payload(data)
+                saved = save_to_default_export_dir(STORE, filename, data=raw_bytes)
+                self.send_json(200, saved)
+                return True
+            return False
+        except PayloadTooLarge as exc:
+            self.send_json(413, {"error": str(exc)})
+        except PermissionError as exc:
+            self.send_json(403, {"error": str(exc)})
+        except FileNotFoundError as exc:
+            self.send_json(404, {"error": str(exc)})
+        except (KeyError, TypeError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            self.send_json(500, {"error": str(exc)})
+        return True
+
+    def handle_chapter_subtitles(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if method not in ("POST", "DELETE"):
+            return False
+        if not path.startswith("/api/sources/") or not path.endswith("/subtitles"):
+            return False
+        parts = [unquote(p) for p in path.strip("/").split("/")]
+        if len(parts) != 6 or parts[:2] != ["api", "sources"] or parts[3] != "chapters" or parts[5] != "subtitles":
+            return False
+        source_id, page_id = parts[2], parts[4]
+        try:
+            if method == "POST":
+                data = self.read_json()
+                content: str | bytes
+                if isinstance(data.get("contentBase64"), str) and data["contentBase64"].strip():
+                    import base64
+                    content = base64.b64decode(data["contentBase64"].strip())
+                elif isinstance(data.get("content"), str):
+                    content = data["content"]
+                else:
+                    raise ValueError("请提供字幕文件内容")
+                filename = str(data.get("filename") or "subtitles.srt").strip() or "subtitles.srt"
+                label = str(data.get("label") or "").strip()
+                srclang = str(data.get("srclang") or "zh").strip() or "zh"
+                result = CHAPTERS.set_chapter_subtitles(
+                    source_id,
+                    page_id,
+                    content=content,
+                    filename=filename,
+                    label=label,
+                    srclang=srclang,
+                )
+                self.send_json(200, result)
+                return True
+            result = CHAPTERS.clear_chapter_subtitles(source_id, page_id)
+            self.send_json(200, result)
+            return True
+        except LookupError as exc:
+            self.send_json(404, {"error": str(exc)})
+            return True
+        except (KeyError, TypeError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+            return True
+        except Exception as exc:
+            self.send_json(500, {"error": f"字幕操作失败：{exc}"})
+            return True
+
     def do_POST(self) -> None:
+        if self.handle_chapter_subtitles("POST"):
+            return
         if self.handle_mcp_endpoint("POST"):
             return
         if self.handle_mcp_admin("POST"):
+            return
+        if self.handle_storage("POST"):
             return
         if self.handle_review("POST"):
             return
@@ -849,8 +1092,121 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
         return True
 
+    def _send_empty(self, status: int, extra_headers: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def serve_content(self, path_only: str, *, head_only: bool = False) -> bool:
+        if not path_only.startswith("/content/"):
+            return False
+        raw_rel = unquote(path_only[len("/content/"):])
+        if not raw_rel or "\x00" in raw_rel or "\\" in raw_rel:
+            if head_only:
+                self._send_empty(404)
+            else:
+                self.send_json(404, {"error": "Not found"})
+            return True
+        rel_parts = [part for part in raw_rel.split("/") if part]
+        if not rel_parts or any(part in {".", ".."} for part in rel_parts):
+            if head_only:
+                self._send_empty(404)
+            else:
+                self.send_json(404, {"error": "Not found"})
+            return True
+        root_resolved = ROOT.resolve()
+        try:
+            target = (root_resolved / Path(*rel_parts)).resolve()
+        except OSError:
+            if head_only:
+                self._send_empty(404)
+            else:
+                self.send_json(404, {"error": "Not found"})
+            return True
+        if not target.is_relative_to(root_resolved) or not target.is_file():
+            if head_only:
+                self._send_empty(404)
+            else:
+                self.send_json(404, {"error": "Not found"})
+            return True
+
+        try:
+            file_size = target.stat().st_size
+        except OSError:
+            if head_only:
+                self._send_empty(404)
+            else:
+                self.send_json(404, {"error": "Not found"})
+            return True
+
+        content_type = _guess_content_type(target)
+        range_header = self.headers.get("Range")
+        try:
+            byte_range = _parse_byte_range(range_header, file_size)
+        except ValueError:
+            self._send_empty(416, {
+                "Content-Range": f"bytes */{file_size}",
+                "Accept-Ranges": "bytes",
+            })
+            return True
+
+        if byte_range is not None:
+            start, end = byte_range
+            length = end - start + 1
+            self.send_response(206)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            if head_only:
+                return True
+            remaining = length
+            try:
+                with target.open("rb") as fh:
+                    fh.seek(start)
+                    while remaining > 0:
+                        chunk = fh.read(min(64 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            return True
+
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(file_size))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        if head_only:
+            return True
+        try:
+            with target.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(64 * 1024), b""):
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        return True
+
+    def do_HEAD(self) -> None:
+        METRICS["requests"] += 1
+        path_only, _, _query = self.path.partition("?")
+        if self.serve_content(path_only, head_only=True):
+            return
+        self._send_empty(404)
+
     def do_GET(self) -> None:
         METRICS["requests"] += 1
+        path_only, _, query = self.path.partition("?")
+        if self.serve_content(path_only, head_only=False):
+            return
         if self.handle_mcp_endpoint("GET"):
             return
         if self.handle_mcp_admin("GET"):
@@ -865,7 +1221,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.handle_convert("GET"):
             return
-        path_only, _, query = self.path.partition("?")
+        if self.handle_storage("GET"):
+            return
         if path_only.startswith("/api/sources/") and path_only.endswith("/live-preview"):
             parts = [unquote(p) for p in path_only.strip("/").split("/")]
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "live-preview":
@@ -908,24 +1265,33 @@ class Handler(BaseHTTPRequestHandler):
             parts = [unquote(p) for p in path_only.strip("/").split("/")]
             params = dict(parse_qsl(query))
             fmt = (params.get("format") or "zip").lower()
+            save_to_default = (params.get("saveTo") or "").strip().lower() == "default"
             try:
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "export":
                     source_id = parts[2]
                     if fmt == "md":
                         filename, md_text = export_source_markdown(STORE, CHAPTERS, source_id, params.get("framework"), params.get("variant"))
-                        return self.send_attachment(filename, "text/markdown; charset=utf-8", md_text.encode("utf-8"))
+                        md_bytes = md_text.encode("utf-8")
+                        if save_to_default:
+                            return self.send_json(200, save_to_default_export_dir(STORE, filename, data=md_bytes))
+                        return self.send_attachment(filename, "text/markdown; charset=utf-8", md_bytes)
                     filename, zip_bytes = export_source_zip(STORE, CHAPTERS, source_id)
+                    if save_to_default:
+                        return self.send_json(200, save_to_default_export_dir(STORE, filename, data=zip_bytes))
                     return self.send_attachment(filename, "application/zip", zip_bytes)
                 if len(parts) == 6 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "chapters" and parts[5] == "export":
                     source_id, page_id = parts[2], parts[4]
                     filename, md_text = export_chapter_markdown(STORE, CHAPTERS, source_id, page_id, params.get("framework"), params.get("variant"))
-                    return self.send_attachment(filename, "text/markdown; charset=utf-8", md_text.encode("utf-8"))
+                    md_bytes = md_text.encode("utf-8")
+                    if save_to_default:
+                        return self.send_json(200, save_to_default_export_dir(STORE, filename, data=md_bytes))
+                    return self.send_attachment(filename, "text/markdown; charset=utf-8", md_bytes)
             except KeyError as exc:
                 return self.send_json(404, {"error": str(exc.args[0] if exc.args else exc)})
             except FrameworkSelectionRequired as exc:
                 return self.send_json(409, {"error": str(exc), "frameworks": exc.frameworks})
             except ValueError as exc:
-                return self.send_json(422, {"error": str(exc)})
+                return self.send_json(400 if save_to_default else 422, {"error": str(exc)})
             except Exception as exc:
                 return self.send_json(500, {"error": f"导出失败：{exc}"})
         if manage(self, "GET", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
@@ -962,18 +1328,41 @@ class Handler(BaseHTTPRequestHandler):
         if path_only == "/api/backup":
             params = dict(parse_qsl(query))
             fmt = (params.get("format") or "json").strip().lower()
+            save_to_default = (params.get("saveTo") or "").strip().lower() == "default"
             if fmt == "zip":
                 tmp_path: Path | None = None
                 try:
                     tmp_path, filename, _meta = create_backup_zip(STORE, ROOT)
-                    self.send_file(tmp_path, "application/zip", filename)
+                    if save_to_default:
+                        saved = save_to_default_export_dir(STORE, filename, src_path=tmp_path)
+                        self.send_json(200, saved)
+                    else:
+                        self.send_file(tmp_path, "application/zip", filename)
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
                 except Exception as exc:
                     self.send_json(500, {"error": f"打包完整备份失败：{exc}"})
                 finally:
                     if tmp_path is not None:
                         tmp_path.unlink(missing_ok=True)
                 return
-            self.send_json(200, build_backup_payload(STORE))
+            payload = build_backup_payload(STORE)
+            if save_to_default:
+                try:
+                    date_tag = time.strftime("%Y-%m-%d")
+                    json_bytes = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+                    saved = save_to_default_export_dir(
+                        STORE,
+                        f"learning-library-backup-{date_tag}.json",
+                        data=json_bytes,
+                    )
+                    self.send_json(200, saved)
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    self.send_json(500, {"error": f"保存备份失败：{exc}"})
+                return
+            self.send_json(200, payload)
             return
         if path_only == "/api/storage/orphans":
             active_ids = {t.source_id for t in STORE.recover() if t.status in ACTIVE_IMPORT_STATUSES}
@@ -992,6 +1381,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(404, {"error": "Not found"})
 
     def do_DELETE(self) -> None:
+        if self.handle_chapter_subtitles("DELETE"):
+            return
         if self.handle_review("DELETE"):
             return
         if self.handle_import("DELETE"):
@@ -1014,6 +1405,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self) -> None:
         if self.handle_mcp_admin("PUT"):
+            return
+        if self.handle_storage("PUT"):
             return
         if self.handle_review("PUT"):
             return
@@ -1046,6 +1439,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    import atexit
+    import signal
+    import threading
+    from .browser_session import BrowserSession
+
     ensure_mcp_config(STORE)
     http = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("LEARNING_PORT", "8787"))), Handler)
     IMPORTS.recover()
@@ -1053,5 +1451,28 @@ if __name__ == "__main__":
     TRASH_CLEANER.start_background()
     IMPORTS.start_workers()
     SEARCH.ensure_ready_background()
+
+    _shutdown_once = threading.Event()
+
+    def _graceful_shutdown(*_args) -> None:
+        if _shutdown_once.is_set():
+            return
+        _shutdown_once.set()
+        try:
+            IMPORTS.shutdown(timeout=8.0)
+        finally:
+            BrowserSession.close_all_active()
+
+    def _handle_signal(_signum, _frame) -> None:
+        threading.Thread(target=http.shutdown, name="http-shutdown", daemon=True).start()
+
+    atexit.register(_graceful_shutdown)
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
     print(f"Listening on http://127.0.0.1:{http.server_port}", flush=True)
-    http.serve_forever()
+    try:
+        http.serve_forever()
+    finally:
+        http.server_close()
+        _graceful_shutdown()
