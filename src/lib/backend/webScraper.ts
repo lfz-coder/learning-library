@@ -86,6 +86,22 @@ export interface DownloadProgressEvent {
   percent: number
 }
 
+export interface ExtractVideoPosterOptions {
+  videoRelPath: string
+  posterRelPath: string
+  timeUs?: number
+  maxWidth?: number
+}
+
+export interface ExtractVideoPosterResult {
+  ok: boolean
+  relPath: string
+  bytes: number
+  width?: number
+  height?: number
+  error?: string
+}
+
 export interface WebScraperBridge {
   openLoginDialog(options: LoginDialogOptions): Promise<LoginDialogResult>
   getCookies(options: { url: string }): Promise<CookieResult>
@@ -93,6 +109,7 @@ export interface WebScraperBridge {
   httpGet(options: NativeHttpGetOptions): Promise<NativeHttpGetResult>
   renderPage(options: RenderPageOptions): Promise<RenderPageResult>
   downloadAndMuxMedia(options: DownloadAndMuxOptions): Promise<DownloadAndMuxResult>
+  extractVideoPoster?(options: ExtractVideoPosterOptions): Promise<ExtractVideoPosterResult>
   cancelTask(options: { taskId: string }): Promise<{ cancelled: boolean }>
   startForeground(options: { title: string; message: string; progress?: number }): Promise<void>
   updateForeground(options: { title: string; message: string; progress?: number }): Promise<void>
@@ -107,6 +124,7 @@ interface WebScraperNativePlugin {
   httpGet(options: NativeHttpGetOptions): Promise<NativeHttpGetResult>
   renderPage(options: RenderPageOptions): Promise<RenderPageResult>
   downloadAndMuxMedia(options: DownloadAndMuxOptions): Promise<DownloadAndMuxResult>
+  extractVideoPoster(options: ExtractVideoPosterOptions): Promise<ExtractVideoPosterResult>
   cancelTask(options: { taskId: string }): Promise<{ cancelled: boolean }>
   startForeground(options: { title: string; message: string; progress?: number }): Promise<void>
   updateForeground(options: { title: string; message: string; progress?: number }): Promise<void>
@@ -135,6 +153,7 @@ export function createCapacitorWebScraper(): WebScraperBridge {
     httpGet: (options) => nativePlugin.httpGet(options),
     renderPage: (options) => nativePlugin.renderPage(options),
     downloadAndMuxMedia: (options) => nativePlugin.downloadAndMuxMedia(options),
+    extractVideoPoster: (options) => nativePlugin.extractVideoPoster(options),
     cancelTask: (options) => nativePlugin.cancelTask(options),
     startForeground: (options) => nativePlugin.startForeground(options),
     updateForeground: (options) => nativePlugin.updateForeground(options),

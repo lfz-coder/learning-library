@@ -488,6 +488,7 @@ export async function saveLocalSourceAsset(params: {
   filename: string
   contentType: string
   bytes: Uint8Array
+  scraper?: WebScraperBridge
 }): Promise<HostedMediaAsset> {
   const sid = (params.sourceId || '').trim()
   if (!sid || sid.includes('/') || sid.includes('\\') || sid.includes('..')) {
@@ -524,6 +525,24 @@ export async function saveLocalSourceAsset(params: {
   const assetRel = `assets/${checksum}${canonicalExt}`
   await params.fs.writeBytes(`${sid}/${assetRel}`, params.bytes)
 
+  let posterUrl: string | undefined
+  if (rule.kind === 'video' && typeof params.scraper?.extractVideoPoster === 'function') {
+    const posterRel = `assets/${checksum}-poster.jpg`
+    try {
+      const extracted = await params.scraper.extractVideoPoster({
+        videoRelPath: `${sid}/${assetRel}`,
+        posterRelPath: `${sid}/${posterRel}`,
+        timeUs: 1_000_000,
+        maxWidth: 960,
+      })
+      if (extracted?.ok && extracted.bytes > 0) {
+        posterUrl = `/content/${encodeURIComponent(sid)}/${posterRel}`
+      }
+    } catch {
+      // Best-effort poster extraction
+    }
+  }
+
   return {
     url: `/content/${encodeURIComponent(sid)}/${assetRel}`,
     name: rawName || `asset${canonicalExt}`,
@@ -531,6 +550,7 @@ export async function saveLocalSourceAsset(params: {
     kind: rule.kind,
     size: params.bytes.byteLength,
     sha256: checksum,
+    ...(posterUrl ? { posterUrl } : {}),
   }
 }
 
@@ -587,6 +607,7 @@ export async function fetchMobileRemoteMedia(params: {
   }
 
   let size = 0
+  let posterUrl: string | undefined
   if (info.kind === 'video') {
     const dl = await params.scraper.downloadAndMuxMedia({
       taskId,
@@ -596,6 +617,49 @@ export async function fetchMobileRemoteMedia(params: {
       title: info.title || fileName,
     })
     size = dl.bytes
+
+    const posterRelPath = params.sourceId
+      ? `${params.sourceId.trim()}/assets/url-${hash}-poster.jpg`
+      : `_media/url-${hash}-poster.jpg`
+    const posterPublicUrl = params.sourceId
+      ? `/content/${encodeURIComponent(params.sourceId.trim())}/assets/url-${hash}-poster.jpg`
+      : `/content/_media/url-${hash}-poster.jpg`
+
+    const remotePoster = String(info.videoProbe?.poster || '').trim()
+    if (remotePoster && /^https?:\/\//i.test(remotePoster)) {
+      try {
+        const pRes = await params.scraper.httpGet({
+          url: remotePoster,
+          referer: effReferer,
+          responseType: 'file',
+          destRelPath: posterRelPath,
+          timeoutMs: 15000,
+          maxBytes: 10 * 1024 * 1024,
+          taskId,
+        })
+        const ct = String(pRes.contentType || '').toLowerCase()
+        if (pRes.status < 400 && pRes.bytes > 0 && (!ct || ct.startsWith('image/'))) {
+          posterUrl = posterPublicUrl
+        }
+      } catch {
+        // fallback to native frame extraction
+      }
+    }
+    if (!posterUrl && typeof params.scraper.extractVideoPoster === 'function') {
+      try {
+        const extracted = await params.scraper.extractVideoPoster({
+          videoRelPath: destRelPath,
+          posterRelPath,
+          timeUs: 1_000_000,
+          maxWidth: 960,
+        })
+        if (extracted?.ok && extracted.bytes > 0) {
+          posterUrl = posterPublicUrl
+        }
+      } catch {
+        // Best-effort poster extraction
+      }
+    }
   } else {
     const dl = await params.scraper.httpGet({
       url: mediaUrl,
@@ -620,5 +684,6 @@ export async function fetchMobileRemoteMedia(params: {
     size,
     originalUrl: params.url.trim(),
     title: info.title || fileName,
+    ...(posterUrl ? { posterUrl } : {}),
   }
 }

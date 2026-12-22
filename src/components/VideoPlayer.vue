@@ -68,6 +68,14 @@ const props = withDefaults(
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 const ROTATIONS = [0, 90, 180, 270] as const
+const TRANSPARENT_POSTER_DATA_URI =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+
+const hasRealPoster = computed(() => Boolean(props.poster && props.poster.trim()))
+const effectivePoster = computed(() => (hasRealPoster.value ? props.poster!.trim() : TRANSPARENT_POSTER_DATA_URI))
+const frameReady = ref(false)
+let previewPrimed = false
+let previewSeekPending = false
 
 const playerEl = ref<HTMLElement>()
 const stageEl = ref<HTMLElement>()
@@ -604,6 +612,7 @@ function onLoadedMetadata() {
         hasSavedBreakpoint.value = true
       } else {
         hasSavedBreakpoint.value = false
+        primeFirstFramePreview(el)
       }
     }
   } else if (pendingSeekTime !== null && duration.value > 0) {
@@ -613,7 +622,53 @@ function onLoadedMetadata() {
     currentTime.value = target
     restoredFrom.value = null
     persistProgress(true)
+  } else {
+    primeFirstFramePreview(el)
   }
+}
+
+function primeFirstFramePreview(el: HTMLVideoElement) {
+  if (hasRealPoster.value || previewPrimed || !el.paused) return
+  if (el.readyState >= 2 && el.videoWidth > 0) {
+    frameReady.value = true
+    previewPrimed = true
+    return
+  }
+  if (!Number.isFinite(el.duration) || el.duration <= 0) return
+  previewPrimed = true
+  previewSeekPending = true
+  try {
+    // Gently nudge the decoder to paint an initial preview frame while paused & silent
+    const target = Math.min(0.1, Math.max(0.001, el.duration * 0.02))
+    if (el.currentTime < target) {
+      el.currentTime = target
+    }
+  } catch {
+    previewSeekPending = false
+  }
+}
+
+function onLoadedData() {
+  const el = videoEl.value
+  if (!el) return
+  if (el.readyState >= 2 && el.videoWidth > 0) {
+    frameReady.value = true
+  }
+  if (!hasRealPoster.value && !previewPrimed) {
+    primeFirstFramePreview(el)
+  }
+}
+
+function onVideoSeeked() {
+  const el = videoEl.value
+  if (previewSeekPending) {
+    previewSeekPending = false
+    if (el && el.readyState >= 2 && el.videoWidth > 0) {
+      frameReady.value = true
+    }
+    return
+  }
+  onTimeUpdate()
 }
 
 function onTimeUpdate() {
@@ -633,6 +688,8 @@ function onTimeUpdate() {
 }
 
 function onPlay() {
+  previewSeekPending = false
+  frameReady.value = true
   playing.value = true
   ended.value = false
   restoredFrom.value = null
@@ -1416,12 +1473,17 @@ onBeforeUnmount(() => {
     @mouseleave="onPlayerPointerLeave"
     @keydown="onKeydown"
   >
-    <div ref="stageEl" class="ll-video-stage" :style="{ aspectRatio: aspectRatioStyle }">
+    <div
+      ref="stageEl"
+      class="ll-video-stage"
+      :class="{ 'no-real-poster': !hasRealPoster && !frameReady && !playing }"
+      :style="{ aspectRatio: aspectRatioStyle }"
+    >
       <video
         ref="videoEl"
         class="ll-video-el"
         :style="videoStyle"
-        :poster="poster || undefined"
+        :poster="effectivePoster"
         :muted="muted"
         :loop="loop"
         preload="metadata"
@@ -1430,8 +1492,9 @@ onBeforeUnmount(() => {
         @click="onVideoClick"
         @dblclick="toggleFullscreen"
         @loadedmetadata="onLoadedMetadata"
+        @loadeddata="onLoadedData"
         @timeupdate="onTimeUpdate"
-        @seeked="onTimeUpdate"
+        @seeked="onVideoSeeked"
         @progress="updateBuffered"
         @play="onPlay"
         @pause="onPause"

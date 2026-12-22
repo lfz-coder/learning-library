@@ -223,6 +223,7 @@ async function submitUrl() {
       mime: cand?.mime || inspected?.mime || '',
       kind,
       originalUrl: url,
+      posterUrl: kind === 'video' && inspected?.videoProbe?.poster ? inspected.videoProbe.poster : undefined,
     })
     urlInput.value = ''
     emit('close')

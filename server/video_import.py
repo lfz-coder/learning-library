@@ -97,6 +97,58 @@ def has_ffmpeg() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
+def _extract_video_poster_ffmpeg(
+    video_path: Path,
+    dest_jpg: Path,
+    *,
+    max_width: int = 960,
+    timeout: float = 20.0,
+) -> bool:
+    """Extract a representative JPEG poster frame from a local video via ffmpeg.
+
+    Tries 1s first (to avoid pure-black fade-in frames) and falls back to 0s for short clips.
+    Returns True if a non-empty JPEG was written to ``dest_jpg``.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not video_path.is_file():
+        return False
+
+    dest_jpg.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ll-poster-") as tmpdir:
+        tmp_jpg = Path(tmpdir) / "poster.jpg"
+        for seek_sec in ("1", "0"):
+            if tmp_jpg.exists():
+                try:
+                    tmp_jpg.unlink()
+                except OSError:
+                    pass
+            cmd = [
+                ffmpeg,
+                "-y",
+                "-loglevel",
+                "error",
+                "-ss",
+                seek_sec,
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-vf",
+                f"scale='min({max(64, int(max_width))},iw)':-2",
+                "-q:v",
+                "4",
+                str(tmp_jpg),
+            ]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
+                if proc.returncode == 0 and tmp_jpg.is_file() and tmp_jpg.stat().st_size > 0:
+                    publish_file(dest_jpg, tmp_jpg)
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                return False
+    return False
+
+
 def format_size(size_bytes: int | None) -> str:
     if not size_bytes or size_bytes <= 0:
         return ""
@@ -1625,6 +1677,32 @@ class BilibiliVideoImporter:
         except Exception:
             return "", "", False
 
+    def _extract_local_poster(self, asset_rel: Path) -> tuple[str, str, bool]:
+        video_path = self.folder / asset_rel
+        if not video_path.is_file():
+            return "", "", False
+        poster_rel = f"assets/{asset_rel.stem}-poster.jpg"
+        dest_path = self.folder / poster_rel
+        existed_before = dest_path.is_file()
+        if not existed_before and not _extract_video_poster_ffmpeg(video_path, dest_path):
+            return "", "", False
+        if not dest_path.is_file() or dest_path.stat().st_size == 0:
+            return "", "", False
+        data = dest_path.read_bytes()
+        self.store.save_assets(
+            self.progress.task_id,
+            self.source.id,
+            [{
+                "id": identifier(poster_rel),
+                "original_url": f"poster://{asset_rel.as_posix()}",
+                "local_path": poster_rel,
+                "content_type": "image/jpeg",
+                "size": len(data),
+                "checksum": hashlib.sha256(data).hexdigest(),
+            }],
+        )
+        return "../" + poster_rel, poster_rel, not existed_before
+
     def _download_subtitles(
         self,
         ep_probe: dict[str, Any],
@@ -1899,6 +1977,11 @@ class BilibiliVideoImporter:
                             created_assets.append(poster_rel)
                         if poster_url and poster_rel:
                             poster_cache[poster_url] = (poster_src, poster_rel)
+
+                    if not poster_src:
+                        poster_src, poster_rel, poster_created = self._extract_local_poster(asset_rel)
+                        if poster_created and poster_rel:
+                            created_assets.append(poster_rel)
 
                     subtitle_tracks, sub_created = self._download_subtitles(ep_target, cookies)
                     if sub_created:

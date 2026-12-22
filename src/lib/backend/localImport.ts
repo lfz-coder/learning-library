@@ -5,6 +5,7 @@ import { sanitizeImportedHtml } from './htmlSanitize'
 import { indexChapter, reindexSource } from './searchIndex'
 import { importOfflinePackageZip } from './zipImport'
 import type { FileStore, SqlExecutor } from './types'
+import type { WebScraperBridge } from './webScraper'
 import type { SourceConfig } from '../../types/library'
 
 export type LocalImportFormat = 'zip' | 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'video'
@@ -1024,6 +1025,8 @@ async function parseFileToChapters(
   splitIntoChapters: boolean,
   writeAsset: (relPath: string, data: Uint8Array) => Promise<void>,
   writeAssetInput: (relPath: string, data: BinaryInput) => Promise<void>,
+  scraper?: WebScraperBridge,
+  onExternalAssetWritten?: (fullRelPath: string) => void,
 ): Promise<{ title: string; description: string; chapters: ParsedChapter[]; assetsImported: number }> {
   const byteLength = inputByteLength(input)
   const maxBytes = format === 'video' ? MAX_LOCAL_VIDEO_BYTES : MAX_LOCAL_DOC_BYTES
@@ -1035,18 +1038,43 @@ async function parseFileToChapters(
   if (format === 'video') {
     const { ext, mime } = videoMimeFromFilename(filename)
     const title = stripExtension(filename)
-    const assetRel = `assets/vid-${shortHash(`${filename}:${Date.now()}:${byteLength}`)}${ext}`
+    const vidHash = shortHash(`${filename}:${Date.now()}:${byteLength}`)
+    const assetRel = `assets/vid-${vidHash}${ext}`
     await writeAssetInput(assetRel, input)
     const publicUrl = `/content/${encodeURIComponent(sourceId)}/${assetRel}`
+
+    let posterAttr = ''
+    let assetsImported = 1
+    if (typeof scraper?.extractVideoPoster === 'function') {
+      const posterRel = `assets/poster-${vidHash}.jpg`
+      const posterFullRel = `${sourceId}/${posterRel}`
+      try {
+        const extracted = await scraper.extractVideoPoster({
+          videoRelPath: `${sourceId}/${assetRel}`,
+          posterRelPath: posterFullRel,
+          timeUs: 1_000_000,
+          maxWidth: 960,
+        })
+        if (extracted?.ok && extracted.bytes > 0) {
+          onExternalAssetWritten?.(posterFullRel)
+          assetsImported++
+          const publicPosterUrl = `/content/${encodeURIComponent(sourceId)}/${posterRel}`
+          posterAttr = ` poster="${escapeAttr(publicPosterUrl)}"`
+        }
+      } catch {
+        // Best-effort poster extraction
+      }
+    }
+
     const html = [
       `<h1>${escapeHtml(title)}</h1>`,
-      `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicUrl)}"><source src="${escapeAttr(publicUrl)}" type="${escapeAttr(mime)}" /></video>`,
+      `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicUrl)}"${posterAttr}><source src="${escapeAttr(publicUrl)}" type="${escapeAttr(mime)}" /></video>`,
     ].join('\n')
     return {
       title,
       description: '从手机本地视频导入',
       chapters: [{ id: makeShortId('vid'), parentId: null, title, html }],
-      assetsImported: 1,
+      assetsImported,
     }
   }
 
@@ -1079,6 +1107,7 @@ export async function importLocalFileAsSource(
   filename: string,
   db: SqlExecutor,
   fs: FileStore,
+  scraper?: WebScraperBridge,
 ): Promise<LocalImportSummary> {
   const format = detectLocalImportFormat(filename)
   if (!format) {
@@ -1121,7 +1150,17 @@ export async function importLocalFileAsSource(
   }
 
   try {
-    const parsed = await parseFileToChapters(format, input, filename, sourceId, true, writeAsset, writeAssetInput)
+    const parsed = await parseFileToChapters(
+      format,
+      input,
+      filename,
+      sourceId,
+      true,
+      writeAsset,
+      writeAssetInput,
+      scraper,
+      (fullRel) => writtenRelPaths.push(fullRel),
+    )
     if (!parsed.chapters.length) {
       throw new Error('未能从文件中提取到有效内容')
     }

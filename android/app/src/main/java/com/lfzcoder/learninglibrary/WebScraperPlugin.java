@@ -2,6 +2,8 @@ package com.lfzcoder.learninglibrary;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.media.MediaMetadataRetriever;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -680,6 +682,123 @@ public class WebScraperPlugin extends Plugin {
                 unregisterTaskFlag(taskId, cancelled);
                 if (taskCancelFlags.isEmpty()) {
                     ImportForegroundService.stop(getContext());
+                }
+            }
+        });
+    }
+
+    // ==================== 4b. Native Video Poster Frame Extraction ====================
+
+    @PluginMethod
+    public void extractVideoPoster(PluginCall call) {
+        String videoRelPath = call.getString("videoRelPath", "");
+        String posterRelPath = call.getString("posterRelPath", "");
+        long timeUs = call.getLong("timeUs", 1_000_000L);
+        int maxWidth = Math.max(64, Math.min(1920, call.getInt("maxWidth", 960)));
+
+        if (videoRelPath == null || videoRelPath.trim().isEmpty()
+            || posterRelPath == null || posterRelPath.trim().isEmpty()) {
+            JSObject empty = new JSObject();
+            empty.put("ok", false);
+            empty.put("relPath", "");
+            empty.put("bytes", 0);
+            call.resolve(empty);
+            return;
+        }
+
+        ioPool.execute(() -> {
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            Bitmap frame = null;
+            Bitmap output = null;
+            File tmpFile = null;
+            try {
+                File videoFile = resolveContentDestFile(videoRelPath.trim());
+                File posterFile = resolveContentDestFile(posterRelPath.trim());
+                if (!videoFile.isFile() || videoFile.length() == 0) {
+                    JSObject empty = new JSObject();
+                    empty.put("ok", false);
+                    empty.put("relPath", "");
+                    empty.put("bytes", 0);
+                    call.resolve(empty);
+                    return;
+                }
+
+                retriever.setDataSource(videoFile.getAbsolutePath());
+                if (timeUs > 0) {
+                    frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                }
+                if (frame == null) {
+                    frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                }
+                if (frame == null) {
+                    frame = retriever.getFrameAtTime(-1);
+                }
+                if (frame == null) {
+                    JSObject empty = new JSObject();
+                    empty.put("ok", false);
+                    empty.put("relPath", "");
+                    empty.put("bytes", 0);
+                    call.resolve(empty);
+                    return;
+                }
+
+                int srcW = frame.getWidth();
+                int srcH = frame.getHeight();
+                if (srcW > maxWidth && srcW > 0 && srcH > 0) {
+                    int dstH = Math.max(1, Math.round((float) srcH * maxWidth / srcW));
+                    output = Bitmap.createScaledBitmap(frame, maxWidth, dstH, true);
+                } else {
+                    output = frame;
+                }
+
+                File parent = posterFile.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    parent.mkdirs();
+                }
+                tmpFile = new File(parent != null ? parent : getImportTempDir(),
+                    ".poster_" + System.nanoTime() + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    boolean ok = output.compress(Bitmap.CompressFormat.JPEG, 82, fos);
+                    fos.flush();
+                    if (!ok || tmpFile.length() == 0) {
+                        throw new IOException("JPEG 编码失败");
+                    }
+                }
+                if (posterFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    posterFile.delete();
+                }
+                if (!tmpFile.renameTo(posterFile)) {
+                    MediaMuxerHelper.copyOrMoveAtomically(tmpFile, posterFile, null);
+                }
+                tmpFile = null;
+
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("relPath", posterRelPath.trim());
+                res.put("bytes", posterFile.length());
+                res.put("width", output.getWidth());
+                res.put("height", output.getHeight());
+                call.resolve(res);
+            } catch (Exception e) {
+                JSObject fail = new JSObject();
+                fail.put("ok", false);
+                fail.put("relPath", "");
+                fail.put("bytes", 0);
+                fail.put("error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                call.resolve(fail);
+            } finally {
+                deleteQuietly(tmpFile);
+                if (output != null && output != frame && !output.isRecycled()) {
+                    output.recycle();
+                }
+                if (frame != null && !frame.isRecycled()) {
+                    frame.recycle();
+                }
+                try {
+                    retriever.release();
+                } catch (Exception ignored) {
                 }
             }
         });

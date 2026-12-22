@@ -149,6 +149,43 @@ class MediaInspectTests(unittest.TestCase):
             self.assertEqual(len(pages_dir), 1)
             self.assertIn("<video", pages_dir[0].read_text("utf-8"))
 
+    def test_video_poster_extraction_and_asset_upload_poster_url(self) -> None:
+        from unittest import mock
+        from server.asset_upload import save_source_asset
+        from server.video_import import _extract_video_poster_ffmpeg
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = TaskStore(root / "library.db")
+            src = SourceConfig(id="poster-demo", name="封面测试", homepage="https://example.com/v.mp4", kind="website")
+            store.save_source(src)
+            video_file = root / "sample.mp4"
+            video_file.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            poster_file = root / "poster.jpg"
+
+            def fake_run(cmd, **_kwargs):
+                out_path = Path(cmd[-1])
+                out_path.write_bytes(b"\xff\xd8\xff\xe0FAKEJPEG")
+                return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+            with mock.patch("server.video_import.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                 mock.patch("server.video_import.subprocess.run", side_effect=fake_run):
+                self.assertTrue(_extract_video_poster_ffmpeg(video_file, poster_file))
+                self.assertTrue(poster_file.is_file())
+
+                saved = save_source_asset(
+                    store,
+                    root,
+                    src.id,
+                    filename="demo.mp4",
+                    content_type="video/mp4",
+                    data=b"\x00\x00\x00\x18ftypmp42demo",
+                )
+                self.assertEqual(saved["kind"], "video")
+                self.assertTrue(saved.get("posterUrl", "").endswith("-poster.jpg"))
+                poster_rel = saved["posterUrl"].split(f"/content/{src.id}/", 1)[1]
+                self.assertTrue((root / src.id / poster_rel).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

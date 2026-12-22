@@ -12430,6 +12430,13 @@ aside.dict-card {
   background: #0f1412;
   overflow: hidden;
 }
+.ll-video-stage.no-real-poster {
+  background:
+    radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--accent) 18%, #1a231f) 0%, #101613 68%, #0b0f0d 100%);
+}
+.ll-video-stage.no-real-poster .ll-video-el {
+  background: transparent;
+}
 .ll-video-player.is-fullscreen .ll-video-stage {
   width: 100%;
   height: 100%;

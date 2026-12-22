@@ -666,11 +666,14 @@ export const RichVideo = Node.create({
       })
       head.append(label, delBtn)
 
+      const TRANSPARENT_POSTER_DATA_URI =
+        'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+
       const video = document.createElement('video')
       video.controls = true
       video.preload = 'metadata'
       if (node.attrs.src) video.src = String(node.attrs.src)
-      if (node.attrs.poster) video.poster = String(node.attrs.poster)
+      video.poster = node.attrs.poster ? String(node.attrs.poster) : TRANSPARENT_POSTER_DATA_URI
       if (node.attrs.title) video.title = String(node.attrs.title)
 
       wrap.append(head, video)
@@ -680,8 +683,9 @@ export const RichVideo = Node.create({
         update(updatedNode) {
           if (updatedNode.type.name !== 'richVideo') return false
           video.src = String(updatedNode.attrs.src || '')
-          if (updatedNode.attrs.poster) video.poster = String(updatedNode.attrs.poster)
-          else video.removeAttribute('poster')
+          video.poster = updatedNode.attrs.poster
+            ? String(updatedNode.attrs.poster)
+            : TRANSPARENT_POSTER_DATA_URI
           label.textContent = updatedNode.attrs.title ? `视频 · ${updatedNode.attrs.title}` : '视频'
           return true
         },

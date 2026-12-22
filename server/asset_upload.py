@@ -185,7 +185,7 @@ def save_source_asset(
     if not target.exists():
         target.write_bytes(data)
 
-    return {
+    result: dict[str, Any] = {
         "url": f"/content/{quote(clean_source_id, safe='')}/assets/{checksum}{ext}",
         "name": _clean_filename(filename, ext),
         "mime": canonical_mime,
@@ -193,3 +193,13 @@ def save_source_asset(
         "size": len(data),
         "sha256": checksum,
     }
+    if kind == "video":
+        from .video_import import _extract_video_poster_ffmpeg
+
+        poster_target = assets_dir / f"{checksum}-poster.jpg"
+        if not poster_target.exists():
+            _extract_video_poster_ffmpeg(target, poster_target)
+        if poster_target.is_file() and poster_target.stat().st_size > 0:
+            result["posterUrl"] = f"/content/{quote(clean_source_id, safe='')}/assets/{checksum}-poster.jpg"
+
+    return result

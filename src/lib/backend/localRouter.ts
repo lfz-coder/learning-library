@@ -100,7 +100,7 @@ export class LocalBackendRouter {
   }
 
   async importLocalFile(input: BinaryInput, filename: string): Promise<LocalImportSummary> {
-    return importLocalFileAsSource(input, filename, this.db, this.fs)
+    return importLocalFileAsSource(input, filename, this.db, this.fs, this.scraper)
   }
 
   async importLocalChapter(
@@ -1230,6 +1230,7 @@ export class LocalBackendRouter {
       filename,
       contentType,
       bytes,
+      scraper: this.scraper,
     })
   }
 

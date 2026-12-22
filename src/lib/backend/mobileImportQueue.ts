@@ -665,6 +665,16 @@ export class MobileImportQueue {
 
       const pageId = `bili-${shortHash(ep.id)}`
       const publicVideoUrl = `/content/${encodeURIComponent(source.id)}/${videoRel}`
+      const remotePoster = String((ep as { poster?: string }).poster || probe.poster || '').trim()
+      const publicPosterUrl = await this.resolveVideoPosterUrl({
+        sourceId: source.id,
+        videoRel,
+        remotePosterUrl: remotePoster,
+        referer,
+        taskId,
+        writtenFiles,
+      })
+      const posterAttr = publicPosterUrl ? ` poster="${escapeAttr(publicPosterUrl)}"` : ''
       const trackTags: string[] = []
       const now = utcNow()
 
@@ -689,7 +699,7 @@ export class MobileImportQueue {
 
       const chapterHtml = [
         `<h1>${escapeHtml(ep.title)}</h1>`,
-        `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicVideoUrl)}" data-quality-label="${escapeAttr(streams.qualityLabel)}" data-has-audio="${streams.hasAudio ? '1' : '0'}">`,
+        `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicVideoUrl)}"${posterAttr} data-quality-label="${escapeAttr(streams.qualityLabel)}" data-has-audio="${streams.hasAudio ? '1' : '0'}">`,
         `<source src="${escapeAttr(publicVideoUrl)}" type="video/mp4" />`,
         ...trackTags,
         `</video>`,
@@ -756,9 +766,18 @@ export class MobileImportQueue {
     this.metricsCounters.assets++
 
     const publicVideoUrl = `/content/${encodeURIComponent(source.id)}/${videoRel}`
+    const publicPosterUrl = await this.resolveVideoPosterUrl({
+      sourceId: source.id,
+      videoRel,
+      remotePosterUrl: String(probe.poster || '').trim(),
+      referer: url,
+      taskId,
+      writtenFiles,
+    })
+    const posterAttr = publicPosterUrl ? ` poster="${escapeAttr(publicPosterUrl)}"` : ''
     const html = [
       `<h1>${escapeHtml(title)}</h1>`,
-      `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicVideoUrl)}"><source src="${escapeAttr(publicVideoUrl)}" type="video/mp4" /></video>`,
+      `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicVideoUrl)}"${posterAttr}><source src="${escapeAttr(publicVideoUrl)}" type="video/mp4" /></video>`,
     ].join('\n')
 
     const localPath = `pages/${pageId}.html`
@@ -782,6 +801,68 @@ export class MobileImportQueue {
     })
     committedPageIds.push(pageId)
     this.metricsCounters.pages++
+  }
+
+  private async resolveVideoPosterUrl(params: {
+    sourceId: string
+    videoRel: string
+    remotePosterUrl?: string
+    referer: string
+    taskId: string
+    writtenFiles: string[]
+  }): Promise<string> {
+    const { sourceId, videoRel, remotePosterUrl, referer, taskId, writtenFiles } = params
+    const posterHash = shortHash(`${sourceId}:${videoRel}:${remotePosterUrl || ''}`)
+
+    if (remotePosterUrl && /^https?:\/\//i.test(remotePosterUrl)) {
+      const pathPart = remotePosterUrl.split('?')[0].split('#')[0]
+      const m = pathPart.match(/\.(jpg|jpeg|png|webp)$/i)
+      const ext = m ? (m[1].toLowerCase() === 'jpeg' ? '.jpg' : `.${m[1].toLowerCase()}`) : '.jpg'
+      const posterRel = `assets/poster-${posterHash}${ext}`
+      const posterFullRel = `${sourceId}/${posterRel}`
+      try {
+        const res = await this.scraper.httpGet({
+          url: remotePosterUrl,
+          referer,
+          responseType: 'file',
+          destRelPath: posterFullRel,
+          timeoutMs: 15000,
+          maxBytes: 10 * 1024 * 1024,
+          taskId,
+        })
+        const ct = String(res.contentType || '').toLowerCase()
+        if (res.status < 400 && res.bytes > 0 && (!ct || ct.startsWith('image/'))) {
+          writtenFiles.push(posterFullRel)
+          this.metricsCounters.assets++
+          return `/content/${encodeURIComponent(sourceId)}/${posterRel}`
+        }
+        await this.fs.deletePath(posterFullRel).catch(() => {})
+      } catch {
+        await this.fs.deletePath(posterFullRel).catch(() => {})
+      }
+    }
+
+    if (typeof this.scraper.extractVideoPoster === 'function') {
+      const posterRel = `assets/poster-${posterHash}.jpg`
+      const posterFullRel = `${sourceId}/${posterRel}`
+      try {
+        const extracted = await this.scraper.extractVideoPoster({
+          videoRelPath: `${sourceId}/${videoRel}`,
+          posterRelPath: posterFullRel,
+          timeUs: 1_000_000,
+          maxWidth: 960,
+        })
+        if (extracted?.ok && extracted.bytes > 0) {
+          writtenFiles.push(posterFullRel)
+          this.metricsCounters.assets++
+          return `/content/${encodeURIComponent(sourceId)}/${posterRel}`
+        }
+      } catch {
+        // Best-effort poster extraction
+      }
+    }
+
+    return ''
   }
 
   private async runDirectMediaImport(

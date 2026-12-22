@@ -41,6 +41,7 @@ export async function uploadSourceMediaFile(sourceId: string, file: File): Promi
     kind: (data.kind === 'video' || data.kind === 'audio' ? data.kind : 'image'),
     size: data.size,
     sha256: data.sha256,
+    posterUrl: data.posterUrl ? String(data.posterUrl) : undefined,
   }
 }
 
@@ -85,6 +86,7 @@ export function formatMediaMarkdown(asset: {
   kind: 'image' | 'audio' | 'video'
   name?: string
   mime?: string
+  posterUrl?: string
 }): string {
   const safeName = (asset.name || (asset.kind === 'image' ? '图片' : asset.kind === 'video' ? '视频' : '音频'))
     .replace(/[\[\]\r\n]/g, '_')
@@ -95,7 +97,10 @@ export function formatMediaMarkdown(asset: {
   const attrUrl = safeUrl.replaceAll('"', '&quot;')
   const attrTitle = safeName.replaceAll('"', '&quot;')
   if (asset.kind === 'video') {
-    return `<video controls muted playsinline preload="metadata" src="${attrUrl}" title="${attrTitle}"></video>`
+    const posterAttr = asset.posterUrl?.trim()
+      ? ` poster="${asset.posterUrl.trim().replaceAll('"', '&quot;')}"`
+      : ''
+    return `<video controls muted playsinline preload="metadata" src="${attrUrl}"${posterAttr} title="${attrTitle}"></video>`
   }
   return `<audio controls preload="metadata" src="${attrUrl}" title="${attrTitle}"></audio>`
 }

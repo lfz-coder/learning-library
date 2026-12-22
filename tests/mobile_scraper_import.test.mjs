@@ -615,3 +615,64 @@ test('mobile unified /api/media/inspect, WebView sniffedMedia, /assets/upload de
   assert.ok(fetchedNote.url.startsWith('/content/_media/'))
   assert.ok(fs.files.has(fetchedNote.url.replace(/^\/content\//, '')))
 })
+
+test('mobile video poster extraction works for Bilibili, local video import, upload, and fetch-url', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+  const baseScraper = makeMockBiliScraper(fs, {
+    onRenderPage: async (opts) => ({
+      title: '演示视频',
+      finalUrl: opts.url,
+      html: '<div id="app"></div>',
+      sniffedMedia: [
+        { url: 'https://cdn.example.com/clip.mp4', kind: 'video', streamType: 'direct', referer: opts.url },
+      ],
+    }),
+  })
+  const posterCalls = []
+  const scraper = {
+    ...baseScraper,
+    async extractVideoPoster(opts) {
+      posterCalls.push(opts)
+      const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+      await fs.writeBytes(opts.posterRelPath, jpg)
+      return { ok: true, relPath: opts.posterRelPath, bytes: jpg.byteLength, width: 640, height: 360 }
+    },
+  }
+  const router = new LocalBackendRouter(db, fs, undefined, scraper)
+
+  const src = await router.handle('/api/sources', 'POST', {
+    source: { id: 'poster-mobile', name: '封面测试源', homepage: '', kind: 'website' },
+  })
+
+  // 1. Source video upload returns posterUrl via extractVideoPoster
+  const upVid = await router.handle(`/api/sources/${encodeURIComponent(src.id)}/assets/upload`, 'POST', {
+    filename: 'lesson.mp4',
+    contentType: 'video/mp4',
+    bytes: new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]),
+  })
+  assert.equal(upVid.kind, 'video')
+  assert.ok(upVid.posterUrl && upVid.posterUrl.endsWith('-poster.jpg'))
+  assert.ok(fs.files.has(upVid.posterUrl.replace(/^\/content\//, '')))
+
+  // 2. Remote video fetch-url returns posterUrl via extractVideoPoster
+  const fetchedVid = await router.handle(`/api/sources/${encodeURIComponent(src.id)}/assets/fetch-url`, 'POST', {
+    url: 'https://spa.example.com/watch/2',
+  })
+  assert.equal(fetchedVid.kind, 'video')
+  assert.ok(fetchedVid.posterUrl && fetchedVid.posterUrl.endsWith('-poster.jpg'))
+  assert.ok(fs.files.has(fetchedVid.posterUrl.replace(/^\/content\//, '')))
+
+  // 3. Local video file import embeds poster="..." in chapter HTML
+  const localRes = await router.importLocalFile(
+    new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]),
+    'demo-clip.mp4',
+  )
+  assert.equal(localRes.format, 'video')
+  const pages = await db.query('SELECT local_path FROM imported_pages WHERE source_id = ?', [localRes.sourceId])
+  assert.equal(pages.length, 1)
+  const html = await fs.readText(`${localRes.sourceId}/${pages[0].local_path}`)
+  assert.match(html, /<video[^>]+poster="\/content\/[^"]+-poster|poster-[^"]+\.jpg"/)
+  assert.ok(posterCalls.length >= 3)
+})

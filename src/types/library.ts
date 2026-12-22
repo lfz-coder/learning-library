@@ -302,4 +302,5 @@ export interface HostedMediaAsset {
   sha256?: string
   originalUrl?: string
   title?: string
+  posterUrl?: string
 }

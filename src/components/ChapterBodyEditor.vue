@@ -329,7 +329,15 @@ function insertMediaAsset(asset: HostedMediaAsset) {
   if (asset.kind === 'image') {
     ed.chain().focus().setImage({ src: asset.url, alt: asset.name }).run()
   } else if (asset.kind === 'video') {
-    ed.chain().focus().insertContent({ type: 'richVideo', attrs: { src: asset.url, type: asset.mime || '', title: asset.name } }).run()
+    ed.chain().focus().insertContent({
+      type: 'richVideo',
+      attrs: {
+        src: asset.url,
+        type: asset.mime || '',
+        title: asset.name,
+        poster: asset.posterUrl || null,
+      },
+    }).run()
   } else if (asset.kind === 'audio') {
     ed.chain().focus().insertContent({ type: 'richAudio', attrs: { src: asset.url, type: asset.mime || '', title: asset.name } }).run()
   }

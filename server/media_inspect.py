@@ -28,6 +28,7 @@ from .video_import import (
     USER_AGENT,
     _ACCESS_LABELS,
     _build_opener,
+    _extract_video_poster_ffmpeg,
     _http_get_bytes,
     _stream_download,
     format_size,
@@ -670,7 +671,7 @@ def fetch_remote_media(
         target = media_dir / f"{checksum[:16]}{ext}"
         if not target.exists():
             target.write_bytes(data)
-        return {
+        result: dict[str, Any] = {
             "url": f"/content/_media/{target.name}",
             "name": filename,
             "mime": canonical_mime,
@@ -680,6 +681,13 @@ def fetch_remote_media(
             "originalUrl": cleaned,
             "title": title,
         }
+        if resolved_kind == "video":
+            poster_target = media_dir / f"{checksum[:16]}-poster.jpg"
+            if not poster_target.exists():
+                _extract_video_poster_ffmpeg(target, poster_target)
+            if poster_target.is_file() and poster_target.stat().st_size > 0:
+                result["posterUrl"] = f"/content/_media/{poster_target.name}"
+        return result
 
     raise ValueError("必须提供 source_id 或 media_dir")
 
@@ -780,7 +788,40 @@ class GenericMediaImporter:
         safe_origin = html_lib.escape(url, quote=True)
 
         if kind == "video":
-            media_tag = f'<video controls muted playsinline preload="metadata" src="{safe_src}"><source src="{safe_src}" /></video>'
+            poster_attr = ""
+            poster_public_url = ""
+            remote_poster = str((info.get("videoProbe") or {}).get("poster") or "").strip()
+            if remote_poster and remote_poster.startswith(("http://", "https://")):
+                try:
+                    p_data, p_ct = _http_get_bytes(
+                        remote_poster,
+                        referer=referer,
+                        proxy=self.source.proxy,
+                        timeout=min(float(self.source.timeout or 25), 15.0),
+                        max_bytes=10 * 1024 * 1024,
+                        allowed_content_types=("image/",),
+                    )
+                    if p_data:
+                        p_ext = (
+                            mimetypes.guess_extension(p_ct.split(";")[0].strip())
+                            or Path(urllib.parse.urlsplit(remote_poster).path).suffix
+                            or ".jpg"
+                        )
+                        if p_ext == ".jpe":
+                            p_ext = ".jpg"
+                        poster_rel = f"assets/poster-{digest}{p_ext}"
+                        publish(self.folder / poster_rel, p_data)
+                        poster_public_url = f"/content/{urllib.parse.quote(self.source.id, safe='')}/{poster_rel}"
+                except Exception:
+                    poster_public_url = ""
+            if not poster_public_url:
+                poster_rel = f"assets/poster-{digest}.jpg"
+                poster_path = self.folder / poster_rel
+                if _extract_video_poster_ffmpeg(asset_path, poster_path):
+                    poster_public_url = f"/content/{urllib.parse.quote(self.source.id, safe='')}/{poster_rel}"
+            if poster_public_url:
+                poster_attr = f' poster="{html_lib.escape(poster_public_url, quote=True)}"'
+            media_tag = f'<video controls muted playsinline preload="metadata" src="{safe_src}"{poster_attr}><source src="{safe_src}" /></video>'
         elif kind == "audio":
             media_tag = f'<audio controls preload="metadata" src="{safe_src}"></audio>'
         else:
