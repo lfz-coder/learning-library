@@ -1,5 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import {
+  getOfflineDictionaryStatus,
+  isLocalBackend,
+  pickAndInstallOfflineDictionary,
+  removeOfflineDictionary,
+  type OfflineDictionaryStatus,
+} from '../lib/backend'
+import { clearDictionaryLookupCache } from '../lib/dictionary'
+import { useConfirm } from '../composables/useConfirm'
 import { useStoragePaths } from '../composables/useStoragePaths'
 import { useToast } from '../composables/useToast'
 import AppIcon from './AppIcon.vue'
@@ -15,7 +24,77 @@ const {
   clearExportPath,
   openInFinder,
 } = useStoragePaths()
+const { confirm } = useConfirm()
 const { showToast } = useToast()
+
+const localMode = isLocalBackend()
+const dictStatus = ref<OfflineDictionaryStatus | null>(null)
+const dictBusy = ref(false)
+const dictFeedback = ref('')
+const dictFeedbackTone = ref<'success' | 'error' | ''>('')
+
+async function refreshDictStatus() {
+  if (!localMode) return
+  try {
+    dictStatus.value = await getOfflineDictionaryStatus()
+  } catch {
+    dictStatus.value = { available: false, entries: 0, sizeBytes: 0, fileName: '' }
+  }
+}
+
+async function handleImportDictionary() {
+  if (dictBusy.value) return
+  dictBusy.value = true
+  dictFeedback.value = ''
+  dictFeedbackTone.value = ''
+  try {
+    const status = await pickAndInstallOfflineDictionary()
+    dictStatus.value = status
+    clearDictionaryLookupCache()
+    dictFeedbackTone.value = 'success'
+    dictFeedback.value = `已挂载离线词典：${status.entries.toLocaleString()} 条词条（${formatBytes(status.sizeBytes)}）`
+    showToast('离线词典挂载成功，划词查词已可离线使用', 'success')
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '导入离线词典失败'
+    if (!/取消/.test(msg)) {
+      dictFeedbackTone.value = 'error'
+      dictFeedback.value = msg
+      showToast(msg, 'error')
+    }
+  } finally {
+    dictBusy.value = false
+  }
+}
+
+async function handleRemoveDictionary() {
+  if (dictBusy.value || !dictStatus.value?.available) return
+  const sizeLabel = formatBytes(dictStatus.value.sizeBytes)
+  const ok = await confirm({
+    title: '移除离线词典',
+    message: `确定移除手机本地的离线词典副本（预计释放 ${sizeLabel} 空间）？移除后不影响已有生词本与复习记录，随时可重新导入。`,
+    confirmText: '移除词典',
+    danger: true,
+  })
+  if (!ok) return
+  dictBusy.value = true
+  dictFeedback.value = ''
+  dictFeedbackTone.value = ''
+  try {
+    const res = await removeOfflineDictionary()
+    dictStatus.value = { available: false, entries: 0, sizeBytes: 0, fileName: '' }
+    clearDictionaryLookupCache()
+    const freed = formatBytes(res.freedBytes)
+    dictFeedbackTone.value = 'success'
+    dictFeedback.value = freed ? `已移除离线词典，释放 ${freed} 空间` : '已移除离线词典'
+    showToast(dictFeedback.value, 'info')
+  } catch (err) {
+    dictFeedbackTone.value = 'error'
+    dictFeedback.value = err instanceof Error ? err.message : '移除离线词典失败'
+    showToast(dictFeedback.value, 'error')
+  } finally {
+    dictBusy.value = false
+  }
+}
 
 const exportInput = ref('')
 const createIfMissing = ref(true)
@@ -39,6 +118,7 @@ watch(
 
 onMounted(() => {
   void refresh(true)
+  void refreshDictStatus()
 })
 
 function formatBytes(bytes?: number): string {
@@ -229,12 +309,73 @@ async function handleResetToBrowser() {
       </div>
 
       <p class="storage-readonly-note">
-        数据目录在服务启动时通过环境变量确定，此处只读展示以确保数据安全。
+        {{
+          localMode
+            ? '全部资料、视频、字幕、批注与复习进度均保存在 App 私有目录中，覆盖升级版本时自动保留。'
+            : '数据目录在服务启动时通过环境变量确定，此处只读展示以确保数据安全。'
+        }}
       </p>
     </div>
 
-    <!-- 2. Configurable Default Export Directory -->
-    <div class="storage-card">
+    <!-- 2A. Android Mobile Storage & Native Share Info + On-Demand Offline Dictionary -->
+    <template v-if="localMode">
+      <div class="storage-card">
+        <div class="storage-card-header">
+          <span class="storage-card-title">手机端导入与分享导出</span>
+          <span class="storage-mode-pill" data-mode="directory">原生分享面板</span>
+        </div>
+        <p class="storage-export-desc">
+          可直接从手机导入 .md / .txt / .epub / .docx / .pdf / .mp4 / .webm / .zip 文件；导出单章/整本 Markdown、离线包 ZIP、笔记与生词本时，将自动唤起 Android 系统分享面板（支持保存到下载目录、网盘或发送给电脑），临时缓存自动清理。
+        </p>
+      </div>
+
+      <div class="storage-card" data-testid="offline-dictionary-card">
+        <div class="storage-card-header">
+          <span class="storage-card-title">离线英文词典（按需挂载）</span>
+          <span class="storage-mode-pill" :data-mode="dictStatus?.available ? 'directory' : 'browser'">
+            {{ dictStatus?.available ? `已挂载 · ${dictStatus.entries.toLocaleString()} 词` : '未挂载' }}
+          </span>
+        </div>
+        <p class="storage-export-desc">
+          为保持安装包轻盈，词典库未打入 APK。可按需从手机选择本地 <code>ecdict.db</code> 挂载到只读 SQLite 引擎，阅读划词 100% 离线秒出释义；不需要时可一键移除释放空间。
+        </p>
+        <div class="storage-export-footer">
+          <div class="storage-export-secondary-actions">
+            <button
+              type="button"
+              class="btn-primary btn-sm"
+              :disabled="dictBusy"
+              @click="handleImportDictionary"
+            >
+              <AppIcon name="upload" :size="13" />
+              <span>{{ dictBusy ? '处理中…' : (dictStatus?.available ? '更换词典文件' : '导入离线词典 (ecdict.db)') }}</span>
+            </button>
+            <button
+              v-if="dictStatus?.available"
+              type="button"
+              class="btn-sm"
+              :disabled="dictBusy"
+              @click="handleRemoveDictionary"
+            >
+              <AppIcon name="trash" :size="13" />
+              <span>移除词典（{{ formatBytes(dictStatus.sizeBytes) }}）</span>
+            </button>
+          </div>
+          <p
+            v-if="dictFeedback"
+            class="storage-feedback"
+            :data-tone="dictFeedbackTone || 'idle'"
+            role="status"
+            aria-live="polite"
+          >
+            {{ dictFeedback }}
+          </p>
+        </div>
+      </div>
+    </template>
+
+    <!-- 2B. Desktop Configurable Default Export Directory -->
+    <div v-else class="storage-card">
       <div class="storage-card-header">
         <span class="storage-card-title">默认导出路径</span>
         <span

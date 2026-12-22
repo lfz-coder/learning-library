@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  getOfflineDictionaryStatus,
+  isLocalBackend,
+  pickAndInstallOfflineDictionary,
+  removeOfflineDictionary,
+  type OfflineDictionaryStatus,
+} from '../lib/backend'
+import { clearDictionaryLookupCache } from '../lib/dictionary'
+import { useToast } from '../composables/useToast'
 import type {
   CodeFontMode,
   DictionaryAccent,
@@ -28,6 +37,54 @@ const emit = defineEmits<{ reset: [] }>()
 
 const open = ref(false)
 const root = ref<HTMLElement>()
+const localMode = isLocalBackend()
+const { showToast } = useToast()
+const offlineDictStatus = ref<OfflineDictionaryStatus | null>(null)
+const offlineDictBusy = ref(false)
+
+async function refreshOfflineDict() {
+  if (!localMode) return
+  try {
+    offlineDictStatus.value = await getOfflineDictionaryStatus()
+  } catch {
+    offlineDictStatus.value = { available: false, entries: 0, sizeBytes: 0, fileName: '' }
+  }
+}
+
+watch(open, isOpen => {
+  if (isOpen && localMode) void refreshOfflineDict()
+})
+
+async function handleImportOfflineDict() {
+  if (offlineDictBusy.value) return
+  offlineDictBusy.value = true
+  try {
+    const status = await pickAndInstallOfflineDictionary()
+    offlineDictStatus.value = status
+    clearDictionaryLookupCache()
+    showToast(`离线词典已挂载（${status.entries.toLocaleString()} 词条）`, 'success')
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '导入离线词典失败'
+    if (!/取消/.test(msg)) showToast(msg, 'error')
+  } finally {
+    offlineDictBusy.value = false
+  }
+}
+
+async function handleRemoveOfflineDict() {
+  if (offlineDictBusy.value || !offlineDictStatus.value?.available) return
+  offlineDictBusy.value = true
+  try {
+    await removeOfflineDictionary()
+    offlineDictStatus.value = { available: false, entries: 0, sizeBytes: 0, fileName: '' }
+    clearDictionaryLookupCache()
+    showToast('已移除离线词典并释放本地空间', 'info')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '移除离线词典失败', 'error')
+  } finally {
+    offlineDictBusy.value = false
+  }
+}
 
 interface ThemeOption {
   value: ThemeMode
@@ -354,6 +411,36 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
           >
             <AppIcon v-if="dictionary.accent === opt.value" name="check" :size="11" />
             <span>{{ opt.label }}</span>
+          </button>
+        </div>
+        <div v-if="localMode" class="settings-pill-row" style="margin-top: 8px; flex-wrap: wrap">
+          <button
+            type="button"
+            class="settings-pill"
+            :class="{ active: offlineDictStatus?.available }"
+            :disabled="offlineDictBusy"
+            @click="handleImportOfflineDict"
+          >
+            <AppIcon name="upload" :size="11" />
+            <span>
+              {{
+                offlineDictBusy
+                  ? '处理中…'
+                  : offlineDictStatus?.available
+                    ? `离线词典 (${offlineDictStatus.entries.toLocaleString()} 词)`
+                    : '导入离线词典'
+              }}
+            </span>
+          </button>
+          <button
+            v-if="offlineDictStatus?.available"
+            type="button"
+            class="settings-pill"
+            :disabled="offlineDictBusy"
+            @click="handleRemoveOfflineDict"
+          >
+            <AppIcon name="trash" :size="11" />
+            <span>移除词典</span>
           </button>
         </div>
       </div>

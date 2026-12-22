@@ -3,12 +3,20 @@ import { CapacitorFileStore } from './capacitorFs'
 import { CapacitorSqliteExecutor } from './capacitorSqlite'
 import { LocalBackendRouter } from './localRouter'
 import { runMigrations } from './migrations'
+import { cleanupExportCache } from './nativeShare'
+import type { LocalExportPayload } from './localExport'
+import type { LocalChapterImportResult, LocalImportSummary } from './localImport'
+import type { OfflineDictionaryStatus } from './offlineDictionary'
 import type { BackendMode, BackendResponse } from './types'
 import type { ZipImportSummary } from './zipImport'
 
 export { UnsupportedFeatureError } from './types'
+export { SUPPORTED_LOCAL_IMPORT_ACCEPT } from './localImport'
 export type { BackendMode, BackendResponse, FileStore, SqlExecutor } from './types'
 export type { ZipImportSummary } from './zipImport'
+export type { LocalChapterImportResult, LocalImportFormat, LocalImportSummary } from './localImport'
+export type { LocalExportPayload } from './localExport'
+export type { OfflineDictionaryStatus } from './offlineDictionary'
 
 let localRouterPromise: Promise<LocalBackendRouter> | null = null
 let localFsInstance: CapacitorFileStore | null = null
@@ -48,6 +56,7 @@ export async function getLocalBackend(): Promise<LocalBackendRouter> {
 export async function initBackend(): Promise<void> {
   if (isLocalBackend()) {
     await getLocalBackend()
+    void cleanupExportCache(5 * 60 * 1000)
   }
 }
 
@@ -74,6 +83,48 @@ export async function importOfflineZipFile(file: File): Promise<ZipImportSummary
   const router = await getLocalBackend()
   const buf = await file.arrayBuffer()
   return router.importZip(new Uint8Array(buf), file.name || 'offline-package.zip')
+}
+
+export async function importLocalFile(file: File): Promise<LocalImportSummary> {
+  const router = await getLocalBackend()
+  const buf = await file.arrayBuffer()
+  return router.importLocalFile(new Uint8Array(buf), file.name || 'document')
+}
+
+export async function importLocalChapterFile(
+  sourceId: string,
+  file: File,
+  options?: { parentId?: string | null; title?: string },
+): Promise<LocalChapterImportResult> {
+  const router = await getLocalBackend()
+  const buf = await file.arrayBuffer()
+  return router.importLocalChapter(sourceId, new Uint8Array(buf), file.name || 'document', options)
+}
+
+export async function exportLocalPayload(url: string): Promise<LocalExportPayload> {
+  const router = await getLocalBackend()
+  return router.exportPayload(url)
+}
+
+export async function getOfflineDictionaryStatus(): Promise<OfflineDictionaryStatus> {
+  const router = await getLocalBackend()
+  return router.dictionaryStatus()
+}
+
+export async function pickAndInstallOfflineDictionary(): Promise<OfflineDictionaryStatus> {
+  const router = await getLocalBackend()
+  return router.pickAndInstallDictionary()
+}
+
+export async function installOfflineDictionaryFile(file: File): Promise<OfflineDictionaryStatus> {
+  const router = await getLocalBackend()
+  const buf = await file.arrayBuffer()
+  return router.installDictionaryBytes(new Uint8Array(buf), file.name || 'ecdict.db')
+}
+
+export async function removeOfflineDictionary(): Promise<{ removed: boolean; freedBytes: number }> {
+  const router = await getLocalBackend()
+  return router.removeDictionary()
 }
 
 export async function backendApi<T>(

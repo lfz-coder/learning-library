@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { isLocalBackend, pickAndInstallOfflineDictionary } from '../lib/backend'
 import {
+  clearDictionaryLookupCache,
   formatDictionaryNoteMarkdown,
   formatDictionaryPlainText,
   lookupDictionary,
@@ -54,7 +56,27 @@ const copied = ref(false)
 const noted = ref(false)
 const vocabId = ref<string | null>(null)
 const vocabBusy = ref(false)
+const importingDict = ref(false)
+const localMode = isLocalBackend()
 const hasScrollOverflow = ref(false)
+
+async function handleImportOfflineDict() {
+  if (importingDict.value) return
+  importingDict.value = true
+  try {
+    const status = await pickAndInstallOfflineDictionary()
+    clearDictionaryLookupCache()
+    showToast(`已挂载离线词典（${status.entries.toLocaleString()} 词条）`, 'success')
+    await fetchEntry(props.query)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '导入离线词典失败'
+    if (!/取消/.test(msg)) {
+      showToast(msg, 'error')
+    }
+  } finally {
+    importingDict.value = false
+  }
+}
 const scrolledToBottom = ref(true)
 
 const pos = ref<{ left: number; top: number; placement: 'above' | 'below' }>({
@@ -404,6 +426,17 @@ onBeforeUnmount(() => {
             <p class="dict-fallback-text">
               {{ entry?.message || '词典暂未收录该表达，可直接点击上方 US / UK 按钮朗读。' }}
             </p>
+            <button
+              v-if="localMode && entry?.available === false"
+              type="button"
+              class="btn-sm dict-import-btn"
+              style="margin-top: 8px"
+              :disabled="importingDict"
+              @click="handleImportOfflineDict"
+            >
+              <AppIcon name="upload" :size="12" />
+              <span>{{ importingDict ? '正在挂载词典…' : '导入本地离线词典 (ecdict.db)' }}</span>
+            </button>
           </div>
         </div>
       </div>

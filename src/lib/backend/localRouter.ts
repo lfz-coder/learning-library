@@ -21,6 +21,28 @@ import { buildFtsQuery, buildSnippet, extractQueryTerms, formatDisplayTimestamp 
 import { deleteSearchDoc, deleteSearchDocsBySource, indexChapter, upsertSearchDoc } from './searchIndex'
 import { computeNextSchedule, defaultSchedule } from './sm2'
 import { importOfflinePackageZip, type ZipImportSummary } from './zipImport'
+import {
+  importLocalFileAsSource,
+  importLocalFileIntoSource,
+  injectTrackIntoVideoHtml,
+  removeTracksFromVideoHtml,
+  validateSubtitleCues,
+  type LocalChapterImportResult,
+  type LocalImportSummary,
+} from './localImport'
+import {
+  exportLocalBackup,
+  exportLocalChapterMarkdown,
+  exportLocalSourceMarkdown,
+  exportLocalSourceZip,
+  type LocalExportPayload,
+} from './localExport'
+import {
+  CapacitorOfflineDictionaryStore,
+  lookupOfflineDictionary,
+  type OfflineDictionaryStatus,
+  type OfflineDictionaryStore,
+} from './offlineDictionary'
 import { UnsupportedFeatureError, type FileStore, type SqlExecutor } from './types'
 
 function utcNow(): string {
@@ -46,14 +68,75 @@ function makeUuid(): string {
 export class LocalBackendRouter {
   readonly db: SqlExecutor
   readonly fs: FileStore
+  readonly dictStore: OfflineDictionaryStore
 
-  constructor(db: SqlExecutor, fs: FileStore) {
+  constructor(db: SqlExecutor, fs: FileStore, dictStore?: OfflineDictionaryStore) {
     this.db = db
     this.fs = fs
+    this.dictStore = dictStore ?? new CapacitorOfflineDictionaryStore()
   }
 
   async importZip(zipBytes: Uint8Array, filename: string): Promise<ZipImportSummary> {
     return importOfflinePackageZip(zipBytes, filename, this.db, this.fs)
+  }
+
+  async importLocalFile(bytes: Uint8Array, filename: string): Promise<LocalImportSummary> {
+    return importLocalFileAsSource(bytes, filename, this.db, this.fs)
+  }
+
+  async importLocalChapter(
+    sourceId: string,
+    bytes: Uint8Array,
+    filename: string,
+    options?: { parentId?: string | null; title?: string },
+  ): Promise<LocalChapterImportResult> {
+    return importLocalFileIntoSource(sourceId, bytes, filename, this.db, this.fs, options)
+  }
+
+  async exportPayload(pathWithQuery: string): Promise<LocalExportPayload> {
+    const [rawPath, rawQuery = ''] = pathWithQuery.split('?', 2)
+    const path = rawPath.replace(/\/+$/, '') || '/'
+    const query = new URLSearchParams(rawQuery)
+
+    const chExpMatch = path.match(/^\/api\/sources\/([^/]+)\/chapters\/([^/]+)\/export$/)
+    if (chExpMatch) {
+      return exportLocalChapterMarkdown(
+        this.db,
+        this.fs,
+        decodeURIComponent(chExpMatch[1]),
+        decodeURIComponent(chExpMatch[2]),
+      )
+    }
+    const srcExpMatch = path.match(/^\/api\/sources\/([^/]+)\/export$/)
+    if (srcExpMatch) {
+      const sourceId = decodeURIComponent(srcExpMatch[1])
+      const fmt = (query.get('format') || 'zip').toLowerCase()
+      if (fmt === 'md' || fmt === 'markdown') {
+        return exportLocalSourceMarkdown(this.db, this.fs, sourceId)
+      }
+      return exportLocalSourceZip(this.db, this.fs, sourceId)
+    }
+    if (path === '/api/backup') {
+      const fmt = (query.get('format') || 'json').toLowerCase() === 'zip' ? 'zip' : 'json'
+      return exportLocalBackup(this.db, fmt)
+    }
+    throw new UnsupportedFeatureError('该导出格式仅在桌面版支持')
+  }
+
+  async dictionaryStatus(): Promise<OfflineDictionaryStatus> {
+    return this.dictStore.status()
+  }
+
+  async pickAndInstallDictionary(): Promise<OfflineDictionaryStatus> {
+    return this.dictStore.pickAndInstall()
+  }
+
+  async installDictionaryBytes(bytes: Uint8Array, fileName = 'ecdict.db'): Promise<OfflineDictionaryStatus> {
+    return this.dictStore.installFromBytes(bytes, fileName)
+  }
+
+  async removeDictionary(): Promise<{ removed: boolean; freedBytes: number }> {
+    return this.dictStore.remove()
   }
 
   async readContentText(relPath: string): Promise<string | null> {
@@ -304,9 +387,16 @@ export class LocalBackendRouter {
       if (path === '/api/mcp/config') {
         throw new UnsupportedFeatureError('MCP 服务仅在桌面版提供')
       }
-      if (path === '/api/dictionary/lookup') {
-        throw new UnsupportedFeatureError('离线词典功能将在后续版本提供，可手动添加生词')
+      if (path === '/api/dictionary/status') {
+        return this.dictStore.status()
       }
+      if (path === '/api/dictionary/lookup') {
+        return lookupOfflineDictionary(this.dictStore, query.get('q') || '')
+      }
+    }
+
+    if (path === '/api/dictionary' && upperMethod === 'DELETE') {
+      return this.dictStore.remove()
     }
 
     // --- M2–M4 write/action endpoints: gentle unsupported message ---
@@ -949,6 +1039,37 @@ export class LocalBackendRouter {
 
   // ==================== Subtitles ====================
 
+  private async persistChapterHtml(sourceId: string, pageId: string, nextHtml: string): Promise<void> {
+    const editRows = await this.db.query<{ id: string; body: string | null }>(
+      'SELECT id, body FROM chapter_edits WHERE source_id = ? AND id = ?',
+      [sourceId, pageId],
+    )
+    if (editRows.length && editRows[0].body !== null && editRows[0].body !== undefined) {
+      await this.db.run(
+        'UPDATE chapter_edits SET body = ?, revision = revision + 1 WHERE source_id = ? AND id = ?',
+        [nextHtml, sourceId, pageId],
+      )
+      return
+    }
+    const pageRows = await this.db.query<{ local_path: string }>(
+      'SELECT local_path FROM imported_pages WHERE source_id = ? AND id = ?',
+      [sourceId, pageId],
+    )
+    const localPath = pageRows[0]?.local_path
+    if (localPath) {
+      await this.fs.writeText(`${sourceId}/${localPath}`, nextHtml)
+      return
+    }
+    const { pages } = await this.listChapters(sourceId)
+    const page = pages.find(p => p.id === pageId)
+    await this.db.run(
+      `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, revision, sort_order, explicit_parent)
+       VALUES (?, ?, ?, ?, ?, 0, 1, ?, 0)
+       ON CONFLICT(source_id, id) DO UPDATE SET body = excluded.body, revision = chapter_edits.revision + 1`,
+      [sourceId, pageId, page?.title ?? pageId, page?.parentId ?? null, nextHtml, page?.order ?? 0],
+    )
+  }
+
   private async uploadSubtitle(
     sourceId: string,
     pageId: string,
@@ -956,22 +1077,49 @@ export class LocalBackendRouter {
   ) {
     const now = utcNow()
     const raw = String(payload.content || '')
-    const cues = parseVttClient(raw)
+    const { vtt, cues } = validateSubtitleCues(raw)
     const relPath = `assets/sub-${pageId}-${makeUuid().slice(0, 6)}.vtt`
-    await this.fs.writeText(`${sourceId}/${relPath}`, raw)
-    const label = payload.label?.trim() || '字幕'
+    const fullPath = `${sourceId}/${relPath}`
+    const label = payload.label?.trim() || (payload.filename ? payload.filename.replace(/\.[^.]+$/, '') : '字幕') || '字幕'
     const srclang = payload.srclang?.trim() || 'zh'
-    await this.db.run(
-      `INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [sourceId, pageId, relPath, label, srclang, JSON.stringify(cues), now],
+
+    // Clean any previously uploaded subtitle files for this chapter so disk doesn't leak
+    const oldRows = await this.db.query<{ rel_path: string }>(
+      'SELECT rel_path FROM chapter_subtitles WHERE source_id = ? AND page_id = ?',
+      [sourceId, pageId],
     )
-    const { body } = await this.getChapterBody(sourceId, pageId)
-    const { pages } = await this.listChapters(sourceId)
-    const page = pages.find(p => p.id === pageId)
-    await this.reindexChapter(sourceId, pageId, page?.title || '', body)
+
+    await this.fs.writeText(fullPath, vtt)
+    try {
+      await this.db.transaction(async () => {
+        await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
+        await this.db.run(
+          `INSERT INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [sourceId, pageId, relPath, label, srclang, JSON.stringify(cues), now],
+        )
+      })
+      const { body } = await this.getChapterBody(sourceId, pageId)
+      const contentSrc = `/content/${encodeURIComponent(sourceId)}/${relPath}`
+      const updatedBody = injectTrackIntoVideoHtml(body, { src: contentSrc, srclang, label })
+      if (updatedBody !== body) {
+        await this.persistChapterHtml(sourceId, pageId, updatedBody)
+      }
+      const { pages } = await this.listChapters(sourceId)
+      const page = pages.find(p => p.id === pageId)
+      await this.reindexChapter(sourceId, pageId, page?.title || '', updatedBody)
+      for (const old of oldRows) {
+        if (old.rel_path && old.rel_path !== relPath) {
+          await this.fs.deletePath(`${sourceId}/${old.rel_path}`).catch(() => {})
+        }
+      }
+    } catch (err) {
+      await this.fs.deletePath(fullPath).catch(() => {})
+      throw err
+    }
+
     return {
-      track: { src: this.fs.toPublicUrl(`${sourceId}/${relPath}`), srclang, label, default: true, relPath },
+      track: { src: this.fs.toPublicUrl(fullPath), srclang, label, default: true, relPath },
       cues,
       cueCount: cues.length,
     }
@@ -983,10 +1131,22 @@ export class LocalBackendRouter {
       [sourceId, pageId],
     )
     for (const r of rows) {
-      await this.fs.deletePath(`${sourceId}/${r.rel_path}`)
+      await this.fs.deletePath(`${sourceId}/${r.rel_path}`).catch(() => {})
     }
     await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
-    return { removed: rows.length > 0, removedTracks: rows.map(r => r.rel_path), cleanedAssets: rows.map(r => r.rel_path) }
+    const { body } = await this.getChapterBody(sourceId, pageId)
+    const cleanedBody = removeTracksFromVideoHtml(body)
+    if (cleanedBody !== body) {
+      await this.persistChapterHtml(sourceId, pageId, cleanedBody)
+    }
+    const { pages } = await this.listChapters(sourceId)
+    const page = pages.find(p => p.id === pageId)
+    await this.reindexChapter(sourceId, pageId, page?.title || '', cleanedBody)
+    return {
+      removed: rows.length > 0 || cleanedBody !== body,
+      removedTracks: rows.map(r => r.rel_path),
+      cleanedAssets: rows.map(r => r.rel_path),
+    }
   }
 
   // ==================== Full-Text Search (FTS5 + Subtitles) ====================

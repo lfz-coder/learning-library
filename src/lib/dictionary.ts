@@ -52,6 +52,10 @@ export function extractLookupCandidate(rawText: string): string | null {
 const lookupCache = new Map<string, DictionaryLookupResult>()
 const MAX_CACHE_ENTRIES = 120
 
+export function clearDictionaryLookupCache(): void {
+  lookupCache.clear()
+}
+
 export async function lookupDictionary(query: string, signal?: AbortSignal): Promise<DictionaryLookupResult> {
   const key = query.trim().toLowerCase()
   const cached = lookupCache.get(key)
