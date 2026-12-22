@@ -102,3 +102,13 @@ test('normalizeLanBaseUrl and normalizePairCode validate and normalize user inpu
   assert.throws(() => normalizePairCode('12345'), /6 位数字/)
   assert.throws(() => normalizePairCode('abcdef'), /6 位数字/)
 })
+
+test('updates skip unusable APKs and pass GitHub SHA-256 to the installer', () => {
+  const url = 'https://api.github.com/repos/lfz-coder/learning-library/releases/assets/103'
+  const assets = ['debug.apk', 'app-release-unsigned.apk'].map(name => ({ name, url }))
+  assert.equal(pickApkAssetFromGithubRelease({ assets }, false), null)
+  assets.push({ name: 'release.apk', url: 'https://example.org/file.apk' })
+  assert.equal(pickApkAssetFromGithubRelease({ assets }, true), null)
+  assets.push({ name: 'stable.apk', url, digest: 'sha256:' + 'AB'.repeat(32) })
+  assert.equal(pickApkAssetFromGithubRelease({ assets }, true).sha256, 'ab'.repeat(32))
+})

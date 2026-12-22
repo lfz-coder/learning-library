@@ -43,6 +43,7 @@ export interface GithubReleaseAsset {
   browser_download_url?: string
   url?: string
   size?: number
+  digest?: string
   content_type?: string
 }
 
@@ -136,14 +137,14 @@ export function isNewerRelease(
 export function pickApkAssetFromGithubRelease(
   release: GithubReleasePayload,
   hasToken: boolean,
-): { downloadUrl: string; filename: string; sizeBytes: number; acceptOctetStream: boolean } | null {
+): { downloadUrl: string; filename: string; sizeBytes: number; sha256?: string; acceptOctetStream: boolean } | null {
   const assets = Array.isArray(release.assets) ? release.assets : []
-  const apkAssets = assets.filter(a => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk'))
-  if (!apkAssets.length) return null
-  const preferred =
-    apkAssets.find(a => /release/i.test(a.name || '') && !/unsigned|debug/i.test(a.name || ''))
-    || apkAssets.find(a => !/debug/i.test(a.name || ''))
-    || apkAssets[0]
+  const apkAssets = assets.filter(a =>
+    typeof a?.name === 'string' && /\.apk$/i.test(a.name) && !/unsigned|debug/i.test(a.name)
+    && (hasToken ? /^https:\/\/api\.github\.com\//i.test(a.url || '') : Boolean(a.browser_download_url || a.url)),
+  )
+  const preferred = apkAssets.find(a => /release/i.test(a.name || '')) || apkAssets[0]
+  if (!preferred) return null
   // For private repos authenticated with a token, GitHub requires downloading via asset API `url`
   // with `Accept: application/octet-stream`. Public repos work via `browser_download_url`.
   const useApiAssetUrl = hasToken && Boolean(preferred.url)
@@ -155,6 +156,7 @@ export function pickApkAssetFromGithubRelease(
     downloadUrl,
     filename: preferred.name || 'app-release.apk',
     sizeBytes: Number(preferred.size || 0),
+    sha256: preferred.digest?.match(/^sha256:([a-f0-9]{64})$/i)?.[1].toLowerCase(),
     acceptOctetStream: useApiAssetUrl,
   }
 }
@@ -268,6 +270,7 @@ export async function checkGithubUpdate(options?: {
     downloadUrl: asset.downloadUrl,
     headers: Object.keys(dlHeaders).length ? dlHeaders : undefined,
     sizeBytes: asset.sizeBytes,
+    sha256: asset.sha256,
     releaseNotes: (release.body || '').trim(),
     publishedAt: release.published_at,
     filename: asset.filename,

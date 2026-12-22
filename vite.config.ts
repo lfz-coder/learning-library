@@ -111,6 +111,7 @@ function serveDynamicMediaPlugin(): Plugin {
 export default defineConfig({
   plugins: [vue(), serveDynamicMediaPlugin()],
   build: {
+    copyPublicDir: process.env.LEARNING_ANDROID_BUILD !== "1",
     rolldownOptions: {
       output: {
         codeSplitting: {
