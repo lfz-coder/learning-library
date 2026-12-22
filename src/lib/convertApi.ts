@@ -1,5 +1,5 @@
 import type { ImportTask } from '../types/library'
-import { backendFetch, type BackendResponse } from './backend'
+import { backendFetch, importLocalChapterFile, isLocalBackend, type BackendResponse } from './backend'
 import { downloadExport, type ExportDownloadOptions } from './exportDownload'
 import type { ExportOutcome } from './storagePaths'
 import type { ConvertCapabilities, ConvertFormatInfo } from './convertFormats'
@@ -137,6 +137,21 @@ export async function importChapterFile(
   file: File,
   options?: { parentId?: string | null; afterId?: string | null; title?: string },
 ): Promise<ImportedChapterResult> {
+  if (isLocalBackend()) {
+    const res = await importLocalChapterFile(sourceId, file, {
+      parentId: options?.parentId,
+      title: options?.title,
+    })
+    return {
+      pageId: res.pageId,
+      id: res.id,
+      sourceId: res.sourceId,
+      title: res.title,
+      parentId: res.parentId,
+      format: res.format,
+      assetCount: res.assetCount,
+    }
+  }
   const data = await fileToDataUrl(file)
   return postJson<ImportedChapterResult>(
     `/api/sources/${encodeURIComponent(sourceId)}/chapters/import-file`,

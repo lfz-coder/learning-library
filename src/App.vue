@@ -16,7 +16,7 @@ import { dispatchVideoSeek } from './lib/videoStudy'
 import { formatBlockquote } from './lib/selectionMarkdown'
 import type { TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
-import { importOfflineZipFile, isLocalBackend } from './lib/backend'
+import { importLocalFile, isLocalBackend, SUPPORTED_LOCAL_IMPORT_ACCEPT } from './lib/backend'
 import { Capacitor } from '@capacitor/core'
 import { App as CapacitorApp } from '@capacitor/app'
 import { StatusBar, Style as StatusBarStyle } from '@capacitor/status-bar'
@@ -81,11 +81,11 @@ async function onOfflineZipPicked(event: Event) {
   if (!file) return
   importingZip.value = true
   try {
-    const summary = await importOfflineZipFile(file)
+    const summary = await importLocalFile(file)
     await refreshSources()
     if (summary.sourceId) {
       activeId.value = summary.sourceId
-      await library.load(summary.sourceId)
+      await library.load(summary.sourceId, summary.firstPageId ?? undefined)
     }
     await refreshReviewDueCount()
     showToast(
@@ -93,7 +93,7 @@ async function onOfflineZipPicked(event: Event) {
       'success',
     )
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '导入离线知识包失败', 'error')
+    showToast(err instanceof Error ? err.message : '导入本地文件失败', 'error')
   } finally {
     importingZip.value = false
   }
@@ -1263,11 +1263,13 @@ const chapterImportInput = ref<HTMLInputElement>()
 const importingChapters = ref(false)
 const chapterImportStatus = ref('')
 const chapterImportAccept = computed(() =>
-  acceptFromSources(
-    convertSources.value.length
-      ? convertSources.value
-      : ['docx', 'pdf', 'epub', 'hwpx', 'md', 'markdown', 'html', 'htm'],
-  ),
+  localMode
+    ? '.md,.markdown,.txt,.epub,.docx,.pdf,.mp4,.webm,.m4v'
+    : acceptFromSources(
+        convertSources.value.length
+          ? convertSources.value
+          : ['docx', 'pdf', 'epub', 'hwpx', 'md', 'markdown', 'html', 'htm'],
+      ),
 )
 
 const chapterAddMenuItems = computed<ActionMenuItem[]>(() => [
@@ -1281,8 +1283,10 @@ const chapterAddMenuItems = computed<ActionMenuItem[]>(() => [
   },
   {
     id: 'import-local-chapter',
-    label: importingChapters.value ? (chapterImportStatus.value || '正在导入文档…') : '导入本地文档为章节',
-    description: '支持 PDF / DOCX / EPUB / MD / HTML 等，可多选',
+    label: importingChapters.value ? (chapterImportStatus.value || '正在导入文档…') : '导入本地文档/视频为章节',
+    description: localMode
+      ? '支持 MD / TXT / EPUB / DOCX / PDF / MP4 / WEBM，可多选'
+      : '支持 PDF / DOCX / EPUB / MD / HTML 等，可多选',
     icon: 'upload',
     disabled: importingChapters.value,
     onSelect: () => { void triggerChapterImport() },
@@ -2120,7 +2124,7 @@ watch(tasks, (next, previous) => {
         <footer class="rail-footer">
           <button v-if="localMode" type="button" class="rail-footer-btn" :disabled="importingZip" @click="triggerOfflineZipImport">
             <AppIcon name="upload" :size="14" />
-            <span>{{ importingZip ? '导入中…' : '导入知识包' }}</span>
+            <span>{{ importingZip ? '导入中…' : '导入文件' }}</span>
           </button>
           <button type="button" class="rail-footer-btn" @click="openReviewCenter('today')">
             <AppIcon name="flag" :size="14" />
@@ -2168,9 +2172,9 @@ watch(tasks, (next, previous) => {
                 @click="triggerOfflineZipImport"
               >
                 <AppIcon name="upload" :size="16" />
-                <span>{{ importingZip ? '正在解包导入…' : '导入离线知识包 (.zip)' }}</span>
+                <span>{{ importingZip ? '正在解析导入…' : '导入本地文档 / 视频 / 知识包' }}</span>
               </button>
-              <p class="mobile-welcome-hint">在桌面端点击「导出 → 离线知识包 (ZIP)」，传到手机后点击上方按钮导入即可。</p>
+              <p class="mobile-welcome-hint">支持直接导入手机本地 .md / .txt / .epub / .docx / .pdf / .mp4 / .webm，以及桌面端导出的离线知识包 (.zip)。</p>
             </section>
           </div>
           <div v-else :key="'read-' + activeId + '/' + selected?.id">
@@ -2386,9 +2390,9 @@ watch(tasks, (next, previous) => {
     <input
       ref="zipImportInput"
       type="file"
-      accept=".zip,application/zip,application/x-zip-compressed"
+      :accept="SUPPORTED_LOCAL_IMPORT_ACCEPT"
       style="display: none"
-      aria-label="导入离线知识包 ZIP"
+      aria-label="导入本地文档、视频或离线知识包"
       aria-hidden="true"
       tabindex="-1"
       @change="onOfflineZipPicked"

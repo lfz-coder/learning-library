@@ -1,0 +1,1237 @@
+import { unzipSync, strFromU8 } from 'fflate'
+import { renderMarkdownToHtml } from '../markdown'
+import { parseVttClient } from '../subtitles'
+import { indexChapter, reindexSource } from './searchIndex'
+import { importOfflinePackageZip } from './zipImport'
+import type { FileStore, SqlExecutor } from './types'
+import type { SourceConfig } from '../../types/library'
+
+export type LocalImportFormat = 'zip' | 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'video'
+
+export interface LocalImportSummary {
+  format: LocalImportFormat
+  sourceId: string
+  sourceName: string
+  pagesImported: number
+  assetsImported: number
+  firstPageId: string | null
+  notesImported?: number
+  subtitlesIndexed?: number
+}
+
+export interface LocalChapterImportResult {
+  pageId: string
+  id: string
+  sourceId: string
+  title: string
+  parentId: string | null
+  format: 'html' | 'md'
+  assetCount: number
+  pagesImported: number
+}
+
+interface ParsedChapter {
+  id: string
+  parentId: string | null
+  title: string
+  html: string
+  pageType?: 'article' | 'group'
+}
+
+export const SUPPORTED_LOCAL_IMPORT_EXTENSIONS = [
+  '.zip',
+  '.md',
+  '.markdown',
+  '.txt',
+  '.epub',
+  '.docx',
+  '.pdf',
+  '.mp4',
+  '.webm',
+  '.m4v',
+] as const
+
+export const SUPPORTED_LOCAL_IMPORT_ACCEPT = SUPPORTED_LOCAL_IMPORT_EXTENSIONS.join(',')
+
+export const MAX_LOCAL_DOC_BYTES = 256 * 1024 * 1024 // 256 MB for docs
+export const MAX_LOCAL_VIDEO_BYTES = 1024 * 1024 * 1024 // 1 GB for videos
+const MAX_PDF_PAGES = 1500
+const PDF_CHUNK_PAGES = 20
+
+function utcNow(): string {
+  return new Date().toISOString()
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function escapeAttr(text: string): string {
+  return escapeHtml(text).replaceAll('\n', '&#10;').replaceAll('\r', '&#13;')
+}
+
+function shortHash(input: string): string {
+  let h = 2166136261
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(16).padStart(8, '0')
+}
+
+function makeShortId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID().slice(0, 10)}`
+  }
+  return `${prefix}-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`
+}
+
+function slugifyId(text: string, fallback: string): string {
+  const cleaned = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36)
+  return cleaned || fallback
+}
+
+function stripExtension(filename: string): string {
+  return filename.replace(/\.[^.]+$/, '').trim() || '未命名资料'
+}
+
+export function detectLocalImportFormat(filename: string): LocalImportFormat | null {
+  const lower = (filename || '').trim().toLowerCase()
+  if (lower.endsWith('.zip')) return 'zip'
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'md'
+  if (lower.endsWith('.txt')) return 'txt'
+  if (lower.endsWith('.epub')) return 'epub'
+  if (lower.endsWith('.docx')) return 'docx'
+  if (lower.endsWith('.pdf')) return 'pdf'
+  if (lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.m4v')) return 'video'
+  return null
+}
+
+function sanitizeZipPath(raw: string): string | null {
+  const cleaned = raw.replace(/\\/g, '/').replace(/^\/+/, '').trim()
+  if (!cleaned || cleaned.endsWith('/')) return null
+  const parts = cleaned.split('/').filter(Boolean)
+  if (!parts.length || parts.some(p => p === '..' || p === '.')) return null
+  return parts.join('/')
+}
+
+function resolvePosixPath(baseDir: string, rel: string): string {
+  const cleanRel = rel.split('#')[0].split('?')[0]
+  const joined = baseDir ? `${baseDir}/${cleanRel}` : cleanRel
+  const stack: string[] = []
+  for (const part of joined.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') stack.pop()
+    else stack.push(part)
+  }
+  return stack.join('/')
+}
+
+function fallbackMarkdownToHtml(md: string): string {
+  const lines = md.replace(/\r\n?/g, '\n').split('\n')
+  const out: string[] = []
+  let para: string[] = []
+  let inList = false
+
+  const flushPara = () => {
+    if (!para.length) return
+    out.push(`<p>${escapeHtml(para.join(' ')).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</p>`)
+    para = []
+  }
+  const closeList = () => {
+    if (!inList) return
+    out.push('</ul>')
+    inList = false
+  }
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed) {
+      flushPara()
+      closeList()
+      continue
+    }
+    const hMatch = trimmed.match(/^(#{1,6})\s+(.+)$/)
+    if (hMatch) {
+      flushPara()
+      closeList()
+      const level = hMatch[1].length
+      out.push(`<h${level}>${escapeHtml(hMatch[2].trim())}</h${level}>`)
+      continue
+    }
+    const liMatch = trimmed.match(/^[-*+]\s+(.+)$/)
+    if (liMatch) {
+      flushPara()
+      if (!inList) {
+        out.push('<ul>')
+        inList = true
+      }
+      out.push(`<li>${escapeHtml(liMatch[1].trim())}</li>`)
+      continue
+    }
+    closeList()
+    para.push(trimmed)
+  }
+  flushPara()
+  closeList()
+  return out.join('\n')
+}
+
+function safeRenderMarkdown(md: string): string {
+  return typeof document !== 'undefined' ? renderMarkdownToHtml(md) : fallbackMarkdownToHtml(md)
+}
+
+function decodeUtf8Text(bytes: Uint8Array): string {
+  let text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  if (text.startsWith('\uFEFF')) text = text.slice(1)
+  return text.replace(/\r\n?/g, '\n')
+}
+
+function stripFrontmatter(md: string): { title?: string; body: string } {
+  if (!md.startsWith('---\n')) return { body: md }
+  const endIdx = md.indexOf('\n---\n', 4)
+  if (endIdx < 0) return { body: md }
+  const header = md.slice(4, endIdx)
+  let title: string | undefined
+  for (const line of header.split('\n')) {
+    const m = line.match(/^title\s*:\s*(.+)$/i)
+    if (m) {
+      title = m[1].trim().replace(/^["']|["']$/g, '')
+      break
+    }
+  }
+  return { title, body: md.slice(endIdx + 5).replace(/^\n+/, '') }
+}
+
+// ==================== 1. Markdown & Plain Text ====================
+
+export function parseMarkdownDocument(
+  bytes: Uint8Array,
+  filename: string,
+  splitIntoChapters: boolean,
+): { title: string; chapters: ParsedChapter[] } {
+  const raw = decodeUtf8Text(bytes)
+  const { title: fmTitle, body } = stripFrontmatter(raw)
+  const fallbackTitle = stripExtension(filename)
+
+  // Check if there are multiple top-level H1 sections (outside fenced code blocks)
+  const lines = body.split('\n')
+  const sections: Array<{ title: string; lines: string[] }> = []
+  let current: { title: string; lines: string[] } | null = null
+  let inFence = false
+  let firstH1 = ''
+
+  for (const line of lines) {
+    if (/^[ \t]*(```|~~~)/.test(line)) {
+      inFence = !inFence
+    }
+    if (!inFence) {
+      const h1 = line.match(/^#\s+(.+?)\s*#*$/)
+      if (h1) {
+        const headingText = h1[1].trim()
+        if (!firstH1) firstH1 = headingText
+        if (splitIntoChapters) {
+          if (current && (current.lines.some(l => l.trim()) || current.title)) {
+            sections.push(current)
+          }
+          current = { title: headingText, lines: [line] }
+          continue
+        }
+      }
+    }
+    if (!current) {
+      current = { title: fmTitle || fallbackTitle, lines: [] }
+    }
+    current.lines.push(line)
+  }
+  if (current && current.lines.some(l => l.trim())) {
+    sections.push(current)
+  }
+
+  const docTitle = fmTitle || firstH1 || fallbackTitle
+  if (!splitIntoChapters || sections.length <= 1) {
+    const html = safeRenderMarkdown(body) || '<p></p>'
+    return {
+      title: docTitle,
+      chapters: [{ id: makeShortId('md'), parentId: null, title: docTitle, html }],
+    }
+  }
+
+  const chapters: ParsedChapter[] = sections.map((sec, idx) => ({
+    id: `md-${idx + 1}-${shortHash(sec.title + idx)}`,
+    parentId: null,
+    title: sec.title || `${docTitle} (${idx + 1})`,
+    html: safeRenderMarkdown(sec.lines.join('\n')),
+  }))
+  return { title: docTitle, chapters }
+}
+
+const TXT_HEADING_RE =
+  /^(?:第[一二三四五六七八九十百千万零两\d]+[章节回卷篇部](?:[：:\s].*)?|Chapter\s+\d+(?:[：:\s.-].*)?|Section\s+\d+(?:[：:\s.-].*)?|\d+(?:\.\d+){0,2}[\s、.．]+.{2,48})$/i
+
+export function parsePlainTextDocument(
+  bytes: Uint8Array,
+  filename: string,
+  splitIntoChapters: boolean,
+): { title: string; chapters: ParsedChapter[] } {
+  const raw = decodeUtf8Text(bytes).trim()
+  const docTitle = stripExtension(filename)
+  if (!raw) {
+    return {
+      title: docTitle,
+      chapters: [{ id: makeShortId('txt'), parentId: null, title: docTitle, html: '<p>（空文本文档）</p>' }],
+    }
+  }
+
+  const blocks = raw.split(/\n{2,}/).map(b => b.trim()).filter(Boolean)
+
+  if (splitIntoChapters) {
+    const sections: Array<{ title: string; blocks: string[] }> = []
+    let current: { title: string; blocks: string[] } | null = null
+    for (const block of blocks) {
+      const firstLine = block.split('\n')[0].trim()
+      if (firstLine.length <= 64 && TXT_HEADING_RE.test(firstLine) && !block.includes('\n')) {
+        if (current && current.blocks.length) sections.push(current)
+        current = { title: firstLine, blocks: [] }
+      } else {
+        if (!current) current = { title: docTitle, blocks: [] }
+        current.blocks.push(block)
+      }
+    }
+    if (current && (current.blocks.length || sections.length === 0)) {
+      sections.push(current)
+    }
+
+    if (sections.length >= 2) {
+      const chapters: ParsedChapter[] = sections.map((sec, idx) => {
+        const bodyHtml = [
+          `<h1>${escapeHtml(sec.title)}</h1>`,
+          ...sec.blocks.map(b => `<p>${escapeHtml(b).replace(/\n/g, '<br />')}</p>`),
+        ].join('\n')
+        return {
+          id: `txt-${idx + 1}-${shortHash(sec.title + idx)}`,
+          parentId: null,
+          title: sec.title,
+          html: bodyHtml,
+        }
+      })
+      return { title: docTitle, chapters }
+    }
+  }
+
+  const htmlParts: string[] = [`<h1>${escapeHtml(docTitle)}</h1>`]
+  for (const block of blocks) {
+    if (!block.includes('\n') && block.length <= 64 && TXT_HEADING_RE.test(block)) {
+      htmlParts.push(`<h2>${escapeHtml(block)}</h2>`)
+    } else {
+      htmlParts.push(`<p>${escapeHtml(block).replace(/\n/g, '<br />')}</p>`)
+    }
+  }
+  return {
+    title: docTitle,
+    chapters: [{ id: makeShortId('txt'), parentId: null, title: docTitle, html: htmlParts.join('\n') }],
+  }
+}
+
+// ==================== 2. EPUB Parser ====================
+
+function decodeXmlEntities(str: string): string {
+  return str
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&amp;/g, '&')
+}
+
+function getXmlAttr(attrs: string, name: string): string {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i')
+  const m = attrs.match(re)
+  return decodeXmlEntities(m?.[1] ?? m?.[2] ?? '')
+}
+
+function stripTags(html: string): string {
+  return decodeXmlEntities(html.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+}
+
+function parseNcxTitles(ncxXml: string, ncxDir: string): Map<string, string> {
+  const map = new Map<string, string>()
+  const navPointRe = /<navPoint\b[^>]*>([\s\S]*?)<\/navPoint>/gi
+  let m: RegExpExecArray | null
+  while ((m = navPointRe.exec(ncxXml)) !== null) {
+    const inner = m[1]
+    const labelMatch = inner.match(/<navLabel\b[^>]*>[\s\S]*?<text\b[^>]*>([\s\S]*?)<\/text>[\s\S]*?<\/navLabel>/i)
+    const contentMatch = inner.match(/<content\b([^>]*)\/?>/i)
+    if (!labelMatch || !contentMatch) continue
+    const label = stripTags(labelMatch[1])
+    const src = getXmlAttr(contentMatch[1], 'src')
+    if (label && src) {
+      const resolved = resolvePosixPath(ncxDir, decodeURIComponent(src))
+      if (!map.has(resolved)) map.set(resolved, label)
+    }
+  }
+  return map
+}
+
+function parseNavXhtmlTitles(navHtml: string, navDir: string): Map<string, string> {
+  const map = new Map<string, string>()
+  const aRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi
+  let m: RegExpExecArray | null
+  while ((m = aRe.exec(navHtml)) !== null) {
+    const href = getXmlAttr(m[1], 'href')
+    const label = stripTags(m[2])
+    if (href && label) {
+      const resolved = resolvePosixPath(navDir, decodeURIComponent(href))
+      if (!map.has(resolved)) map.set(resolved, label)
+    }
+  }
+  return map
+}
+
+function extractBodyInnerHtml(xhtml: string): { title: string; bodyHtml: string } {
+  const titleMatch = xhtml.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)
+  const headingMatch = xhtml.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i)
+  const bodyMatch = xhtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)
+  let bodyHtml = bodyMatch ? bodyMatch[1] : xhtml
+  bodyHtml = bodyHtml
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+    .replace(/<link\b[^>]*\/?>/gi, '')
+    .trim()
+  const title = stripTags(headingMatch?.[1] || titleMatch?.[1] || '')
+  return { title, bodyHtml }
+}
+
+function safeAssetFilename(rawPath: string, prefix: string): string {
+  const base = rawPath.split('/').pop() || 'asset'
+  const dot = base.lastIndexOf('.')
+  const ext = dot > 0 ? base.slice(dot).toLowerCase().replace(/[^a-z0-9.]/g, '') : ''
+  const stem = (dot > 0 ? base.slice(0, dot) : base).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'file'
+  return `${prefix}-${shortHash(rawPath)}-${stem}${ext}`
+}
+
+export async function parseEpubDocument(
+  bytes: Uint8Array,
+  filename: string,
+  sourceId: string,
+  writeAsset: (relPath: string, data: Uint8Array) => Promise<void>,
+): Promise<{ title: string; description: string; chapters: ParsedChapter[]; assetsImported: number }> {
+  let entries: Record<string, Uint8Array>
+  try {
+    entries = unzipSync(bytes)
+  } catch {
+    throw new Error('无法解压 EPUB 文件，请确认文件完整未损坏')
+  }
+  const files = new Map<string, Uint8Array>()
+  for (const [k, v] of Object.entries(entries)) {
+    const safe = sanitizeZipPath(k)
+    if (safe) files.set(safe, v)
+  }
+
+  // Locate OPF via META-INF/container.xml
+  let opfPath = ''
+  const containerBytes = files.get('META-INF/container.xml')
+  if (containerBytes) {
+    const containerXml = strFromU8(containerBytes)
+    const rootMatch = containerXml.match(/<rootfile\b([^>]*)\/?>/i)
+    if (rootMatch) {
+      opfPath = sanitizeZipPath(getXmlAttr(rootMatch[1], 'full-path')) || ''
+    }
+  }
+  if (!opfPath) {
+    opfPath = Array.from(files.keys()).find(k => k.toLowerCase().endsWith('.opf')) || ''
+  }
+  if (!opfPath || !files.has(opfPath)) {
+    throw new Error('EPUB 缺少 OPF 目录清单文件')
+  }
+
+  const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : ''
+  const opfXml = strFromU8(files.get(opfPath)!)
+
+  const titleMatch = opfXml.match(/<dc:title\b[^>]*>([\s\S]*?)<\/dc:title>/i)
+  const descMatch = opfXml.match(/<dc:description\b[^>]*>([\s\S]*?)<\/dc:description>/i)
+  const creatorMatch = opfXml.match(/<dc:creator\b[^>]*>([\s\S]*?)<\/dc:creator>/i)
+  const bookTitle = stripTags(titleMatch?.[1] || '') || stripExtension(filename)
+  const bookDesc = stripTags(descMatch?.[1] || '') || (creatorMatch ? `作者：${stripTags(creatorMatch[1])}` : '')
+
+  // Parse manifest
+  const manifest = new Map<string, { href: string; mediaType: string; properties: string }>()
+  const itemRe = /<item\b([^>]*)\/?>/gi
+  let itemMatch: RegExpExecArray | null
+  let ncxPath = ''
+  let navPath = ''
+  while ((itemMatch = itemRe.exec(opfXml)) !== null) {
+    const attrs = itemMatch[1]
+    const id = getXmlAttr(attrs, 'id')
+    const href = getXmlAttr(attrs, 'href')
+    const mediaType = getXmlAttr(attrs, 'media-type').toLowerCase()
+    const properties = getXmlAttr(attrs, 'properties').toLowerCase()
+    if (!id || !href) continue
+    const resolved = resolvePosixPath(opfDir, decodeURIComponent(href))
+    manifest.set(id, { href: resolved, mediaType, properties })
+    if (mediaType === 'application/x-dtbncx+xml' || resolved.toLowerCase().endsWith('.ncx')) {
+      ncxPath = resolved
+    }
+    if (properties.split(/\s+/).includes('nav')) {
+      navPath = resolved
+    }
+  }
+
+  // Parse TOC titles from NAV or NCX
+  const tocTitles = new Map<string, string>()
+  if (navPath && files.has(navPath)) {
+    const navDir = navPath.includes('/') ? navPath.slice(0, navPath.lastIndexOf('/')) : ''
+    for (const [k, v] of parseNavXhtmlTitles(strFromU8(files.get(navPath)!), navDir)) {
+      tocTitles.set(k, v)
+    }
+  }
+  if (ncxPath && files.has(ncxPath)) {
+    const ncxDir = ncxPath.includes('/') ? ncxPath.slice(0, ncxPath.lastIndexOf('/')) : ''
+    for (const [k, v] of parseNcxTitles(strFromU8(files.get(ncxPath)!), ncxDir)) {
+      if (!tocTitles.has(k)) tocTitles.set(k, v)
+    }
+  }
+
+  // Parse spine order
+  const spineIds: string[] = []
+  const itemrefRe = /<itemref\b([^>]*)\/?>/gi
+  let refMatch: RegExpExecArray | null
+  while ((refMatch = itemrefRe.exec(opfXml)) !== null) {
+    const idref = getXmlAttr(refMatch[1], 'idref')
+    if (idref) spineIds.push(idref)
+  }
+
+  const writtenAssets = new Map<string, string>() // epubPath -> publicUrl
+  let assetsImported = 0
+
+  const ensureEmbeddedAsset = async (epubRelPath: string): Promise<string | null> => {
+    const cached = writtenAssets.get(epubRelPath)
+    if (cached) return cached
+    const data = files.get(epubRelPath)
+    if (!data) return null
+    const assetRel = `assets/${safeAssetFilename(epubRelPath, 'epub')}`
+    await writeAsset(assetRel, data)
+    assetsImported++
+    const publicUrl = `/content/${encodeURIComponent(sourceId)}/${assetRel}`
+    writtenAssets.set(epubRelPath, publicUrl)
+    return publicUrl
+  }
+
+  const chapters: ParsedChapter[] = []
+  let idx = 0
+  for (const idref of spineIds) {
+    const item = manifest.get(idref)
+    if (!item) continue
+    if (item.properties.split(/\s+/).includes('nav') && spineIds.length > 1) continue
+    const xhtmlBytes = files.get(item.href)
+    if (!xhtmlBytes) continue
+    const xhtmlDir = item.href.includes('/') ? item.href.slice(0, item.href.lastIndexOf('/')) : ''
+    const { title: extractedTitle, bodyHtml: rawBody } = extractBodyInnerHtml(strFromU8(xhtmlBytes))
+
+    // Rewrite image & media src / xlink:href and extract to local assets
+    const replacements: Array<{ rawUrl: string; resolvedUrl: string }> = []
+    const mediaAttrRe = /\b(?:src|poster|xlink:href)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi
+    let mm: RegExpExecArray | null
+    while ((mm = mediaAttrRe.exec(rawBody)) !== null) {
+      const rawUrl = mm[1] ?? mm[2] ?? ''
+      if (!rawUrl || /^(?:https?:|data:|mailto:|#|\/content\/)/i.test(rawUrl)) continue
+      let decoded = rawUrl
+      try {
+        decoded = decodeURIComponent(rawUrl)
+      } catch { /* keep raw */ }
+      const resolved = resolvePosixPath(xhtmlDir, decoded)
+      const pubUrl = await ensureEmbeddedAsset(resolved)
+      if (pubUrl) {
+        replacements.push({ rawUrl, resolvedUrl: pubUrl })
+      }
+    }
+
+    let bodyHtml = rawBody
+    for (const { rawUrl, resolvedUrl } of replacements) {
+      bodyHtml = bodyHtml.replaceAll(`"${rawUrl}"`, `"${resolvedUrl}"`)
+      bodyHtml = bodyHtml.replaceAll(`'${rawUrl}'`, `'${resolvedUrl}'`)
+    }
+
+    const plainCheck = stripTags(bodyHtml)
+    if (!plainCheck && !/<(?:img|svg|video|audio)\b/i.test(bodyHtml)) continue
+
+    idx++
+    const chapterTitle = tocTitles.get(item.href) || extractedTitle || `第 ${idx} 章`
+    chapters.push({
+      id: `epub-${idx}-${shortHash(item.href)}`,
+      parentId: null,
+      title: chapterTitle,
+      html: bodyHtml,
+    })
+  }
+
+  if (!chapters.length) {
+    throw new Error('EPUB 中未找到可阅读的正文章节')
+  }
+
+  return { title: bookTitle, description: bookDesc, chapters, assetsImported }
+}
+
+// ==================== 3. DOCX Parser (mammoth) ====================
+
+function mimeToExt(mime: string): string {
+  const low = (mime || '').toLowerCase()
+  if (low.includes('png')) return '.png'
+  if (low.includes('jpeg') || low.includes('jpg')) return '.jpg'
+  if (low.includes('webp')) return '.webp'
+  if (low.includes('gif')) return '.gif'
+  if (low.includes('svg')) return '.svg'
+  if (low.includes('bmp')) return '.bmp'
+  return '.bin'
+}
+
+export async function parseDocxDocument(
+  bytes: Uint8Array,
+  filename: string,
+  sourceId: string,
+  splitIntoChapters: boolean,
+  writeAsset: (relPath: string, data: Uint8Array) => Promise<void>,
+): Promise<{ title: string; chapters: ParsedChapter[]; assetsImported: number }> {
+  const mammothMod = await import('mammoth')
+  const mammoth = (mammothMod.default ?? mammothMod) as typeof import('mammoth')
+  const docTitle = stripExtension(filename)
+  let assetsImported = 0
+  let imgSeq = 0
+
+  const convertImage = mammoth.images.imgElement(async image => {
+    imgSeq++
+    const ext = mimeToExt(image.contentType || 'image/png')
+    const relPath = `assets/docx-img-${imgSeq}-${shortHash(`${filename}:${imgSeq}`)}${ext}`
+    const b64 = await image.read('base64')
+    const bin = atob(b64)
+    const imgBytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) imgBytes[i] = bin.charCodeAt(i)
+    await writeAsset(relPath, imgBytes)
+    assetsImported++
+    return { src: `/content/${encodeURIComponent(sourceId)}/${relPath}` }
+  })
+
+  // Copy slice to a clean ArrayBuffer (avoid SharedArrayBuffer or offset views)
+  const arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+  const nodeBufCtor = (globalThis as unknown as { Buffer?: { from(ab: ArrayBuffer, byteOffset: number, len: number): unknown } }).Buffer
+  const isNode = typeof window === 'undefined' && typeof nodeBufCtor?.from === 'function'
+  const input = isNode
+    ? ({ buffer: nodeBufCtor!.from(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength) } as Parameters<typeof mammoth.convertToHtml>[0])
+    : { arrayBuffer }
+
+  let html: string
+  try {
+    const result = await mammoth.convertToHtml(input, { convertImage })
+    html = (result.value || '').trim()
+  } catch (err) {
+    throw new Error(`解析 DOCX 文档失败：${err instanceof Error ? err.message : '文件格式不支持或已损坏'}`)
+  }
+
+  if (!html) {
+    html = '<p>（DOCX 文档正文为空）</p>'
+  }
+
+  // Split by <h1> into chapters when importing as a new source and there are >= 2 H1 headings
+  if (splitIntoChapters) {
+    const h1Parts = html.split(/(?=<h1\b[^>]*>)/i).map(s => s.trim()).filter(Boolean)
+    const h1Sections = h1Parts.filter(p => /^<h1\b/i.test(p))
+    if (h1Sections.length >= 2) {
+      const chapters: ParsedChapter[] = h1Parts.map((part, idx) => {
+        const m = part.match(/^<h1\b[^>]*>([\s\S]*?)<\/h1>/i)
+        const chTitle = m ? stripTags(m[1]) : `${docTitle}（前言）`
+        return {
+          id: `docx-${idx + 1}-${shortHash(chTitle + idx)}`,
+          parentId: null,
+          title: chTitle || `第 ${idx + 1} 节`,
+          html: part,
+        }
+      })
+      return { title: docTitle, chapters, assetsImported }
+    }
+  }
+
+  return {
+    title: docTitle,
+    chapters: [{ id: makeShortId('docx'), parentId: null, title: docTitle, html }],
+    assetsImported,
+  }
+}
+
+// ==================== 4. PDF Parser (pdfjs-dist) ====================
+
+let pdfWorkerConfigured = false
+
+function ensurePromiseWithResolvers() {
+  const P = Promise as unknown as {
+    withResolvers?: <T>() => { promise: Promise<T>; resolve: (v: T) => void; reject: (e?: unknown) => void }
+  }
+  if (typeof P.withResolvers !== 'function') {
+    P.withResolvers = function <T>() {
+      let resolve!: (v: T) => void
+      let reject!: (e?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+  }
+}
+
+async function loadPdfJs() {
+  ensurePromiseWithResolvers()
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  if (!pdfWorkerConfigured && typeof window !== 'undefined') {
+    try {
+      const workerUrl = new URL('pdfjs-dist/legacy/build/pdf.worker.min.mjs', import.meta.url).href
+      // Android 14 stock WebView (Chrome 113) lacks Promise.withResolvers inside workers;
+      // wrap the local worker URL with a tiny polyfill bootstrap so PDF parsing works offline.
+      const polyfillBootstrap =
+        `if(typeof Promise.withResolvers!=='function'){Promise.withResolvers=function(){let r,j;const p=new Promise((a,b)=>{r=a;j=b});return{promise:p,resolve:r,reject:j}};}import(${JSON.stringify(workerUrl)});`
+      pdfjs.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
+        new Blob([polyfillBootstrap], { type: 'text/javascript' }),
+      )
+    } catch {
+      // Fallback: pdfjs legacy build can still run if worker URL fails
+    }
+    pdfWorkerConfigured = true
+  }
+  return pdfjs
+}
+
+interface PdfTextItemLike {
+  str?: string
+  hasEOL?: boolean
+  transform?: number[]
+  height?: number
+}
+
+function buildPageHtmlFromTextItems(items: PdfTextItemLike[], pageNum: number): string {
+  const lines: Array<{ text: string; fontSize: number }> = []
+  let currentLine = ''
+  let currentSize = 0
+  let lastY: number | null = null
+
+  const flushLine = () => {
+    const cleaned = currentLine.replace(/\s+/g, ' ').trim()
+    if (cleaned) {
+      lines.push({ text: cleaned, fontSize: currentSize || 12 })
+    }
+    currentLine = ''
+    currentSize = 0
+  }
+
+  for (const item of items) {
+    const str = item.str ?? ''
+    const y = Array.isArray(item.transform) ? item.transform[5] : null
+    const size = Array.isArray(item.transform)
+      ? Math.hypot(item.transform[0] || 0, item.transform[1] || 0) || item.height || 12
+      : (item.height || 12)
+
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > Math.max(4, size * 0.45)) {
+      flushLine()
+    }
+    if (str) {
+      if (currentLine && !currentLine.endsWith(' ') && !str.startsWith(' ')) {
+        // Keep CJK contiguous while spacing Latin words
+        const prevCh = currentLine[currentLine.length - 1]
+        const nextCh = str[0]
+        const needSpace = /[A-Za-z0-9.,;:!?)]/.test(prevCh) && /[A-Za-z0-9(]/.test(nextCh)
+        currentLine += needSpace ? ` ${str}` : str
+      } else {
+        currentLine += str
+      }
+      currentSize = Math.max(currentSize, size)
+    }
+    if (item.hasEOL) {
+      flushLine()
+      lastY = null
+    } else if (y !== null) {
+      lastY = y
+    }
+  }
+  flushLine()
+
+  if (!lines.length) {
+    return `<section class="pdf-page" data-page="${pageNum}"><p class="pdf-page-empty">（第 ${pageNum} 页未检测到可提取文本）</p></section>`
+  }
+
+  // Estimate body font size (median) to promote noticeably larger short lines to headings
+  const sortedSizes = lines.map(l => l.fontSize).sort((a, b) => a - b)
+  const medianSize = sortedSizes[Math.floor(sortedSizes.length / 2)] || 12
+
+  const parts: string[] = [`<section class="pdf-page" data-page="${pageNum}">`]
+  let paraBuf: string[] = []
+  const flushPara = () => {
+    if (!paraBuf.length) return
+    parts.push(`<p>${escapeHtml(paraBuf.join(' '))}</p>`)
+    paraBuf = []
+  }
+
+  for (const line of lines) {
+    const isHeading = line.fontSize >= medianSize * 1.28 && line.text.length <= 80
+    if (isHeading) {
+      flushPara()
+      parts.push(`<h3>${escapeHtml(line.text)}</h3>`)
+    } else {
+      paraBuf.push(line.text)
+      if (/[。！？.!?]$/.test(line.text) && paraBuf.join(' ').length > 160) {
+        flushPara()
+      }
+    }
+  }
+  flushPara()
+  parts.push('</section>')
+  return parts.join('\n')
+}
+
+export async function parsePdfDocument(
+  bytes: Uint8Array,
+  filename: string,
+  splitIntoChapters: boolean,
+): Promise<{ title: string; chapters: ParsedChapter[] }> {
+  const pdfjs = await loadPdfJs()
+  const isNode = typeof window === 'undefined'
+  const loadingTask = pdfjs.getDocument({
+    data: new Uint8Array(bytes),
+    useSystemFonts: true,
+    isEvalSupported: false,
+    ...(isNode ? { disableWorker: true } : {}),
+  } as Parameters<typeof pdfjs.getDocument>[0])
+
+  const pdf = await loadingTask.promise
+  try {
+    const totalPages = Math.min(pdf.numPages, MAX_PDF_PAGES)
+    let docTitle = stripExtension(filename)
+    try {
+      const meta = await pdf.getMetadata()
+      const info = meta?.info as Record<string, unknown> | undefined
+      if (typeof info?.Title === 'string' && info.Title.trim()) {
+        docTitle = info.Title.trim()
+      }
+    } catch { /* ignore metadata errors */ }
+
+    // Try extracting top-level outline (bookmarks) -> page numbers
+    const outlineEntries: Array<{ title: string; pageNum: number }> = []
+    if (splitIntoChapters) {
+      try {
+        const outline = await pdf.getOutline()
+        if (Array.isArray(outline) && outline.length >= 2) {
+          for (const item of outline) {
+            if (!item?.title) continue
+            let dest = item.dest
+            if (typeof dest === 'string') {
+              dest = await pdf.getDestination(dest)
+            }
+            if (Array.isArray(dest) && dest[0]) {
+              const pageIdx = await pdf.getPageIndex(dest[0])
+              if (Number.isInteger(pageIdx) && pageIdx >= 0 && pageIdx < totalPages) {
+                outlineEntries.push({ title: item.title.trim(), pageNum: pageIdx + 1 })
+              }
+            }
+          }
+        }
+      } catch { /* ignore outline errors */ }
+    }
+
+    // Extract pages sequentially and release each page immediately to cap memory usage
+    const pageHtmls: string[] = []
+    for (let p = 1; p <= totalPages; p++) {
+      const page = await pdf.getPage(p)
+      try {
+        const textContent = await page.getTextContent()
+        pageHtmls.push(buildPageHtmlFromTextItems(textContent.items as PdfTextItemLike[], p))
+      } finally {
+        page.cleanup()
+      }
+    }
+
+    // Build chapters from outline ranges if valid
+    if (splitIntoChapters && outlineEntries.length >= 2) {
+      const deduped: Array<{ title: string; pageNum: number }> = []
+      outlineEntries.sort((a, b) => a.pageNum - b.pageNum)
+      for (const e of outlineEntries) {
+        if (!deduped.length || deduped[deduped.length - 1].pageNum !== e.pageNum) {
+          deduped.push(e)
+        }
+      }
+      if (deduped.length >= 2) {
+        const chapters: ParsedChapter[] = []
+        if (deduped[0].pageNum > 1) {
+          chapters.push({
+            id: `pdf-pre-${shortHash(docTitle)}`,
+            parentId: null,
+            title: `${docTitle}（前言）`,
+            html: pageHtmls.slice(0, deduped[0].pageNum - 1).join('\n'),
+          })
+        }
+        for (let i = 0; i < deduped.length; i++) {
+          const start = deduped[i].pageNum
+          const end = i + 1 < deduped.length ? deduped[i + 1].pageNum - 1 : totalPages
+          if (start > end) continue
+          chapters.push({
+            id: `pdf-${i + 1}-${shortHash(deduped[i].title + start)}`,
+            parentId: null,
+            title: deduped[i].title,
+            html: `<h1>${escapeHtml(deduped[i].title)}</h1>\n${pageHtmls.slice(start - 1, end).join('\n')}`,
+          })
+        }
+        if (chapters.length) return { title: docTitle, chapters }
+      }
+    }
+
+    // Chunk large PDFs into manageable chapters (~20 pages each)
+    if (splitIntoChapters && totalPages > PDF_CHUNK_PAGES) {
+      const chapters: ParsedChapter[] = []
+      for (let start = 1; start <= totalPages; start += PDF_CHUNK_PAGES) {
+        const end = Math.min(totalPages, start + PDF_CHUNK_PAGES - 1)
+        const chTitle = `${docTitle}（第 ${start}-${end} 页）`
+        chapters.push({
+          id: `pdf-p${start}-${end}-${shortHash(docTitle)}`,
+          parentId: null,
+          title: chTitle,
+          html: `<h1>${escapeHtml(chTitle)}</h1>\n${pageHtmls.slice(start - 1, end).join('\n')}`,
+        })
+      }
+      return { title: docTitle, chapters }
+    }
+
+    return {
+      title: docTitle,
+      chapters: [
+        {
+          id: makeShortId('pdf'),
+          parentId: null,
+          title: docTitle,
+          html: `<h1>${escapeHtml(docTitle)}</h1>\n${pageHtmls.join('\n')}`,
+        },
+      ],
+    }
+  } finally {
+    await loadingTask.destroy()
+  }
+}
+
+// ==================== 5. Local Video & Subtitles ====================
+
+function videoMimeFromFilename(filename: string): { ext: string; mime: string } {
+  const low = filename.toLowerCase()
+  if (low.endsWith('.webm')) return { ext: '.webm', mime: 'video/webm' }
+  if (low.endsWith('.m4v')) return { ext: '.m4v', mime: 'video/mp4' }
+  return { ext: '.mp4', mime: 'video/mp4' }
+}
+
+/** Normalize SRT or VTT subtitle text into clean WebVTT format. */
+export function normalizeSubtitleToVtt(rawText: string): string {
+  const cleaned = (rawText || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim()
+  if (!cleaned) return 'WEBVTT\n\n'
+  if (/^WEBVTT(?:\s|$)/i.test(cleaned)) {
+    return cleaned + '\n'
+  }
+  // Convert SRT timestamp commas to WebVTT dots: 00:00:01,500 --> 00:00:03,000
+  const converted = cleaned.replace(
+    /(\d{1,2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}),(\d{3})/g,
+    '$1.$2 --> $3.$4',
+  )
+  return `WEBVTT\n\n${converted}\n`
+}
+
+/** Inject or replace <track> inside the first <video> element in chapter HTML. */
+export function injectTrackIntoVideoHtml(
+  html: string,
+  track: { src: string; srclang: string; label: string },
+): string {
+  if (!/<video\b/i.test(html)) return html
+  const withoutOldTracks = html.replace(/<track\b[^>]*>/gi, '')
+  const trackTag = `<track kind="subtitles" src="${escapeAttr(track.src)}" srclang="${escapeAttr(track.srclang)}" label="${escapeAttr(track.label)}" default />`
+  return withoutOldTracks.replace(/<\/video>/i, `${trackTag}</video>`)
+}
+
+/** Remove all <track> tags from chapter HTML. */
+export function removeTracksFromVideoHtml(html: string): string {
+  if (!/<track\b/i.test(html)) return html
+  return html.replace(/<track\b[^>]*>/gi, '')
+}
+
+// ==================== Orchestrators with Atomic Rollback ====================
+
+async function rollbackWrittenFiles(fs: FileStore, writtenRelPaths: string[]): Promise<void> {
+  for (let i = writtenRelPaths.length - 1; i >= 0; i--) {
+    try {
+      await fs.deletePath(writtenRelPaths[i])
+    } catch { /* best-effort rollback */ }
+  }
+}
+
+async function parseFileToChapters(
+  format: Exclude<LocalImportFormat, 'zip'>,
+  bytes: Uint8Array,
+  filename: string,
+  sourceId: string,
+  splitIntoChapters: boolean,
+  writeAsset: (relPath: string, data: Uint8Array) => Promise<void>,
+): Promise<{ title: string; description: string; chapters: ParsedChapter[]; assetsImported: number }> {
+  const maxBytes = format === 'video' ? MAX_LOCAL_VIDEO_BYTES : MAX_LOCAL_DOC_BYTES
+  if (bytes.byteLength > maxBytes) {
+    const limitLabel = format === 'video' ? '1 GB' : '256 MB'
+    throw new Error(`文件超过 ${limitLabel} 限制，无法在手机本地直接解析导入`)
+  }
+
+  if (format === 'md') {
+    const res = parseMarkdownDocument(bytes, filename, splitIntoChapters)
+    return { ...res, description: '从本地 Markdown 文件导入', assetsImported: 0 }
+  }
+  if (format === 'txt') {
+    const res = parsePlainTextDocument(bytes, filename, splitIntoChapters)
+    return { ...res, description: '从本地纯文本文件导入', assetsImported: 0 }
+  }
+  if (format === 'epub') {
+    return parseEpubDocument(bytes, filename, sourceId, writeAsset)
+  }
+  if (format === 'docx') {
+    const res = await parseDocxDocument(bytes, filename, sourceId, splitIntoChapters, writeAsset)
+    return { ...res, description: '从本地 DOCX 文档导入' }
+  }
+  if (format === 'pdf') {
+    const res = await parsePdfDocument(bytes, filename, splitIntoChapters)
+    return { ...res, description: '从本地 PDF 文档导入', assetsImported: 0 }
+  }
+
+  // format === 'video'
+  const { ext, mime } = videoMimeFromFilename(filename)
+  const title = stripExtension(filename)
+  const assetRel = `assets/vid-${shortHash(`${filename}:${Date.now()}:${bytes.byteLength}`)}${ext}`
+  await writeAsset(assetRel, bytes)
+  const publicUrl = `/content/${encodeURIComponent(sourceId)}/${assetRel}`
+  const html = [
+    `<h1>${escapeHtml(title)}</h1>`,
+    `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicUrl)}"><source src="${escapeAttr(publicUrl)}" type="${escapeAttr(mime)}" /></video>`,
+  ].join('\n')
+  return {
+    title,
+    description: '从手机本地视频导入',
+    chapters: [{ id: makeShortId('vid'), parentId: null, title, html }],
+    assetsImported: 1,
+  }
+}
+
+/**
+ * Import any supported local file (.zip, .md, .txt, .epub, .docx, .pdf, .mp4/.webm/.m4v)
+ * as a new standalone source on Android, with full rollback if any step fails.
+ */
+export async function importLocalFileAsSource(
+  bytes: Uint8Array,
+  filename: string,
+  db: SqlExecutor,
+  fs: FileStore,
+): Promise<LocalImportSummary> {
+  const format = detectLocalImportFormat(filename)
+  if (!format) {
+    throw new Error(`暂不支持该文件格式：${filename}。支持 ZIP / MD / TXT / EPUB / DOCX / PDF / MP4 / WEBM / M4V`)
+  }
+  if (format === 'zip') {
+    const zipRes = await importOfflinePackageZip(bytes, filename, db, fs)
+    return {
+      format: 'zip',
+      sourceId: zipRes.sourceId,
+      sourceName: zipRes.sourceName,
+      pagesImported: zipRes.pagesImported,
+      assetsImported: zipRes.assetsImported,
+      firstPageId: null,
+      notesImported: zipRes.notesImported,
+      subtitlesIndexed: zipRes.subtitlesIndexed,
+    }
+  }
+
+  const now = utcNow()
+  const baseStem = stripExtension(filename)
+  const sourceId = `local-${slugifyId(baseStem, format)}-${shortHash(`${filename}:${now}`)}`
+  const writtenRelPaths: string[] = []
+
+  const writeAsset = async (relPath: string, data: Uint8Array) => {
+    const full = `${sourceId}/${relPath}`
+    await fs.writeBytes(full, data)
+    writtenRelPaths.push(full)
+  }
+
+  try {
+    const parsed = await parseFileToChapters(format, bytes, filename, sourceId, true, writeAsset)
+    if (!parsed.chapters.length) {
+      throw new Error('未能从文件中提取到有效内容')
+    }
+
+    // Write chapter HTML files before DB transaction
+    const chapterLocalPaths: string[] = []
+    for (let i = 0; i < parsed.chapters.length; i++) {
+      const ch = parsed.chapters[i]
+      const relHtml = `pages/${ch.id}.html`
+      const fullHtmlPath = `${sourceId}/${relHtml}`
+      await fs.writeText(fullHtmlPath, ch.html)
+      writtenRelPaths.push(fullHtmlPath)
+      chapterLocalPaths.push(relHtml)
+    }
+
+    const sourceConfig: SourceConfig = {
+      id: sourceId,
+      name: parsed.title || baseStem,
+      homepage: '',
+      description: parsed.description,
+      kind: format === 'epub' || format === 'pdf' ? 'book' : 'file',
+      crawlPattern: '',
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    await db.transaction(async () => {
+      await db.run(
+        `INSERT INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
+         VALUES (?, ?, 0, NULL, NULL, 0, NULL, ?, ?)`,
+        [sourceId, JSON.stringify(sourceConfig), now, now],
+      )
+      for (let i = 0; i < parsed.chapters.length; i++) {
+        const ch = parsed.chapters[i]
+        await db.run(
+          `INSERT INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
+          [sourceId, ch.id, ch.parentId, ch.title, slugifyId(ch.title, ch.id), ch.pageType || 'article', chapterLocalPaths[i], i, now],
+        )
+      }
+      await reindexSource(db, fs, sourceId, now)
+    })
+
+    return {
+      format,
+      sourceId,
+      sourceName: sourceConfig.name,
+      pagesImported: parsed.chapters.length,
+      assetsImported: parsed.assetsImported,
+      firstPageId: parsed.chapters[0]?.id ?? null,
+    }
+  } catch (err) {
+    await rollbackWrittenFiles(fs, writtenRelPaths)
+    // Also clean empty source directory if any
+    try {
+      await fs.deletePath(sourceId)
+    } catch { /* ignore */ }
+    throw err
+  }
+}
+
+/**
+ * Import a local document or video directly as chapter(s) inside an existing source,
+ * with atomic file rollback on failure.
+ */
+export async function importLocalFileIntoSource(
+  sourceId: string,
+  bytes: Uint8Array,
+  filename: string,
+  db: SqlExecutor,
+  fs: FileStore,
+  options?: { parentId?: string | null; title?: string },
+): Promise<LocalChapterImportResult> {
+  const format = detectLocalImportFormat(filename)
+  if (!format || format === 'zip') {
+    throw new Error('章节导入支持 MD / TXT / EPUB / DOCX / PDF / MP4 / WEBM / M4V（ZIP 知识包请从侧栏「导入文件」入口导入）')
+  }
+
+  const now = utcNow()
+  const writtenRelPaths: string[] = []
+  const writeAsset = async (relPath: string, data: Uint8Array) => {
+    const full = `${sourceId}/${relPath}`
+    await fs.writeBytes(full, data)
+    writtenRelPaths.push(full)
+  }
+
+  try {
+    const splitMulti = format === 'epub'
+    const parsed = await parseFileToChapters(format, bytes, filename, sourceId, splitMulti, writeAsset)
+    if (!parsed.chapters.length) {
+      throw new Error('未能从文件中提取到有效内容')
+    }
+
+    // Determine next catalog_order
+    const maxOrderRows = await db.query<{ max_ord: number | null }>(
+      'SELECT MAX(catalog_order) AS max_ord FROM imported_pages WHERE source_id = ?',
+      [sourceId],
+    )
+    const editOrderRows = await db.query<{ max_ord: number | null }>(
+      'SELECT MAX(sort_order) AS max_ord FROM chapter_edits WHERE source_id = ?',
+      [sourceId],
+    )
+    const baseOrder = Math.max(
+      Number(maxOrderRows[0]?.max_ord ?? -1),
+      Number(editOrderRows[0]?.max_ord ?? -1),
+    ) + 1
+
+    const parentId = options?.parentId ?? null
+    const chapterLocalPaths: string[] = []
+    for (let i = 0; i < parsed.chapters.length; i++) {
+      const ch = parsed.chapters[i]
+      if (i === 0 && options?.title?.trim()) {
+        ch.title = options.title.trim()
+      }
+      const uniqueId = `${ch.id}-${shortHash(`${now}:${i}`)}`
+      ch.id = uniqueId
+      ch.parentId = parentId
+      const relHtml = `pages/${uniqueId}.html`
+      const fullHtmlPath = `${sourceId}/${relHtml}`
+      await fs.writeText(fullHtmlPath, ch.html)
+      writtenRelPaths.push(fullHtmlPath)
+      chapterLocalPaths.push(relHtml)
+    }
+
+    await db.transaction(async () => {
+      for (let i = 0; i < parsed.chapters.length; i++) {
+        const ch = parsed.chapters[i]
+        await db.run(
+          `INSERT INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'article', '', ?, ?, ?)`,
+          [sourceId, ch.id, ch.parentId, ch.title, slugifyId(ch.title, ch.id), chapterLocalPaths[i], baseOrder + i, now],
+        )
+        await indexChapter(db, {
+          sourceId,
+          pageId: ch.id,
+          title: ch.title,
+          html: ch.html,
+          now,
+        })
+      }
+    })
+
+    const first = parsed.chapters[0]
+    return {
+      pageId: first.id,
+      id: first.id,
+      sourceId,
+      title: first.title,
+      parentId: first.parentId,
+      format: 'html',
+      assetCount: parsed.assetsImported,
+      pagesImported: parsed.chapters.length,
+    }
+  } catch (err) {
+    await rollbackWrittenFiles(fs, writtenRelPaths)
+    throw err
+  }
+}
+
+export function validateSubtitleCues(rawText: string) {
+  const vtt = normalizeSubtitleToVtt(rawText)
+  const cues = parseVttClient(vtt)
+  if (!cues.length) {
+    throw new Error('未在字幕文件中解析到有效时间轴（支持标准 .srt 与 .vtt 格式）')
+  }
+  return { vtt, cues }
+}
