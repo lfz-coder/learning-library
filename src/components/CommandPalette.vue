@@ -610,6 +610,14 @@ onBeforeUnmount(() => {
                         <span class="cmdk-badge" :data-doc-type="item.hit.docType">
                           {{ docTypeLabel(item.hit.docType, item.hit.meta) }}
                         </span>
+                        <span
+                          v-if="typeof item.hit.videoTimestamp === 'number'"
+                          class="cmdk-video-ts-badge"
+                          data-testid="search-video-ts"
+                          :title="`点击跳转到视频 ${item.hit.videoTimestampText || ''}`"
+                        >
+                          ▶ {{ item.hit.videoTimestampText }}
+                        </span>
                         <span class="cmdk-source-pill">{{ item.hit.sourceName }}</span>
                       </div>
                       <div v-if="item.hit.snippet" class="cmdk-item-snippet">

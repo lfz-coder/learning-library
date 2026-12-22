@@ -643,8 +643,17 @@ class Chapters:
                             parsed_refs = json.loads(imp_row["asset_refs"])
                             if isinstance(parsed_refs, list):
                                 for ref in parsed_refs:
-                                    if isinstance(ref, str) and ref.startswith("assets/"):
-                                        candidate_assets.add(ref)
+                                    if isinstance(ref, str):
+                                        norm = ref.strip()
+                                        while norm.startswith(("../", "./", "/")):
+                                            if norm.startswith("../"):
+                                                norm = norm[3:]
+                                            elif norm.startswith("./"):
+                                                norm = norm[2:]
+                                            else:
+                                                norm = norm[1:]
+                                        if norm.startswith("assets/"):
+                                            candidate_assets.add(norm)
                         except ValueError:
                             pass
                 candidate_assets |= self._extract_asset_refs(old_body)
@@ -735,8 +744,17 @@ class Chapters:
                                 refs = json.loads(r["asset_refs"])
                                 if isinstance(refs, list):
                                     for ref in refs:
-                                        if isinstance(ref, str) and ref.startswith("assets/"):
-                                            still_referenced.add(ref)
+                                        if isinstance(ref, str):
+                                            norm = ref.strip()
+                                            while norm.startswith(("../", "./", "/")):
+                                                if norm.startswith("../"):
+                                                    norm = norm[3:]
+                                                elif norm.startswith("./"):
+                                                    norm = norm[2:]
+                                                else:
+                                                    norm = norm[1:]
+                                            if norm.startswith("assets/"):
+                                                still_referenced.add(norm)
                                     if lp:
                                         scanned_paths.add(lp)
                                     continue
@@ -823,3 +841,258 @@ class Chapters:
             invalidate_source_frameworks_cache(source_id)
             self.store._notify_search("delete_chapter", source_id, page_id)
             return {"id": page_id, "sourceId": source_id, "freedBytes": freed_bytes}
+
+    def _cleanup_unreferenced_assets(self, conn, source_id: str, folder: str, candidate_rels: set[str]) -> list[str]:
+        """Remove asset files in ``candidate_rels`` if no chapter/edit/history/snapshot still references them."""
+        if not candidate_rels:
+            return []
+        source_dir = (self.root / folder).resolve()
+        assets_root = (source_dir / "assets").resolve()
+        still_referenced: set[str] = set()
+
+        for row in conn.execute("SELECT body FROM chapter_edits WHERE source_id=? AND body IS NOT NULL", (source_id,)):
+            still_referenced |= self._extract_asset_refs(row["body"])
+        try:
+            for row in conn.execute("SELECT body FROM chapter_edit_history WHERE source_id=? AND body IS NOT NULL", (source_id,)):
+                still_referenced |= self._extract_asset_refs(row["body"])
+        except Exception:
+            pass
+        for row in conn.execute("SELECT asset_refs FROM imported_pages WHERE source_id=? AND asset_refs IS NOT NULL", (source_id,)):
+            try:
+                refs = json.loads(row["asset_refs"])
+            except ValueError:
+                continue
+            if isinstance(refs, list):
+                for item in refs:
+                    if isinstance(item, str):
+                        cleaned = unquote(item).lstrip("/")
+                        while cleaned.startswith(("../", "./")):
+                            cleaned = cleaned[3:] if cleaned.startswith("../") else cleaned[2:]
+                        if cleaned.startswith("assets/"):
+                            still_referenced.add(cleaned)
+        if source_dir.is_dir():
+            for html_file in source_dir.rglob("*.html"):
+                try:
+                    if html_file.is_relative_to(assets_root):
+                        continue
+                    still_referenced |= self._extract_asset_refs(html_file.read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    pass
+
+        removed: list[str] = []
+        for rel in sorted(candidate_rels - still_referenced):
+            if not rel.startswith("assets/"):
+                continue
+            target = (source_dir / rel).resolve()
+            if target.is_relative_to(assets_root) and target.is_file():
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            removed.append(rel)
+        if removed:
+            for rel in removed:
+                conn.execute("DELETE FROM imported_assets WHERE source_id=? AND local_path=?", (source_id, rel))
+        return removed
+
+    def _update_imported_asset_refs(
+        self,
+        conn,
+        source_id: str,
+        page_id: str,
+        *,
+        add_rels: list[str] = (),
+        remove_rels: list[str] = (),
+    ) -> None:
+        row = conn.execute(
+            "SELECT asset_refs FROM imported_pages WHERE source_id=? AND id=?",
+            (source_id, page_id),
+        ).fetchone()
+        if not row:
+            return
+        try:
+            refs = json.loads(row["asset_refs"]) if row["asset_refs"] else []
+        except ValueError:
+            refs = []
+        if not isinstance(refs, list):
+            refs = []
+        remove_set = set(remove_rels)
+        next_refs = [r for r in refs if isinstance(r, str) and r not in remove_set]
+        for rel in add_rels:
+            if rel and rel not in next_refs:
+                next_refs.append(rel)
+        conn.execute(
+            "UPDATE imported_pages SET asset_refs=? WHERE source_id=? AND id=?",
+            (json.dumps(next_refs, ensure_ascii=False), source_id, page_id),
+        )
+
+    def set_chapter_subtitles(
+        self,
+        source_id: str,
+        page_id: str,
+        *,
+        content: str | bytes,
+        filename: str = "subtitles.srt",
+        label: str = "",
+        srclang: str = "zh",
+    ) -> dict:
+        """Import and attach a normalized .vtt subtitle track to a video chapter."""
+        import hashlib
+        from .snapshot_files import publish
+        from .subtitles import cues_to_vtt, inject_subtitle_track, parse_subtitle_content
+        from .trash import validate_safe_id
+
+        validate_safe_id(source_id, "资料源 ID")
+        validate_safe_id(page_id, "章节 ID")
+
+        cues = parse_subtitle_content(content, filename)
+        if not cues:
+            raise ValueError("未能从字幕文件中解析出有效的时间轴字幕，请确认文件为有效的 .srt 或 .vtt 格式")
+
+        vtt_text = cues_to_vtt(cues)
+        vtt_bytes = vtt_text.encode("utf-8")
+        checksum = hashlib.sha256(vtt_bytes).hexdigest()
+        asset_rel = f"assets/sub-{checksum[:16]}.vtt"
+        resolved_label = (label or "").strip() or Path(filename or "字幕").stem or "字幕"
+        resolved_lang = (srclang or "zh").strip() or "zh"
+
+        with self.store.lock, self.store.db() as conn:
+            if not self.store.get_source(source_id) or self.store.is_archived(source_id):
+                raise LookupError("资料源不存在或已移入回收站")
+            pages = self.catalog(source_id, conn)
+            page = pages.get(page_id)
+            if not page or page.get("deleted"):
+                raise LookupError("章节不存在")
+
+            folder = page.get("snapshotFolder") or source_id
+            source_dir = (self.root / folder).resolve()
+
+            edit_row = conn.execute(
+                "SELECT body, revision FROM chapter_edits WHERE source_id=? AND id=? AND deleted=0",
+                (source_id, page_id),
+            ).fetchone()
+            use_edit_body = bool(edit_row and edit_row["body"] is not None)
+            if use_edit_body:
+                raw_html = str(edit_row["body"])
+                track_src = f"/content/{folder}/{asset_rel}"
+            else:
+                raw_html = self._read_imported_html(source_id, page)
+                if not raw_html:
+                    raise LookupError("章节内容不存在")
+                local_path = str(page.get("localPath") or "")
+                depth = max(0, len(Path(local_path).parts) - 1)
+                prefix = "../" * depth
+                track_src = f"{prefix}{asset_rel}" if prefix else asset_rel
+
+            updated_html, replaced_rels = inject_subtitle_track(
+                raw_html,
+                track_src,
+                srclang=resolved_lang,
+                label=resolved_label,
+                replace_existing=True,
+            )
+
+            # Write .vtt file into <folder>/assets/
+            dest_vtt = (source_dir / asset_rel).resolve()
+            if not dest_vtt.is_relative_to((source_dir / "assets").resolve()):
+                raise ValueError("无效的字幕保存路径")
+            publish(dest_vtt, vtt_bytes)
+
+            if use_edit_body:
+                next_rev = int(edit_row["revision"] or 1) + 1
+                conn.execute(
+                    "UPDATE chapter_edits SET body=?, revision=? WHERE source_id=? AND id=?",
+                    (updated_html, next_rev, source_id, page_id),
+                )
+            else:
+                local_path = str(page.get("localPath") or "")
+                target_html = (source_dir / local_path).resolve()
+                if not target_html.is_relative_to(source_dir):
+                    raise ValueError("无效的章节快照路径")
+                publish(target_html, updated_html.encode("utf-8"))
+
+            self._update_imported_asset_refs(
+                conn,
+                source_id,
+                page_id,
+                add_rels=[asset_rel],
+                remove_rels=[r for r in replaced_rels if r != asset_rel],
+            )
+            conn.execute(
+                """INSERT INTO imported_assets(id,task_id,source_id,original_url,local_path,content_type,size,checksum,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(source_id,id) DO UPDATE SET
+                     local_path=excluded.local_path, content_type=excluded.content_type,
+                     size=excluded.size, checksum=excluded.checksum, updated_at=excluded.updated_at""",
+                (f"sub-{checksum[:16]}", "manual-subtitle", source_id, asset_rel, asset_rel, "text/vtt", len(vtt_bytes), checksum, utc_now()),
+            )
+            self._cleanup_unreferenced_assets(conn, source_id, folder, {r for r in replaced_rels if r != asset_rel})
+
+        self.store._notify_search("sync_chapter", source_id, page_id)
+        return {
+            "track": {
+                "src": f"/content/{folder}/{asset_rel}",
+                "relPath": asset_rel,
+                "srclang": resolved_lang,
+                "label": resolved_label,
+                "default": True,
+            },
+            "cues": cues,
+            "cueCount": len(cues),
+        }
+
+    def clear_chapter_subtitles(self, source_id: str, page_id: str) -> dict:
+        """Remove subtitle tracks from a chapter and clean up unreferenced .vtt assets."""
+        from .snapshot_files import publish
+        from .subtitles import remove_subtitle_tracks
+        from .trash import validate_safe_id
+
+        validate_safe_id(source_id, "资料源 ID")
+        validate_safe_id(page_id, "章节 ID")
+
+        with self.store.lock, self.store.db() as conn:
+            if not self.store.get_source(source_id) or self.store.is_archived(source_id):
+                raise LookupError("资料源不存在或已移入回收站")
+            pages = self.catalog(source_id, conn)
+            page = pages.get(page_id)
+            if not page or page.get("deleted"):
+                raise LookupError("章节不存在")
+
+            folder = page.get("snapshotFolder") or source_id
+            source_dir = (self.root / folder).resolve()
+
+            edit_row = conn.execute(
+                "SELECT body, revision FROM chapter_edits WHERE source_id=? AND id=? AND deleted=0",
+                (source_id, page_id),
+            ).fetchone()
+            use_edit_body = bool(edit_row and edit_row["body"] is not None)
+            if use_edit_body:
+                raw_html = str(edit_row["body"])
+            else:
+                raw_html = self._read_imported_html(source_id, page)
+                if not raw_html:
+                    raise LookupError("章节内容不存在")
+
+            updated_html, removed_rels = remove_subtitle_tracks(raw_html)
+            if use_edit_body:
+                next_rev = int(edit_row["revision"] or 1) + 1
+                conn.execute(
+                    "UPDATE chapter_edits SET body=?, revision=? WHERE source_id=? AND id=?",
+                    (updated_html, next_rev, source_id, page_id),
+                )
+            else:
+                local_path = str(page.get("localPath") or "")
+                target_html = (source_dir / local_path).resolve()
+                if not target_html.is_relative_to(source_dir):
+                    raise ValueError("无效的章节快照路径")
+                publish(target_html, updated_html.encode("utf-8"))
+
+            self._update_imported_asset_refs(conn, source_id, page_id, remove_rels=removed_rels)
+            cleaned_files = self._cleanup_unreferenced_assets(conn, source_id, folder, set(removed_rels))
+
+        self.store._notify_search("sync_chapter", source_id, page_id)
+        return {
+            "removed": True,
+            "removedTracks": removed_rels,
+            "cleanedAssets": cleaned_files,
+        }

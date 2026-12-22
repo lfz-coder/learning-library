@@ -26,6 +26,8 @@ export interface SearchHit {
   highlights: Array<[number, number]>
   score: number
   matchedIn: 'title' | 'body' | 'title+body'
+  videoTimestamp?: number | null
+  videoTimestampText?: string | null
   meta: SearchHitMeta
 }
 

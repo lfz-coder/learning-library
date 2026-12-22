@@ -94,6 +94,13 @@ def _collect_all_references(store: TaskStore, content_root: Path) -> tuple[set[s
                 for item in refs:
                     if isinstance(item, str):
                         cleaned = _clean_ref(item)
+                        while cleaned.startswith(("../", "./", "/")):
+                            if cleaned.startswith("../"):
+                                cleaned = cleaned[3:]
+                            elif cleaned.startswith("./"):
+                                cleaned = cleaned[2:]
+                            else:
+                                cleaned = cleaned[1:]
                         if cleaned.startswith("assets/"):
                             ref_assets.add(f"{folder}/{cleaned}")
                         elif cleaned.startswith("_media/"):

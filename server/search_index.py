@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from .subtitles import format_display_timestamp, load_chapter_subtitle_cues
 from .task_store import TaskStore, utc_now
 
 logger = logging.getLogger(__name__)
@@ -448,6 +449,21 @@ class SearchIndex:
     ) -> dict[str, Any]:
         raw_html = self._read_chapter_raw_html(conn, source_id, page)
         body_text = extract_searchable_text(raw_html)
+        folder = str(page.get("snapshotFolder") or source_id)
+        subtitle_cues = load_chapter_subtitle_cues(self.root, folder, raw_html)
+        meta: dict[str, Any] = {
+            "edited": bool(page.get("edited")),
+            "pageType": str(page.get("pageType") or "article"),
+        }
+        if subtitle_cues:
+            sub_text = " ".join(c["text"] for c in subtitle_cues if c.get("text"))
+            if sub_text:
+                body_text = f"{body_text}\n{sub_text}" if body_text else sub_text
+            meta["subtitleCues"] = [
+                [round(float(c["start"]), 2), str(c["text"])]
+                for c in subtitle_cues
+                if c.get("text")
+            ]
         return {
             "doc_key": f"chapter:{source_id}:{page['id']}",
             "doc_type": "chapter",
@@ -459,10 +475,7 @@ class SearchIndex:
             "item_id": "",
             "title": str(page.get("title") or ""),
             "body": body_text,
-            "meta": {
-                "edited": bool(page.get("edited")),
-                "pageType": str(page.get("pageType") or "article"),
-            },
+            "meta": meta,
             "updated_at": utc_now(),
         }
 
@@ -1027,25 +1040,63 @@ class SearchIndex:
 
             title = str(row["title"] or "")
             body = str(row["body"] or "")
-            snip = build_snippet(body, cleaned_query)
+            subtitle_cues = meta.pop("subtitleCues", None) if isinstance(meta, dict) else None
+            video_timestamp: float | None = None
+            video_timestamp_text: str | None = None
+            snip_source = body
+
+            if doc_type == "chapter" and isinstance(subtitle_cues, list) and subtitle_cues and terms:
+                lower_terms = [t.lower() for t in terms if t]
+                best_idx = -1
+                best_hits = 0
+                for idx_c, cue in enumerate(subtitle_cues):
+                    if not isinstance(cue, list) or len(cue) < 2:
+                        continue
+                    cue_low = str(cue[1]).lower()
+                    hit_count = sum(1 for t in lower_terms if t in cue_low)
+                    if hit_count > best_hits:
+                        best_hits = hit_count
+                        best_idx = idx_c
+                        if hit_count == len(lower_terms):
+                            break
+                if best_idx >= 0:
+                    matched_cue = subtitle_cues[best_idx]
+                    try:
+                        video_timestamp = round(float(matched_cue[0]), 2)
+                        video_timestamp_text = format_display_timestamp(video_timestamp)
+                    except (TypeError, ValueError):
+                        video_timestamp = None
+                        video_timestamp_text = None
+                    # Build context snippet from matched cue and immediate neighbors
+                    neighbors = [
+                        str(subtitle_cues[j][1])
+                        for j in range(max(0, best_idx - 1), min(len(subtitle_cues), best_idx + 2))
+                        if isinstance(subtitle_cues[j], list) and len(subtitle_cues[j]) >= 2
+                    ]
+                    if neighbors:
+                        snip_source = " ".join(neighbors)
+
+            snip = build_snippet(snip_source, cleaned_query)
             matched_in = self._compute_matched_in(title, body, terms)
-            filtered_items.append(
-                {
-                    "docType": doc_type,
-                    "sourceId": str(row["source_id"]),
-                    "sourceName": str(row["source_name"] or row["source_id"]),
-                    "groupId": str(row["group_id"] or "") or None,
-                    "pageId": str(row["page_id"]),
-                    "parentId": str(row["parent_id"] or "") or None,
-                    "itemId": str(row["item_id"] or "") or None,
-                    "title": title,
-                    "snippet": snip["snippet"],
-                    "highlights": snip["highlights"],
-                    "score": round(-raw_score, 4),
-                    "matchedIn": matched_in,
-                    "meta": meta,
-                }
-            )
+            hit_payload: dict[str, Any] = {
+                "docType": doc_type,
+                "sourceId": str(row["source_id"]),
+                "sourceName": str(row["source_name"] or row["source_id"]),
+                "groupId": str(row["group_id"] or "") or None,
+                "pageId": str(row["page_id"]),
+                "parentId": str(row["parent_id"] or "") or None,
+                "itemId": str(row["item_id"] or "") or None,
+                "title": title,
+                "snippet": snip["snippet"],
+                "highlights": snip["highlights"],
+                "score": round(-raw_score, 4),
+                "matchedIn": matched_in,
+                "meta": meta,
+            }
+            if video_timestamp is not None:
+                hit_payload["videoTimestamp"] = video_timestamp
+                hit_payload["videoTimestampText"] = video_timestamp_text
+            filtered_items.append(hit_payload)
 
         return {
             "query": cleaned_query,

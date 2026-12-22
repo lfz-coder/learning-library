@@ -1491,10 +1491,28 @@ def _tool_upload_asset_base64(rt: McpRuntime, args: dict[str, Any]) -> dict[str,
     )
 
 
+def _tool_probe_video_qualities(_rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    from .video_import import probe_video
+
+    url = str(args.get("url") or "").strip()
+    if not url:
+        raise ValueError("url 不能为空")
+    proxy = str(args.get("proxy") or "").strip()
+    return probe_video(url, proxy=proxy)
+
+
 def _tool_import_url(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
     url = str(args.get("url") or "").strip()
     if not url:
         raise ValueError("url 不能为空")
+    raw_selected = args.get("selected_episodes")
+    if raw_selected is None:
+        raw_selected = args.get("episode_indices")
+    selected_episodes: list[str] | None = None
+    if raw_selected is not None:
+        if not isinstance(raw_selected, list):
+            raise ValueError("selected_episodes / episode_indices 应为数组")
+        selected_episodes = [str(item).strip() for item in raw_selected if str(item).strip()]
     source_id = str(args.get("source_id") or "").strip() or _slugify_source_id(url)
     existing = rt.store.get_source(source_id)
     if existing:
@@ -1508,6 +1526,10 @@ def _tool_import_url(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
             cfg_dict["importMode"] = args["import_mode"]
         if args.get("crawl_pattern"):
             cfg_dict["crawlPattern"] = args["crawl_pattern"]
+        if args.get("video_quality") is not None:
+            cfg_dict["videoQuality"] = str(args["video_quality"])
+        if selected_episodes is not None:
+            cfg_dict["selectedEpisodes"] = selected_episodes
     else:
         cfg_dict = {
             "id": source_id,
@@ -1517,6 +1539,8 @@ def _tool_import_url(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
             "kind": args.get("kind", "website"),
             "importMode": args.get("import_mode", "auto"),
             "crawlPattern": args.get("crawl_pattern", "**"),
+            "videoQuality": str(args.get("video_quality") or ""),
+            "selectedEpisodes": selected_episodes or [],
         }
     source = SourceConfig.from_dict(cfg_dict)
     invalidate_source_frameworks_cache(source.id)
@@ -2241,9 +2265,23 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         handler=_tool_upload_asset_base64,
     ),
     ToolSpec(
+        name="probe_video_qualities",
+        category="media_io",
+        description="探测 B 站或 HTML5 视频链接的元数据、可用清晰度列表与登录/大会员权限要求。",
+        input_schema={
+            "type": "object",
+            "required": ["url"],
+            "properties": {
+                "url": {"type": "string", "description": "B 站视频链接或包含 HTML5 视频的网页地址"},
+                "proxy": {"type": "string", "description": "可选代理地址"},
+            },
+        },
+        handler=_tool_probe_video_qualities,
+    ),
+    ToolSpec(
         name="import_url",
         category="media_io",
-        description="提交一个在线网页/文档站点抓取任务到导入队列。",
+        description="提交一个在线网页/文档站点/视频抓取任务到导入队列。",
         input_schema={
             "type": "object",
             "required": ["url"],
@@ -2255,6 +2293,17 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "kind": {"type": "string"},
                 "import_mode": {"type": "string", "enum": ["auto", "direct", "browser"]},
                 "crawl_pattern": {"type": "string"},
+                "video_quality": {"type": "string", "description": "可选：视频画质偏好（如 80/1080P、64/720P、32/480P 或 auto）"},
+                "selected_episodes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：B 站多 P / 合集要导入的分集 ID 列表（来自 probe_video_qualities 的 episodes[].id）",
+                },
+                "episode_indices": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "可选：B 站多 P / 合集要导入的分集序号列表（从 1 开始，如 [1, 2, 3]）",
+                },
             },
         },
         handler=_tool_import_url,
