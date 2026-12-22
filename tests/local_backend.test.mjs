@@ -377,3 +377,376 @@ test('oversized packages are rejected before unzipping', async () => {
   const fake = { byteLength: 1024 * 1024 * 1024 + 1 }
   await assert.rejects(() => router.importZip(fake, 'huge.zip'), /超过 1 GB/)
 })
+
+
+// ==================== M2 Unit Tests ====================
+
+function buildMinimalPdfBytes(text) {
+  const esc = text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
+  const stream = `BT /F1 14 Tf 50 750 Td (${esc}) Tj ET`
+  const objects = [
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj',
+    '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj',
+    `5 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj`,
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = [0]
+  for (const obj of objects) {
+    offsets.push(pdf.length)
+    pdf += obj + '\n'
+  }
+  const xrefPos = pdf.length
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n'
+  }
+  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`
+  return strToU8(pdf)
+}
+
+function buildMinimalDocxBytes() {
+  const png1x1 = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
+  ])
+  return zipSync({
+    '[Content_Types].xml': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Default Extension="png" ContentType="image/png"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '</Types>',
+    ),
+    '_rels/.rels': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+      '</Relationships>',
+    ),
+    'word/_rels/document.xml.rels': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>' +
+      '</Relationships>',
+    ),
+    'word/media/image1.png': png1x1,
+    'word/document.xml': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+      'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+      'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+      '<w:body>' +
+      '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>注意力机制详解</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>Scaled Dot-Product Attention 是 Transformer 的核心计算单元。</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+      '<pic:pic><pic:blipFill><a:blip r:embed="rIdImg1"/></pic:blipFill></pic:pic>' +
+      '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>' +
+      '</w:body></w:document>',
+    ),
+  })
+}
+
+function buildMinimalEpubBytes() {
+  const png1x1 = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00])
+  return zipSync({
+    'mimetype': strToU8('application/epub+zip'),
+    'META-INF/container.xml': strToU8(
+      '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">' +
+      '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    ),
+    'OEBPS/content.opf': strToU8(
+      '<?xml version="1.0" encoding="utf-8"?>' +
+      '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">' +
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>深度学习电子书</dc:title><dc:creator>测试作者</dc:creator></metadata>' +
+      '<manifest>' +
+      '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>' +
+      '<item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>' +
+      '<item id="img1" href="images/fig1.png" media-type="image/png"/>' +
+      '</manifest>' +
+      '<spine toc="ncx"><itemref idref="ch1"/></spine></package>',
+    ),
+    'OEBPS/toc.ncx': strToU8(
+      '<?xml version="1.0" encoding="utf-8"?><ncx><navMap>' +
+      '<navPoint id="np1"><navLabel><text>第一章 卷积网络</text></navLabel><content src="text/ch1.xhtml"/></navPoint>' +
+      '</navMap></ncx>',
+    ),
+    'OEBPS/text/ch1.xhtml': strToU8(
+      '<html><body><h1>卷积网络</h1><p>卷积核可以提取局部空间特征。</p><img src="../images/fig1.png" alt="fig"/></body></html>',
+    ),
+    'OEBPS/images/fig1.png': png1x1,
+  })
+}
+
+/** Real SQLite-backed OfflineDictionaryStore for deterministic unit testing. */
+class NodeSqliteDictionaryStore {
+  constructor() {
+    this.db = null
+    this.entries = 0
+    this.sizeBytes = 0
+    this.fileName = ''
+  }
+  async status() {
+    return {
+      available: this.db !== null,
+      entries: this.entries,
+      sizeBytes: this.sizeBytes,
+      fileName: this.fileName,
+    }
+  }
+  async queryExact(word) {
+    if (!this.db) return null
+    const rows = this.db.prepare(
+      'SELECT word, phonetic, definition, translation, pos, collins, oxford, tag, bnc, frq, exchange FROM stardict WHERE word = ? COLLATE NOCASE LIMIT 4',
+    ).all(word)
+    if (!rows.length) return null
+    return rows.find(r => r.word === word && r.translation) || rows.find(r => r.translation) || rows[0]
+  }
+  async pickAndInstall() {
+    throw new Error('pickAndInstall not used in node tests')
+  }
+  async installFromBytes(bytes, fileName = 'ecdict.db') {
+    if (!bytes || bytes.byteLength < 16) throw new Error('无效的词典文件')
+    // Populate an in-memory SQLite stardict DB from JSON test fixture or reject invalid bytes
+    const text = new TextDecoder().decode(bytes)
+    let records
+    try {
+      records = JSON.parse(text)
+    } catch {
+      throw new Error('词典表结构不兼容：缺少 stardict 表')
+    }
+    if (!Array.isArray(records) || !records.length) throw new Error('词典为空')
+    this.db = new DatabaseSync(':memory:')
+    this.db.exec(`CREATE TABLE stardict (
+      word TEXT, phonetic TEXT, definition TEXT, translation TEXT,
+      pos TEXT, collins INTEGER, oxford INTEGER, tag TEXT, bnc INTEGER, frq INTEGER, exchange TEXT
+    )`)
+    const ins = this.db.prepare(
+      'INSERT INTO stardict(word, phonetic, definition, translation, pos, collins, oxford, tag, bnc, frq, exchange) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    )
+    for (const r of records) {
+      ins.run(r.word, r.phonetic || '', r.definition || '', r.translation || '', r.pos || '', r.collins || 0, r.oxford || 0, r.tag || '', 0, 0, r.exchange || '')
+    }
+    this.entries = records.length
+    this.sizeBytes = bytes.byteLength
+    this.fileName = fileName
+    return this.status()
+  }
+  async remove() {
+    const freed = this.sizeBytes
+    if (this.db) {
+      this.db.close()
+      this.db = null
+    }
+    this.entries = 0
+    this.sizeBytes = 0
+    this.fileName = ''
+    return { removed: freed > 0, freedBytes: freed }
+  }
+}
+
+test('M2 local import: MD and TXT parse headings/sections and index into FTS5', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  const mdBytes = strToU8('# 第一节 线性回归\n\n最小二乘法求解权重。\n\n# 第二节 梯度下降\n\n学习率决定收敛速度。\n')
+  const mdRes = await router.importLocalFile(mdBytes, 'ml-notes.md')
+  assert.equal(mdRes.format, 'md')
+  assert.equal(mdRes.pagesImported, 2)
+  const mdChapters = await router.handle(`/api/library/${mdRes.sourceId}/chapters`, 'GET')
+  assert.equal(mdChapters.pages.length, 2)
+  const mdHit = await router.handle('/api/search?q=' + encodeURIComponent('最小二乘法'), 'GET')
+  assert.ok(mdHit.items.some(i => i.sourceId === mdRes.sourceId))
+
+  const txtBytes = strToU8('第一章 概论\n\n机器学习从数据中自动学习规律。\n\n第二章 评估\n\n交叉验证防止过拟合。')
+  const txtRes = await router.importLocalFile(txtBytes, 'intro.txt')
+  assert.equal(txtRes.format, 'txt')
+  assert.equal(txtRes.pagesImported, 2)
+  const txtHit = await router.handle('/api/search?q=' + encodeURIComponent('交叉验证'), 'GET')
+  assert.ok(txtHit.items.some(i => i.sourceId === txtRes.sourceId))
+})
+
+test('M2 local import: EPUB extracts OPF/NCX chapters and embedded images with rewritten URLs', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  const epubRes = await router.importLocalFile(buildMinimalEpubBytes(), 'dl-book.epub')
+  assert.equal(epubRes.format, 'epub')
+  assert.equal(epubRes.sourceName, '深度学习电子书')
+  assert.equal(epubRes.pagesImported, 1)
+  assert.equal(epubRes.assetsImported, 1)
+
+  const chapters = await router.handle(`/api/library/${epubRes.sourceId}/chapters`, 'GET')
+  assert.equal(chapters.pages[0].title, '第一章 卷积网络')
+  const body = await router.handle(`/api/library/${epubRes.sourceId}/chapters/${chapters.pages[0].id}`, 'GET')
+  assert.ok(body.body.includes(`/content/${epubRes.sourceId}/assets/`), 'EPUB image src rewritten to local /content/')
+  const hit = await router.handle('/api/search?q=' + encodeURIComponent('局部空间特征'), 'GET')
+  assert.ok(hit.items.some(i => i.sourceId === epubRes.sourceId))
+})
+
+test('M2 local import: DOCX parses headings/body and extracts embedded images via mammoth', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  const docxRes = await router.importLocalFile(buildMinimalDocxBytes(), 'attention.docx')
+  assert.equal(docxRes.format, 'docx')
+  assert.equal(docxRes.pagesImported, 1)
+  assert.equal(docxRes.assetsImported, 1)
+
+  const chapters = await router.handle(`/api/library/${docxRes.sourceId}/chapters`, 'GET')
+  const body = await router.handle(`/api/library/${docxRes.sourceId}/chapters/${chapters.pages[0].id}`, 'GET')
+  assert.ok(body.body.includes('Scaled Dot-Product Attention'))
+  assert.ok(body.body.includes(`/content/${docxRes.sourceId}/assets/docx-img-`), 'DOCX image saved to local assets')
+  const hit = await router.handle('/api/search?q=' + encodeURIComponent('Transformer'), 'GET')
+  assert.ok(hit.items.some(i => i.sourceId === docxRes.sourceId))
+})
+
+test('M2 local import: PDF extracts readable text and indexes into FTS5', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  const pdfRes = await router.importLocalFile(buildMinimalPdfBytes('Backpropagation computes gradients efficiently'), 'backprop.pdf')
+  assert.equal(pdfRes.format, 'pdf')
+  assert.equal(pdfRes.pagesImported, 1)
+
+  const chapters = await router.handle(`/api/library/${pdfRes.sourceId}/chapters`, 'GET')
+  const body = await router.handle(`/api/library/${pdfRes.sourceId}/chapters/${chapters.pages[0].id}`, 'GET')
+  assert.ok(body.body.includes('Backpropagation computes gradients efficiently'))
+  const hit = await router.handle('/api/search?q=Backpropagation', 'GET')
+  assert.ok(hit.items.some(i => i.sourceId === pdfRes.sourceId))
+})
+
+test('M2 local import: Video + SRT subtitle upload, FTS5 timestamp search, and subtitle clear', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  const fakeMp4 = Uint8Array.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+  const vidRes = await router.importLocalFile(fakeMp4, 'lecture01.mp4')
+  assert.equal(vidRes.format, 'video')
+  assert.equal(vidRes.assetsImported, 1)
+  const pageId = vidRes.firstPageId
+  assert.ok(pageId)
+
+  const bodyBefore = await router.handle(`/api/library/${vidRes.sourceId}/chapters/${pageId}`, 'GET')
+  assert.ok(bodyBefore.body.includes('<video') && bodyBefore.body.includes('muted'))
+
+  // Upload .srt subtitle
+  const srt = '1\n00:00:02,500 --> 00:00:05,000\n今天我们讲解反向传播算法。\n'
+  const up = await router.handle(`/api/sources/${vidRes.sourceId}/chapters/${pageId}/subtitles`, 'POST', {
+    filename: 'lecture01.srt',
+    content: srt,
+  })
+  assert.equal(up.cueCount, 1)
+  assert.equal(up.cues[0].start, 2.5)
+
+  // Chapter HTML now persists <track>
+  const bodyWithTrack = await router.handle(`/api/library/${vidRes.sourceId}/chapters/${pageId}`, 'GET')
+  assert.ok(bodyWithTrack.body.includes('<track kind="subtitles"'))
+
+  // FTS5 hits subtitle with timestamp
+  const subHit = await router.handle('/api/search?q=' + encodeURIComponent('反向传播算法'), 'GET')
+  assert.equal(subHit.items.length, 1)
+  assert.equal(subHit.items[0].videoTimestamp, 2.5)
+
+  // Clear subtitle -> removes <track>, file, and FTS5 match
+  const cleared = await router.handle(`/api/sources/${vidRes.sourceId}/chapters/${pageId}/subtitles`, 'DELETE')
+  assert.equal(cleared.removed, true)
+  const bodyAfterClear = await router.handle(`/api/library/${vidRes.sourceId}/chapters/${pageId}`, 'GET')
+  assert.ok(!bodyAfterClear.body.includes('<track'))
+  const subHitAfter = await router.handle('/api/search?q=' + encodeURIComponent('反向传播算法'), 'GET')
+  assert.equal(subHitAfter.items.length, 0)
+})
+
+test('M2 local import: failed import rolls back written files cleanly', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  await assert.rejects(() => router.importLocalFile(strToU8('not-a-valid-epub'), 'broken.epub'))
+  assert.equal(fs.files.size, 0, 'no orphan files left after failed import')
+  const sources = await router.handle('/api/sources', 'GET')
+  assert.equal(sources.length, 0)
+})
+
+test('M2 local export: generates chapter MD, source MD, and round-trip offline ZIP', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+
+  const mdRes = await router.importLocalFile(strToU8('# 导出测试\n\n这是需要导出的正文。'), 'export-demo.md')
+  const pageId = mdRes.firstPageId
+
+  const chMd = await router.exportPayload(`/api/sources/${mdRes.sourceId}/chapters/${pageId}/export?format=md`)
+  assert.ok(chMd.filename.endsWith('.md'))
+  assert.ok(chMd.text.includes('这是需要导出的正文'))
+
+  const srcZip = await router.exportPayload(`/api/sources/${mdRes.sourceId}/export?format=zip`)
+  assert.ok(srcZip.filename.endsWith('.zip'))
+  assert.ok(srcZip.bytes && srcZip.bytes.byteLength > 50)
+})
+
+test('M2 offline dictionary: unmounted soft prompt -> install -> lookup & lemma -> remove', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  const dictStore = new NodeSqliteDictionaryStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs, dictStore)
+
+  // 1. Unmounted -> gentle soft message, never throws
+  const before = await router.handle('/api/dictionary/lookup?q=gradient', 'GET')
+  assert.equal(before.available, false)
+  assert.equal(before.found, false)
+  assert.ok(before.message.includes('ecdict.db'))
+
+  // 2. Invalid file rejected
+  await assert.rejects(() => router.installDictionaryBytes(strToU8('corrupt-bytes'), 'bad.db'))
+
+  // 3. Install valid test dictionary
+  const sampleDict = [
+    { word: 'gradient', phonetic: "'greidiənt", translation: 'n. 梯度；坡度\nadj. 倾斜的', tag: 'cet6 ky toefl', exchange: 's:gradients' },
+    { word: 'gradients', phonetic: '', translation: 'gradient的复数', tag: '', exchange: '0:gradient/1:s' },
+  ]
+  const installed = await router.installDictionaryBytes(strToU8(JSON.stringify(sampleDict)), 'test-ecdict.db')
+  assert.equal(installed.available, true)
+  assert.equal(installed.entries, 2)
+
+  // 4. Lookup exact & inflected form
+  const hit = await router.handle('/api/dictionary/lookup?q=gradient', 'GET')
+  assert.equal(hit.available, true)
+  assert.equal(hit.found, true)
+  assert.equal(hit.phonetic, "'greidiənt")
+  assert.ok(hit.meanings.some(m => m.text.includes('梯度')))
+  assert.ok(hit.tags.includes('CET6'))
+
+  const inflected = await router.handle('/api/dictionary/lookup?q=gradients', 'GET')
+  assert.equal(inflected.found, true)
+  assert.equal(inflected.lemma, 'gradient')
+  assert.ok(inflected.meanings.some(m => m.text.includes('梯度')), 'redirect-only inflected entry resolves to lemma meanings')
+
+  // 5. Remove dictionary -> frees space & returns to unmounted state
+  const removed = await router.handle('/api/dictionary', 'DELETE')
+  assert.equal(removed.removed, true)
+  assert.ok(removed.freedBytes > 0)
+  const after = await router.handle('/api/dictionary/lookup?q=gradient', 'GET')
+  assert.equal(after.available, false)
+})
