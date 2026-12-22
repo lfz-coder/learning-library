@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import html as html_lib
 import io
 import mimetypes
 import posixpath
@@ -82,7 +83,18 @@ def _rewrite_markdown_assets(markdown: str, asset_rewriter: Callable[[str], str]
     return _MD_HTML_SRC.sub(swap, _MD_IMAGE.sub(swap, markdown))
 
 
-def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None = None) -> str:
+def html_to_markdown(
+    raw_html: str,
+    asset_rewriter: Callable[[str], str] | None = None,
+    media_rewriter: Callable[[str], str] | None = None,
+) -> str:
+    """Convert chapter HTML to Markdown.
+
+    ``media_rewriter`` opts in to preserving ``<video>``/``<audio>`` blocks as raw
+    HTML (used only by the offline ZIP package). Single-file Markdown and
+    PDF/DOCX conversion leave it unset, so large media is never base64-inlined
+    and a missing media file never aborts those exports.
+    """
     if not raw_html or not raw_html.strip():
         return ""
     soup = BeautifulSoup(raw_html, "html.parser")
@@ -105,6 +117,54 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
 
     def inline_children(parent: Tag) -> str:
         return "".join(render_inline(child) for child in parent.contents)
+
+    def media_url(url: str) -> str:
+        url = (url or "").strip()
+        if not url or not media_rewriter:
+            return url
+        return media_rewriter(url)
+
+    def render_media(node: Tag) -> str:
+        """Serialize <video>/<audio> with localized src/poster/source/track (ZIP export only)."""
+        tag = node.name.lower()
+        esc = lambda value: html_lib.escape(value, quote=True)
+        attrs = ["controls"]
+        if tag == "video":
+            attrs.append("playsinline")
+        if node.has_attr("muted"):
+            attrs.append("muted")
+        src = media_url(str(node.get("src") or ""))
+        if src:
+            attrs.append(f'src="{esc(src)}"')
+        if tag == "video":
+            poster = media_url(str(node.get("poster") or ""))
+            if poster:
+                attrs.append(f'poster="{esc(poster)}"')
+        for data_attr in ("data-quality-label", "data-has-audio"):
+            value = str(node.get(data_attr) or "").strip()
+            if value:
+                attrs.append(f'{data_attr}="{esc(value)}"')
+        inner: list[str] = []
+        for src_el in node.find_all("source"):
+            s_url = media_url(str(src_el.get("src") or ""))
+            if not s_url:
+                continue
+            s_type = str(src_el.get("type") or "").strip()
+            type_attr = f' type="{esc(s_type)}"' if s_type else ""
+            inner.append(f'<source src="{esc(s_url)}"{type_attr} />')
+        for trk_el in node.find_all("track"):
+            t_url = media_url(str(trk_el.get("src") or ""))
+            if not t_url:
+                continue
+            kind = esc(str(trk_el.get("kind") or "subtitles").strip())
+            lang = esc(str(trk_el.get("srclang") or "zh").strip())
+            label = esc(str(trk_el.get("label") or "字幕").strip())
+            default = " default" if trk_el.has_attr("default") else ""
+            inner.append(f'<track kind="{kind}" src="{esc(t_url)}" srclang="{lang}" label="{label}"{default} />')
+        if not src and not inner:
+            return ""
+        body = "\n" + "\n".join(inner) + "\n" if inner else ""
+        return f"<{tag} {' '.join(attrs)}>{body}</{tag}>"
 
     def render_inline(node) -> str:
         if isinstance(node, NavigableString):
@@ -148,6 +208,9 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
             href = (node.get("href") or "").strip()
             text = inline_children(node).strip() or href
             return f"[{text}]({href})" if href else text
+        if tag in ("video", "audio") and media_rewriter:
+            rendered_media = render_media(node)
+            return f"\n\n{rendered_media}\n\n" if rendered_media else ""
         if tag == "img":
             src = rewrite_url(str(node.get("src") or ""))
             alt = str(node.get("alt") or "").strip()
@@ -314,49 +377,15 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
             return render_list(node, True)
         if tag == "table":
             return render_table(node)
-        if tag == "video":
-            attrs = ["controls", "playsinline"]
-            if node.has_attr("muted"):
-                attrs.append("muted")
-            v_src = rewrite_url(str(node.get("src") or ""))
-            if v_src:
-                attrs.append(f'src="{v_src}"')
-            poster = rewrite_url(str(node.get("poster") or ""))
-            if poster:
-                attrs.append(f'poster="{poster}"')
-            q_label = str(node.get("data-quality-label") or "").strip()
-            if q_label:
-                attrs.append(f'data-quality-label="{q_label}"')
-            has_audio = str(node.get("data-has-audio") or "").strip()
-            if has_audio:
-                attrs.append(f'data-has-audio="{has_audio}"')
-            inner_tags: list[str] = []
-            for src_el in node.find_all("source"):
-                s_url = rewrite_url(str(src_el.get("src") or ""))
-                if not s_url:
-                    continue
-                s_type = str(src_el.get("type") or "").strip()
-                type_attr = f' type="{s_type}"' if s_type else ""
-                inner_tags.append(f'<source src="{s_url}"{type_attr} />')
-            for trk_el in node.find_all("track"):
-                t_url = rewrite_url(str(trk_el.get("src") or ""))
-                if not t_url:
-                    continue
-                t_kind = str(trk_el.get("kind") or "subtitles").strip()
-                t_lang = str(trk_el.get("srclang") or "zh").strip()
-                t_label = str(trk_el.get("label") or "字幕").strip()
-                t_def = " default" if trk_el.has_attr("default") else ""
-                inner_tags.append(f'<track kind="{t_kind}" src="{t_url}" srclang="{t_lang}" label="{t_label}"{t_def} />')
-            if not v_src and not inner_tags:
-                return ""
-            inner_html = "\n".join(inner_tags)
-            return f"<video {' '.join(attrs)}>\n{inner_html}\n</video>" if inner_html else f"<video {' '.join(attrs)}></video>"
+        if tag in ("video", "audio") and media_rewriter:
+            return render_media(node)
         if tag == "figure":
             parts = []
-            for vid in node.find_all("video"):
-                md_vid = render_block(vid)
-                if md_vid:
-                    parts.append(md_vid)
+            if media_rewriter:
+                for media in node.find_all(["video", "audio"]):
+                    rendered_media = render_media(media)
+                    if rendered_media:
+                        parts.append(rendered_media)
             for img in node.find_all("img"):
                 md_img = render_inline(img)
                 if md_img:
@@ -512,7 +541,12 @@ def _format_notes_section(
     return _rewrite_markdown_assets(rendered, safe_rewriter) if safe_rewriter else rendered
 
 
-def _build_frontmatter(title: str, source_name: str, progress: int = 0) -> str:
+def _build_frontmatter(
+    title: str,
+    source_name: str,
+    progress: int = 0,
+    ids: dict[str, str] | None = None,
+) -> str:
     safe_title = title.replace('"', '\\"')
     safe_source = source_name.replace('"', '\\"')
     exported = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -522,6 +556,12 @@ def _build_frontmatter(title: str, source_name: str, progress: int = 0) -> str:
         f'source: "{safe_source}"',
         f'exported_at: "{exported}"',
     ]
+    # Stable ids let the Android app update an existing source on re-import
+    # instead of duplicating it or orphaning the reader's notes.
+    for key, value in (ids or {}).items():
+        if value:
+            safe_value = str(value).replace('"', '\\"')
+            lines.append(f'{key}: "{safe_value}"')
     if progress:
         lines.append(f"progress: {progress}%")
     lines.append("---")
@@ -814,7 +854,7 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
 
             raw_html = _load_page_html(store, chapters, source_id, page)
             page_rewriter = make_rewriter()
-            body_md = html_to_markdown(raw_html, asset_rewriter=page_rewriter)
+            body_md = html_to_markdown(raw_html, asset_rewriter=page_rewriter, media_rewriter=page_rewriter)
             state = (chapters.reading_state(source_id, page["id"]) or {}).get("state") or {}
             sticky_notes = store.list_notes(source_id, page["id"])
             notes_md = _format_notes_section(state, sticky_notes, asset_rewriter=page_rewriter)
@@ -829,7 +869,12 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
                     f"## [{title}]({md_rel})\n{digest_notes_md.removeprefix(chr(10) + chr(10) + '---')}"
                 )
 
-            frontmatter = _build_frontmatter(title, source_name, int(state.get("progress") or 0))
+            frontmatter = _build_frontmatter(
+                title,
+                source_name,
+                int(state.get("progress") or 0),
+                ids={"source_id": source_id, "page_id": page["id"]},
+            )
             heading = "" if re.match(r"^#\s+", body_md) else f"# {title}\n\n"
             content = f"{frontmatter}\n\n{heading}{body_md}{notes_md}\n"
             zf.writestr(md_rel, content.encode("utf-8"))

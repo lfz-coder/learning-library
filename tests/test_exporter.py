@@ -284,6 +284,29 @@ class ExporterTests(unittest.TestCase):
         self.assertIn("<video ", md)
         self.assertIn("../assets/lesson.mp4", md)
         self.assertIn("../assets/lesson.vtt", md)
+        self.assertIn('source_id: "ml-book"', md)
+        self.assertIn('page_id: "ch1"', md)
+
+    def test_single_file_markdown_never_inlines_or_fails_on_video(self) -> None:
+        # A missing video file used to be harmless for single-file exports; it must stay that way,
+        # and an existing one must never be base64-inlined into the Markdown.
+        (self.content / "ml-book" / "assets" / "present.mp4").write_bytes(b"\x00" * 4096)
+        (self.content / "ml-book" / "pages" / "ch1.html").write_text(
+            '<article><p>正文 <video controls src="../assets/present.mp4"></video></p>'
+            '<video controls><source src="../assets/missing.mp4" type="video/mp4" /></video></article>',
+            encoding="utf-8",
+        )
+        _, md = export_chapter_markdown(self.store, self.chapters, "ml-book", "ch1")
+        self.assertIn("正文", md)
+        self.assertNotIn("data:video", md)
+        self.assertNotIn("<video", md)
+
+    def test_media_rewriter_escapes_attributes_and_handles_inline_video(self) -> None:
+        html = '<p>看 <video controls src="a.mp4"><track src="a.vtt" label=\'x"&lt;y\' /></video></p>'
+        md = html_to_markdown(html, media_rewriter=lambda url: "assets/" + url)
+        self.assertIn('<video controls playsinline src="assets/a.mp4">', md)
+        self.assertIn('label="x&quot;&lt;y"', md)
+        self.assertNotIn('label="x"<y"', md)
 
 
 if __name__ == "__main__":
