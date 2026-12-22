@@ -74,8 +74,15 @@ npm test
 # 前端类型检查与生产构建
 npm run build
 
+# 端侧 SQLite / FTS5 / ZIP 导入单元测试
+npm run test:local-backend
+
 # 浏览器自检与 Playwright 端到端测试
 npm run test:browser
 ```
+
+## Android 离线版（M1）
+
+支持通过 Capacitor + 端侧 SQLite (FTS5) + App 私有文件存储打包为纯本地运行的 Android APK，无需连接电脑后端。详见 [docs/android.md](docs/android.md)（包含工具链配置、版本递增规则、正式签名 Keystore 备份提醒与构建步骤）。
 
 更多导入服务、抓取策略与 Filee 文件转换说明请参阅 [server/README.md](server/README.md)。
