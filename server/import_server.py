@@ -50,6 +50,7 @@ from .management import manage
 from .live_preview import live_preview
 from .import_control import BrowserSessionError
 from .import_queue import ImportConflict, ImportQueue
+from .lan_transfer import LanTransferManager
 from .mcp_auth import (
     McpAuthError,
     authenticate_mcp_request,
@@ -98,6 +99,7 @@ DICTIONARY = DictionaryService(DATA)
 REVIEW = ReviewService(STORE, CHAPTERS, DICTIONARY)
 SEARCH = SearchIndex(STORE, CHAPTERS, ROOT)
 STORE.search_index = SEARCH
+LAN_TRANSFER = LanTransferManager(STORE, CHAPTERS, ROOT, DATA)
 METRICS = {"requests": 0}
 # A 50 MB file is ~67 MB of base64, so the JSON envelope gets a little headroom.
 MAX_JSON_BYTES = int(MAX_UPLOAD_BYTES * 4 / 3) + 1024 * 1024
@@ -804,6 +806,46 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(500, {"error": str(exc)})
         return True
 
+    def handle_lan_transfer(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if path not in (
+            "/api/lan-transfer/status",
+            "/api/lan-transfer/enable",
+            "/api/lan-transfer/disable",
+            "/api/lan-transfer/refresh-code",
+        ):
+            return False
+        client_ip = (self.client_address[0] if self.client_address else "") or ""
+        if client_ip not in ("127.0.0.1", "::1"):
+            self.send_json(403, {"error": "局域网快传管理接口仅允许本机访问"})
+            return True
+        try:
+            if method == "GET" and path == "/api/lan-transfer/status":
+                self.send_json(200, LAN_TRANSFER.status())
+                return True
+            if method == "POST" and path == "/api/lan-transfer/enable":
+                raw_len = int(self.headers.get("Content-Length") or "0")
+                data = self.read_json() if raw_len > 0 else {}
+                ttl = data.get("ttlSeconds") if isinstance(data, dict) else None
+                port = data.get("port") if isinstance(data, dict) else None
+                self.send_json(200, LAN_TRANSFER.enable(ttl_seconds=ttl, port=port))
+                return True
+            if method == "POST" and path == "/api/lan-transfer/disable":
+                self.send_json(200, LAN_TRANSFER.disable())
+                return True
+            if method == "POST" and path == "/api/lan-transfer/refresh-code":
+                raw_len = int(self.headers.get("Content-Length") or "0")
+                data = self.read_json() if raw_len > 0 else {}
+                ttl = data.get("ttlSeconds") if isinstance(data, dict) else None
+                self.send_json(200, LAN_TRANSFER.refresh_code(ttl_seconds=ttl))
+                return True
+            return False
+        except (KeyError, TypeError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            self.send_json(500, {"error": f"局域网快传操作失败：{exc}"})
+        return True
+
     def handle_chapter_subtitles(self, method: str) -> bool:
         path = self.path.partition("?")[0]
         if method not in ("POST", "DELETE"):
@@ -859,6 +901,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.handle_mcp_admin("POST"):
             return
         if self.handle_storage("POST"):
+            return
+        if self.handle_lan_transfer("POST"):
             return
         if self.handle_review("POST"):
             return
@@ -1223,6 +1267,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.handle_storage("GET"):
             return
+        if self.handle_lan_transfer("GET"):
+            return
         if path_only.startswith("/api/sources/") and path_only.endswith("/live-preview"):
             parts = [unquote(p) for p in path_only.strip("/").split("/")]
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "sources" and parts[3] == "live-preview":
@@ -1458,6 +1504,10 @@ if __name__ == "__main__":
         if _shutdown_once.is_set():
             return
         _shutdown_once.set()
+        try:
+            LAN_TRANSFER.disable()
+        except Exception:
+            pass
         try:
             IMPORTS.shutdown(timeout=8.0)
         finally:
