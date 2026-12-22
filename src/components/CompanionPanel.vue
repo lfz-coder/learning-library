@@ -5,6 +5,7 @@ import type { TocItem } from '../lib/chapterTree'
 import type { AnchorStatus } from '../lib/selectionAnchor'
 import { NOTE_COLORS, noteStyleLabel } from '../lib/noteMeta'
 import { useConfirm } from '../composables/useConfirm'
+import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import FormulaTools from './FormulaTools.vue'
 import LearningPlanCard from './LearningPlanCard.vue'
 import NoteBody from './NoteBody.vue'
@@ -63,10 +64,14 @@ const emit = defineEmits<{
   'reanchor-note': [note: SelectionNote]
   'cancel-reanchor': []
   'delete-note': [note: SelectionNote]
+  close: []
 }>()
 
 const { confirm } = useConfirm()
 const bodyEl = ref<HTMLElement>()
+const { sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
+  onClose: () => emit('close'),
+})
 
 const availableTags = computed(() => {
   const counts = new Map<string, number>()
@@ -132,8 +137,11 @@ async function clearNote() {
 }
 </script>
 <template>
-  <aside id="companion-panel" class="companion-rail" aria-label="学习伴侣">
-    <div class="companion-tabs" role="tablist" aria-label="伴侣面板切换">
+  <aside id="companion-panel" class="companion-rail" :style="sheetDragStyle" aria-label="学习伴侣">
+    <div class="mobile-sheet-grabber-wrap" @pointerdown="onHandlePointerDown">
+      <span class="mobile-sheet-grabber" aria-hidden="true" />
+    </div>
+    <div class="companion-tabs" role="tablist" aria-label="伴侣面板切换" @pointerdown="onHandlePointerDown">
       <button
         type="button"
         role="tab"

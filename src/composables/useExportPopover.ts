@@ -454,8 +454,9 @@ export function useExportPopover(deps: ExportPopoverDeps) {
 
   function onPointerDown(event: PointerEvent) {
     if (!open.value || busy.value) return
-    const target = event.target as Node | null
+    const target = event.target as Element | null
     if (target && rootEl.value?.contains(target)) return
+    if (target && typeof target.closest === 'function' && target.closest('.export-panel')) return
     close()
   }
 
@@ -535,6 +536,7 @@ export function useExportPopover(deps: ExportPopoverDeps) {
     cancel,
     retry,
     close,
+    closePanel: close,
   }
 }
 

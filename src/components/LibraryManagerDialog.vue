@@ -5,6 +5,7 @@ import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatu
 import { cleanOrphanMedia as cleanOrphanMediaApi, scanOrphanMedia as scanOrphanMediaApi } from '../lib/sourceStorage'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
+import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import SourceManager from './SourceManager.vue'
 import AdminPanel from './AdminPanel.vue'
 import McpSettingsPanel from './McpSettingsPanel.vue'
@@ -63,6 +64,9 @@ const { showToast } = useToast()
 const dialog = ref<HTMLDialogElement>()
 const tab = ref<ManagerTab>('sources')
 const onlyActiveTasks = ref(false)
+const { sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
+  onClose: () => close(),
+})
 
 // Orphan media scanner & safe cleanup (inside Trash tab, preserving 5-tab 0px height)
 const orphanScan = ref<OrphanMediaScanResult | null>(null)
@@ -261,8 +265,11 @@ defineExpose({ open, close })
     @close="emit('diagnostics-visible', false)"
     @click="($event.target === dialog) && close()"
   >
-    <div class="dialog-shell">
-      <header class="dialog-header">
+    <div class="dialog-shell" :style="sheetDragStyle">
+      <div class="mobile-sheet-grabber-wrap" @pointerdown="onHandlePointerDown">
+        <span class="mobile-sheet-grabber" aria-hidden="true" />
+      </div>
+      <header class="dialog-header" @pointerdown="onHandlePointerDown">
         <h2>资料管理</h2>
         <button type="button" class="btn-ghost" @click="close">
           <span>返回阅读</span>

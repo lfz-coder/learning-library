@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import type { CodeFontMode, DictionarySettings, FontFamilyMode, LineHeightMode, ObjectAnnotateSettings, ThemeMode } from '../composables/useTheme'
 import type { ExportPopoverController } from '../composables/useExportPopover'
 import AppIcon from './AppIcon.vue'
@@ -15,6 +16,7 @@ defineProps<{
   hasRunningImport: boolean
   showExport?: boolean
   exportController?: ExportPopoverController
+  mobileHidden?: boolean
 }>()
 
 const theme = defineModel<ThemeMode>('theme', { required: true })
@@ -36,16 +38,30 @@ const emit = defineEmits<{
   'cancel-edit': []
   'open-manager': []
   'reset-appearance': []
+  'settings-open-change': [open: boolean]
 }>()
+
+const settingsRef = ref<InstanceType<typeof ReadingSettings>>()
+const settingsOpen = computed(() => !!settingsRef.value?.isOpen)
+
+function toggleSettings() {
+  settingsRef.value?.togglePanel()
+}
+
+function closeSettings() {
+  settingsRef.value?.closePanel()
+}
+
+defineExpose({ toggleSettings, closeSettings, settingsOpen })
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
 </script>
 <template>
-  <header class="app-bar">
+  <header class="app-bar" :class="{ 'is-mobile-hidden': mobileHidden }">
     <div class="bar-left">
       <button
         type="button"
-        class="top-btn"
+        class="top-btn top-btn-catalog-toggle"
         :class="{ active: leftOpen }"
         aria-label="章节目录"
         aria-controls="chapter-nav"
@@ -57,6 +73,9 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
       <div class="wordmark">
         <span class="book-mark" aria-hidden="true">学</span>
         <span>学习资料库</span>
+      </div>
+      <div class="mobile-bar-title" :title="chapterTitle || sourceName || '学习资料库'">
+        {{ chapterTitle || sourceName || '学习资料库' }}
       </div>
       <div v-if="sourceName" class="breadcrumb" aria-label="当前位置">
         <span class="breadcrumb-sep">/</span>
@@ -103,6 +122,7 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
       </template>
 
       <ReadingSettings
+        ref="settingsRef"
         v-model:theme="theme"
         v-model:size="size"
         v-model:measure="measure"
@@ -114,6 +134,7 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
         v-model:object-annotate="objectAnnotate"
         v-model:dictionary="dictionary"
         @reset="emit('reset-appearance')"
+        @open-change="emit('settings-open-change', $event)"
       />
 
       <ExportPopover
@@ -124,7 +145,7 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
       <button
         v-if="!leftOpen"
         type="button"
-        class="top-btn"
+        class="top-btn top-btn-manager-entry"
         aria-label="资料管理"
         @click="emit('open-manager')"
       >

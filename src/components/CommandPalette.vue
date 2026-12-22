@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { SourceConfig, SourceGroup } from '../types/library'
 import type { ThemeMode } from '../composables/useTheme'
 import { searchLibrary, type SearchCounts, type SearchDocType, type SearchHit } from '../lib/searchApi'
+import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import AppIcon, { type IconName } from './AppIcon.vue'
 
 export type PaletteTab = 'all' | 'current' | 'notes' | 'commands'
@@ -50,6 +51,9 @@ const TABS: Array<{ id: PaletteTab; label: string }> = [
 const inputRef = ref<HTMLInputElement>()
 const listRef = ref<HTMLElement>()
 const rawQuery = ref('')
+const { sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
+  onClose: () => closePalette(),
+})
 const activeTab = ref<PaletteTab>('all')
 const activeIndex = ref(0)
 const searching = ref(false)
@@ -498,11 +502,15 @@ onBeforeUnmount(() => {
       >
         <div
           class="cmdk-dialog"
+          :style="sheetDragStyle"
           role="dialog"
           aria-modal="true"
           aria-label="全库检索与快捷命令"
           @keydown="onKeydown"
         >
+          <div class="mobile-sheet-grabber-wrap" @pointerdown="onHandlePointerDown">
+            <span class="mobile-sheet-grabber" aria-hidden="true" />
+          </div>
           <!-- Input Bar -->
           <div class="cmdk-input-row">
             <AppIcon :name="effectiveTab === 'commands' ? 'terminal' : 'search'" :size="17" class="cmdk-lead-icon" />

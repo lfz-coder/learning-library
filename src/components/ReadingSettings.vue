@@ -9,6 +9,7 @@ import {
 } from '../lib/backend'
 import { clearDictionaryLookupCache } from '../lib/dictionary'
 import { useToast } from '../composables/useToast'
+import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import type {
   CodeFontMode,
   DictionaryAccent,
@@ -33,7 +34,7 @@ const focusMode = defineModel<boolean>('focusMode', { required: true })
 const objectAnnotate = defineModel<ObjectAnnotateSettings>('objectAnnotate', { required: true })
 const dictionary = defineModel<DictionarySettings>('dictionary', { required: true })
 
-const emit = defineEmits<{ reset: [] }>()
+const emit = defineEmits<{ reset: []; 'open-change': [open: boolean] }>()
 
 const open = ref(false)
 const root = ref<HTMLElement>()
@@ -41,6 +42,15 @@ const localMode = isLocalBackend()
 const { showToast } = useToast()
 const offlineDictStatus = ref<OfflineDictionaryStatus | null>(null)
 const offlineDictBusy = ref(false)
+const { isMobileViewport, sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
+  onClose: () => { open.value = false },
+})
+
+function openPanel() { open.value = true }
+function closePanel() { open.value = false }
+function togglePanel() { open.value = !open.value }
+
+defineExpose({ openPanel, closePanel, togglePanel, isOpen: open })
 
 async function refreshOfflineDict() {
   if (!localMode) return
@@ -52,6 +62,7 @@ async function refreshOfflineDict() {
 }
 
 watch(open, isOpen => {
+  emit('open-change', isOpen)
   if (isOpen && localMode) void refreshOfflineDict()
 })
 
@@ -180,7 +191,11 @@ const sizeOptions = ['小', '标准', '大'].map(s => ({ value: s, label: s }))
 const measureOptions = ['紧凑', '标准', '宽'].map(m => ({ value: m, label: m }))
 
 function onOutside(event: MouseEvent) {
-  if (open.value && root.value && !root.value.contains(event.target as Node)) open.value = false
+  if (!open.value) return
+  const target = event.target as Element | null
+  if (target && root.value?.contains(target)) return
+  if (target && typeof target.closest === 'function' && target.closest('.settings-panel')) return
+  open.value = false
 }
 onMounted(() => document.addEventListener('pointerdown', onOutside))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
@@ -199,8 +214,21 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
       <span class="top-btn-label">阅读设置</span>
     </button>
 
-    <div v-if="open" class="settings-panel" role="dialog" aria-label="阅读外观设置" @keydown.esc.stop="open = false">
-      <div class="settings-head">
+    <Teleport to="body" :disabled="!isMobileViewport">
+      <div v-if="open" class="mobile-sheet-backdrop" @click="open = false" />
+
+      <div
+        v-if="open"
+        class="settings-panel"
+        :style="sheetDragStyle"
+        role="dialog"
+        aria-label="阅读外观设置"
+        @keydown.esc.stop="open = false"
+      >
+      <div class="mobile-sheet-grabber-wrap" @pointerdown="onHandlePointerDown">
+        <span class="mobile-sheet-grabber" aria-hidden="true" />
+      </div>
+      <div class="settings-head" @pointerdown="onHandlePointerDown">
         <span class="settings-title">阅读外观</span>
         <span class="settings-badge">{{ currentTheme.label }} · {{ currentTheme.tagline }}</span>
       </div>
@@ -451,6 +479,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
           <span>恢复默认设置</span>
         </button>
       </div>
-    </div>
+      </div>
+    </Teleport>
   </div>
 </template>

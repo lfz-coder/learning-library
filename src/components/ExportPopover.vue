@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { isLocalBackend } from '../lib/backend'
 import { FORMAT_CARD_META } from '../lib/convertFormats'
 import type { ExportPopoverController } from '../composables/useExportPopover'
+import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
@@ -11,6 +12,9 @@ const props = defineProps<{
 
 const root = ref<HTMLElement>()
 const localMode = isLocalBackend()
+const { isMobileViewport, sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
+  onClose: () => props.controller.close(),
+})
 
 onMounted(() => {
   props.controller.rootEl.value = root.value ?? null
@@ -39,15 +43,26 @@ onBeforeUnmount(() => {
       <span class="top-btn-label">导出 / 转换</span>
     </button>
 
-    <div
-      v-if="controller.open.value"
-      class="export-panel"
-      role="dialog"
-      aria-label="导出与转换"
-      :data-phase="controller.phase.value"
-      :data-scope="controller.scope.value"
-    >
-      <div class="export-head">
+    <Teleport to="body" :disabled="!isMobileViewport">
+      <div
+        v-if="controller.open.value"
+        class="mobile-sheet-backdrop"
+        @click="controller.close()"
+      />
+
+      <div
+        v-if="controller.open.value"
+        class="export-panel"
+        :style="sheetDragStyle"
+        role="dialog"
+        aria-label="导出与转换"
+        :data-phase="controller.phase.value"
+        :data-scope="controller.scope.value"
+      >
+      <div class="mobile-sheet-grabber-wrap" @pointerdown="onHandlePointerDown">
+        <span class="mobile-sheet-grabber" aria-hidden="true" />
+      </div>
+      <div class="export-head" @pointerdown="onHandlePointerDown">
         <span class="export-title">导出当前内容</span>
         <kbd class="export-shortcut" aria-label="快捷键 Command Shift E">⌘⇧E</kbd>
       </div>
@@ -237,6 +252,7 @@ onBeforeUnmount(() => {
           </template>
         </p>
       </template>
-    </div>
+      </div>
+    </Teleport>
   </div>
 </template>

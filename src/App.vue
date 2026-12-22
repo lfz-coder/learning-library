@@ -17,7 +17,7 @@ import { formatBlockquote } from './lib/selectionMarkdown'
 import type { TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
 import { importLocalFile, isLocalBackend, SUPPORTED_LOCAL_IMPORT_ACCEPT } from './lib/backend'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App as CapacitorApp } from '@capacitor/app'
 import { StatusBar, Style as StatusBarStyle } from '@capacitor/status-bar'
 import { clearDiagnostics as clearDiagnosticsApi } from './lib/importApi'
@@ -34,12 +34,14 @@ import { useLibrary } from './composables/useLibrary'
 import { useSources } from './composables/useSources'
 import { useSelectionNotes, type NoteSaveOptions } from './composables/useSelectionNotes'
 import { useReadingState } from './composables/useReadingState'
-import { useTheme, type ThemeMode } from './composables/useTheme'
+import { useTheme, DARK_THEME_MODES, THEME_BG_COLORS, type ThemeMode } from './composables/useTheme'
+import { useBottomSheetDrag } from './composables/useBottomSheetDrag'
 import { useConfirm } from './composables/useConfirm'
 import { useToast } from './composables/useToast'
 import { useStoragePaths } from './composables/useStoragePaths'
 import type { SearchHit } from './lib/searchApi'
 import TopBar from './components/TopBar.vue'
+import MobileBottomNav from './components/MobileBottomNav.vue'
 import CommandPalette, { type PaletteCommand } from './components/CommandPalette.vue'
 import SourceSwitcher from './components/SourceSwitcher.vue'
 import PageTree from './components/PageTree.vue'
@@ -235,13 +237,56 @@ function readBool(key: string, fallback: boolean) {
   const val = localStorage.getItem(key)
   return val === null ? fallback : val === 'true'
 }
-const isMobile = () => window.matchMedia('(max-width: 760px)').matches
+const isMobile = () => window.matchMedia('(max-width: 768px)').matches
 const isMedium = () => window.matchMedia('(max-width: 1080px)').matches
 
 const leftOpen = ref(isMobile() ? false : readBool('learning-library:left-open', true))
 const rightOpen = ref(isMedium() ? false : readBool('learning-library:right-open', true))
 watch(leftOpen, v => { if (!isMobile() && !isFocusEditing.value) localStorage.setItem('learning-library:left-open', String(v)) })
 watch(rightOpen, v => { if (!isMedium() && !isFocusEditing.value) localStorage.setItem('learning-library:right-open', String(v)) })
+
+const topBarRef = ref<InstanceType<typeof TopBar>>()
+const settingsSheetOpen = ref(false)
+const mobileHeaderHidden = ref(false)
+let lastMobileScrollY = 0
+
+function updateMobileHeaderOnScroll(currentY: number) {
+  if (!isMobile()) {
+    mobileHeaderHidden.value = false
+    lastMobileScrollY = 0
+    return
+  }
+  if (leftOpen.value || rightOpen.value || authoring.value || paletteOpen.value || settingsSheetOpen.value) {
+    mobileHeaderHidden.value = false
+    lastMobileScrollY = currentY
+    return
+  }
+  const delta = currentY - lastMobileScrollY
+  if (currentY <= 36) {
+    mobileHeaderHidden.value = false
+  } else if (delta > 10 && currentY > 72) {
+    mobileHeaderHidden.value = true
+  } else if (delta < -8) {
+    mobileHeaderHidden.value = false
+  }
+  lastMobileScrollY = currentY
+}
+
+function onWindowScroll() {
+  if (!isMobile()) return
+  updateMobileHeaderOnScroll(window.scrollY || document.documentElement.scrollTop || 0)
+}
+
+const {
+  sheetDragStyle: catalogDragStyle,
+  onHandlePointerDown: onCatalogSheetDrag,
+} = useBottomSheetDrag({
+  onClose: () => { leftOpen.value = false },
+})
+
+watch([leftOpen, rightOpen, settingsSheetOpen], ([l, r, s]) => {
+  if (l || r || s) mobileHeaderHidden.value = false
+})
 
 const centerStage = ref<HTMLElement>()
 const readerRef = ref<InstanceType<typeof ReaderPane>>()
@@ -362,6 +407,7 @@ let preservePendingJump = false
 
 // Command Palette (Cmd+K / Ctrl+K)
 const paletteOpen = ref(false)
+watch(paletteOpen, open => { if (open) mobileHeaderHidden.value = false })
 
 const THEME_PALETTE_ITEMS: Array<{
   value: ThemeMode
@@ -1491,6 +1537,7 @@ watch(convertEnabled, enabled => (enabled ? attachDropListeners() : detachDropLi
 onMounted(() => {
   window.addEventListener('keydown', onGlobalShortcut)
   window.addEventListener('beforeunload', onPageHideOrUnload)
+  window.addEventListener('scroll', onWindowScroll, { passive: true })
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 onBeforeUnmount(() => {
@@ -1499,6 +1546,7 @@ onBeforeUnmount(() => {
   detachDropListeners()
   window.removeEventListener('keydown', onGlobalShortcut)
   window.removeEventListener('beforeunload', onPageHideOrUnload)
+  window.removeEventListener('scroll', onWindowScroll)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 
@@ -1748,6 +1796,9 @@ function jumpEditorOutline(item: OutlineItem) {
 
 function onCenterScroll() {
   if (!centerStage.value) return
+  if (isMobile()) {
+    updateMobileHeaderOnScroll(centerStage.value.scrollTop || window.scrollY || 0)
+  }
   const containerTop = centerStage.value.getBoundingClientRect().top
   if (authoring.value) {
     if (!editorOutline.value.length) return
@@ -1782,15 +1833,31 @@ function closeDrawers() {
   if (isMedium()) rightOpen.value = false
 }
 
-const DARK_STATUS_THEMES = new Set<ThemeMode>(['forest', 'dark', 'mocha', 'midnight', 'dusk'])
+interface SystemUiPluginContract {
+  setSystemBars(options: { statusBarColor: string; navigationBarColor: string; isDark: boolean }): Promise<void>
+}
+
+const SystemUi = Capacitor.isNativePlatform()
+  ? registerPlugin<SystemUiPluginContract>('SystemUi')
+  : null
 let nativeBackHandle: { remove: () => Promise<void> } | null = null
 
 function applyNativeStatusBar(mode: ThemeMode) {
   if (!Capacitor.isNativePlatform()) return
-  void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined)
-  void StatusBar.setStyle({
-    style: DARK_STATUS_THEMES.has(mode) ? StatusBarStyle.Dark : StatusBarStyle.Light,
-  }).catch(() => undefined)
+  const bgColor = THEME_BG_COLORS[mode] ?? '#faf8f3'
+  const isDark = DARK_THEME_MODES.has(mode)
+  void StatusBar.setBackgroundColor({ color: bgColor })
+    .then(() => StatusBar.setStyle({
+      style: isDark ? StatusBarStyle.Dark : StatusBarStyle.Light,
+    }))
+    .catch(() => undefined)
+    .finally(() => {
+      void SystemUi?.setSystemBars({
+        statusBarColor: bgColor,
+        navigationBarColor: bgColor,
+        isDark,
+      }).catch(() => undefined)
+    })
 }
 
 if (Capacitor.isNativePlatform()) {
@@ -1816,6 +1883,19 @@ onMounted(() => {
     applyNativeStatusBar(theme.value)
 
     void CapacitorApp.addListener('backButton', () => {
+      // 0. Close floating mobile bottom sheets (reading settings, export menu, video overlays)
+      if (settingsSheetOpen.value) {
+        topBarRef.value?.closeSettings()
+        return
+      }
+      if (exportPopover.open.value) {
+        exportPopover.closePanel()
+        return
+      }
+      const overlayEvent = new CustomEvent('ll:close-mobile-overlay', { cancelable: true })
+      if (!window.dispatchEvent(overlayEvent)) {
+        return
+      }
       // 1. Close the topmost dialog the same way Esc would: fire `cancel` first so dialogs that
       // own a pending promise (e.g. ConfirmDialog resolves false) settle instead of hanging.
       const openDialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
@@ -1841,7 +1921,7 @@ onMounted(() => {
         void guardDirty().then(ok => { if (ok) cancelEditMode() })
         return
       }
-      // 2. Close mobile drawers
+      // 2. Close mobile drawers / bottom sheets
       if (leftOpen.value || rightOpen.value) {
         leftOpen.value = false
         rightOpen.value = false
@@ -1882,6 +1962,8 @@ watch(activeId, id => {
   void library.load(id, targetPageId)
 })
 watch(selected, page => {
+  mobileHeaderHidden.value = false
+  lastMobileScrollY = 0
   annotationDraft.value = null
   annotationKindPinned.value = false
   if (annotationScope.value === 'page') {
@@ -1959,6 +2041,7 @@ watch(tasks, (next, previous) => {
     :data-code-wrap="codeWrap ? 'true' : 'false'"
   >
     <TopBar
+      ref="topBarRef"
       v-model:theme="theme"
       v-model:size="textSize"
       v-model:measure="measure"
@@ -1978,6 +2061,7 @@ watch(tasks, (next, previous) => {
       :has-running-import="hasRunningImport"
       :show-export="showExportEntry"
       :export-controller="exportPopover"
+      :mobile-hidden="mobileHeaderHidden"
       @toggle-left="leftOpen = !leftOpen"
       @toggle-right="rightOpen = !rightOpen"
       @open-palette="paletteOpen = true"
@@ -1985,6 +2069,7 @@ watch(tasks, (next, previous) => {
       @cancel-edit="guardDirty().then(ok => { if (ok) cancelEditMode() })"
       @open-manager="openManager('sources')"
       @reset-appearance="handleResetAppearance"
+      @settings-open-change="settingsSheetOpen = $event"
     />
 
     <div class="workbench" :class="{ 'left-open': leftOpen, 'right-open': rightOpen }">
@@ -1995,7 +2080,10 @@ watch(tasks, (next, previous) => {
       />
 
       <!-- Left Navigation Rail (Auto-switches to Live Editor Outline when authoring) -->
-      <aside v-show="leftOpen" id="chapter-nav" class="catalog-rail" :aria-label="authoring ? '编辑大纲与目录' : '章节导航'">
+      <aside v-show="leftOpen" id="chapter-nav" class="catalog-rail" :style="catalogDragStyle" :aria-label="authoring ? '编辑大纲与目录' : '章节导航'">
+        <div class="mobile-sheet-grabber-wrap" @pointerdown="onCatalogSheetDrag">
+          <span class="mobile-sheet-grabber" aria-hidden="true" />
+        </div>
         <div v-if="authoring" class="editor-rail-tabs" role="tablist" aria-label="编辑侧栏切换">
           <div class="segmented" style="grid-template-columns: repeat(2, 1fr); width: 100%">
             <button
@@ -2283,8 +2371,23 @@ watch(tasks, (next, previous) => {
         @reanchor-note="startReanchorNote"
         @cancel-reanchor="cancelReanchorNote"
         @delete-note="handleDeleteNote"
+        @close="rightOpen = false"
       />
     </div>
+
+    <MobileBottomNav
+      :catalog-open="leftOpen"
+      :review-due-count="reviewDueCount"
+      :has-running-import="hasRunningImport"
+      :settings-open="settingsSheetOpen"
+      :search-open="paletteOpen"
+      :hidden="!!authoring"
+      @open-library="leftOpen = false; rightOpen = false; openManager('sources')"
+      @toggle-catalog="rightOpen = false; leftOpen = !leftOpen"
+      @open-search="leftOpen = false; rightOpen = false; paletteOpen = true"
+      @open-review="leftOpen = false; rightOpen = false; openReviewCenter('today')"
+      @open-settings="leftOpen = false; rightOpen = false; topBarRef?.toggleSettings()"
+    />
 
     <StickyNoteSheet
       :draft="annotationDraft"

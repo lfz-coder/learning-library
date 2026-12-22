@@ -24,6 +24,7 @@ import {
 } from '../lib/reviewApi'
 import { useToast } from '../composables/useToast'
 import { useStoragePaths } from '../composables/useStoragePaths'
+import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import AppIcon from './AppIcon.vue'
 import NoteBody from './NoteBody.vue'
 import QuoteText from './QuoteText.vue'
@@ -44,6 +45,9 @@ const emit = defineEmits<{
 
 const { showToast } = useToast()
 const { showExportSuccessToast } = useStoragePaths()
+const { sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
+  onClose: () => close(),
+})
 
 const dialog = ref<HTMLDialogElement>()
 const tabListRef = ref<HTMLElement>()
@@ -488,8 +492,11 @@ defineExpose({ open, close })
     @keydown="onDialogKeydown"
     @click="($event.target === dialog) && close()"
   >
-    <div class="dialog-shell">
-      <header class="dialog-header">
+    <div class="dialog-shell" :style="sheetDragStyle">
+      <div class="mobile-sheet-grabber-wrap" @pointerdown="onHandlePointerDown">
+        <span class="mobile-sheet-grabber" aria-hidden="true" />
+      </div>
+      <header class="dialog-header" @pointerdown="onHandlePointerDown">
         <div class="review-dialog-title">
           <h2>复习中心</h2>
           <span v-if="summary.dueTotal > 0" class="review-header-pill">今日待复习 {{ summary.dueTotal }} 项</span>

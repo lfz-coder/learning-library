@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, toRef, watch } from 'vue'
 import { useFloatingSheet } from '../composables/useFloatingSheet'
+import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 
 const props = withDefaults(
   defineProps<{
@@ -50,6 +51,11 @@ const emit = defineEmits<{
 
 const bodyEl = ref<HTMLElement>()
 
+const { sheetDragStyle, onHandlePointerDown: onSheetDragDown } = useBottomSheetDrag({
+  onClose: () => emit('close'),
+  disabled: () => props.closeDisabled,
+})
+
 const {
   shellEl,
   isMobile,
@@ -87,10 +93,11 @@ const mergedCardStyle = computed(() => {
   if (!isMobile.value && !isMaximized.value) {
     base['--sheet-max-height'] = props.maxHeight
   }
-  if (cardStyle.value) {
-    return { ...base, ...cardStyle.value }
+  const merged = cardStyle.value ? { ...base, ...cardStyle.value } : base
+  if (isMobile.value && Object.keys(sheetDragStyle.value).length) {
+    return { ...merged, ...sheetDragStyle.value }
   }
-  return base
+  return merged
 })
 
 function scrollBodyToTop() {
@@ -137,12 +144,24 @@ defineExpose({
       :aria-label="label"
       @pointerdown.capture="bringToFront"
     >
+      <div
+        v-if="isMobile"
+        class="floating-sheet-mobile-backdrop"
+        @click="!closeDisabled && emit('close')"
+      />
       <div class="floating-sheet-card" :style="mergedCardStyle">
+        <div
+          v-if="isMobile"
+          class="mobile-sheet-grabber-wrap"
+          @pointerdown="onSheetDragDown"
+        >
+          <span class="mobile-sheet-grabber" aria-hidden="true" />
+        </div>
         <header
           class="floating-sheet-header"
           :class="headerClass"
           :title="isMobile || isMaximized ? undefined : '按住拖动浮窗，双击居中复位'"
-          @pointerdown="onHeaderPointerDown"
+          @pointerdown="isMobile ? onSheetDragDown($event) : onHeaderPointerDown($event)"
           @dblclick="onHeaderDoubleClick"
         >
           <div class="floating-sheet-header-left">
