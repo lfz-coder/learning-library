@@ -13936,6 +13936,20 @@ aside.dict-card {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+@media (max-width: 640px) {
+  .app-bar .wordmark > span:not(.book-mark) {
+    display: none;
+  }
+  .app-bar .bar-left {
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+  .app-bar .bar-actions {
+    gap: 4px;
+    margin-left: auto;
+  }
+}
+
 .mobile-welcome-wrap {
   min-height: calc(100vh - 72px);
   display: flex;
