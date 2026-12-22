@@ -263,6 +263,28 @@ class ExporterTests(unittest.TestCase):
         self.assertIn("assets/note-shot.png", mat_assets)
         self.assertIn("![手推草稿](assets/plan-shot.png)", mat_md)
 
+    def test_export_source_zip_preserves_video_and_subtitles(self) -> None:
+        assets_dir = self.content / "ml-book" / "assets"
+        (assets_dir / "lesson.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        (assets_dir / "lesson.vtt").write_text("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n你好视频\n", encoding="utf-8")
+        (self.content / "ml-book" / "pages" / "ch1.html").write_text(
+            '<article><p>视频演示</p>'
+            '<video controls muted playsinline>'
+            '<source src="../assets/lesson.mp4" type="video/mp4" />'
+            '<track kind="subtitles" src="../assets/lesson.vtt" srclang="zh" label="中文字幕" default />'
+            '</video></article>',
+            encoding="utf-8",
+        )
+        _, raw_zip = export_source_zip(self.store, self.chapters, "ml-book")
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("assets/lesson.mp4", names)
+            self.assertIn("assets/lesson.vtt", names)
+            md = zf.read("01-第一章 导论/README.md").decode("utf-8")
+        self.assertIn("<video ", md)
+        self.assertIn("../assets/lesson.mp4", md)
+        self.assertIn("../assets/lesson.vtt", md)
+
 
 if __name__ == "__main__":
     unittest.main()

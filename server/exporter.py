@@ -314,8 +314,49 @@ def html_to_markdown(raw_html: str, asset_rewriter: Callable[[str], str] | None 
             return render_list(node, True)
         if tag == "table":
             return render_table(node)
+        if tag == "video":
+            attrs = ["controls", "playsinline"]
+            if node.has_attr("muted"):
+                attrs.append("muted")
+            v_src = rewrite_url(str(node.get("src") or ""))
+            if v_src:
+                attrs.append(f'src="{v_src}"')
+            poster = rewrite_url(str(node.get("poster") or ""))
+            if poster:
+                attrs.append(f'poster="{poster}"')
+            q_label = str(node.get("data-quality-label") or "").strip()
+            if q_label:
+                attrs.append(f'data-quality-label="{q_label}"')
+            has_audio = str(node.get("data-has-audio") or "").strip()
+            if has_audio:
+                attrs.append(f'data-has-audio="{has_audio}"')
+            inner_tags: list[str] = []
+            for src_el in node.find_all("source"):
+                s_url = rewrite_url(str(src_el.get("src") or ""))
+                if not s_url:
+                    continue
+                s_type = str(src_el.get("type") or "").strip()
+                type_attr = f' type="{s_type}"' if s_type else ""
+                inner_tags.append(f'<source src="{s_url}"{type_attr} />')
+            for trk_el in node.find_all("track"):
+                t_url = rewrite_url(str(trk_el.get("src") or ""))
+                if not t_url:
+                    continue
+                t_kind = str(trk_el.get("kind") or "subtitles").strip()
+                t_lang = str(trk_el.get("srclang") or "zh").strip()
+                t_label = str(trk_el.get("label") or "字幕").strip()
+                t_def = " default" if trk_el.has_attr("default") else ""
+                inner_tags.append(f'<track kind="{t_kind}" src="{t_url}" srclang="{t_lang}" label="{t_label}"{t_def} />')
+            if not v_src and not inner_tags:
+                return ""
+            inner_html = "\n".join(inner_tags)
+            return f"<video {' '.join(attrs)}>\n{inner_html}\n</video>" if inner_html else f"<video {' '.join(attrs)}></video>"
         if tag == "figure":
             parts = []
+            for vid in node.find_all("video"):
+                md_vid = render_block(vid)
+                if md_vid:
+                    parts.append(md_vid)
             for img in node.find_all("img"):
                 md_img = render_inline(img)
                 if md_img:
