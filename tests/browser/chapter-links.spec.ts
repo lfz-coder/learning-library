@@ -65,6 +65,9 @@ for (const hash of ['', '#missing']) {
     await expect(page.locator('.snapshot h2').first()).toBeInViewport()
     await page.getByRole('link', { name: '本页定位' }).click()
     await expect.poll(() => offset(page, 'img#设置')).toBeCloseTo(24, -1)
+    await page.evaluate(() => localStorage.setItem('learning-library:reading-positions', JSON.stringify({
+      'd2l-zh/page': { scrollRatio: 0.8, updatedAt: Date.now() },
+    })))
     await page.getByRole('link', { name: '返回', exact: true }).click()
     await expect(page.locator('.snapshot h2').first()).toHaveText('8.1')
     await expect(page.locator('.snapshot h2').first()).toBeInViewport()

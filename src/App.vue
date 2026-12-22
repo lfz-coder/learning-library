@@ -1172,6 +1172,9 @@ function handleReviewChanged(payload: { sourceId?: string | null; pageId?: strin
 function handleSnapshotReady(pageId: string, snapshotEl: HTMLElement) {
   cancelScrollStabilize?.()
   cancelScrollStabilize = undefined
+  // A link without a matching fragment scrolls to the top and clears navigation
+  // synchronously. Do not immediately undo that jump with the saved position.
+  const linked = library.hasPendingNavigation()
   library.snapshotReady(pageId, snapshotEl)
 
   // P1a: Cmd+K full-text search hit jump
@@ -1218,7 +1221,7 @@ function handleSnapshotReady(pageId: string, snapshotEl: HTMLElement) {
   }
 
   // P1c: Active hash/cross-chapter link navigation owned by useLibrary
-  if (library.hasPendingNavigation()) {
+  if (linked) {
     pendingEditorReturnAnchor.value = null
     return
   }
