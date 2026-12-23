@@ -2058,6 +2058,7 @@ watch(tasks, (next, previous) => {
     :data-code-font="codeFont"
     :data-leading="lineHeight"
     :data-code-wrap="codeWrap ? 'true' : 'false'"
+    :data-editing="authoring ? 'true' : 'false'"
   >
     <TopBar
       ref="topBarRef"

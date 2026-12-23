@@ -153,13 +153,37 @@ export function adjacentChapters(
   }
 }
 
+export function extractHeadingText(el: Element): string {
+  const clone = el.cloneNode(true) as Element
+  for (const anchor of clone.querySelectorAll('.headerlink, .anchor-link')) {
+    anchor.remove()
+  }
+  for (const katex of clone.querySelectorAll('.katex')) {
+    const hasHtml = !!katex.querySelector('.katex-html')
+    if (hasHtml) {
+      for (const mathml of katex.querySelectorAll('.katex-mathml')) {
+        mathml.remove()
+      }
+    } else {
+      for (const ann of katex.querySelectorAll('annotation')) {
+        ann.remove()
+      }
+    }
+  }
+  return (clone.textContent ?? '')
+    .replace(/\u200b/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*¶$/, '')
+    .trim()
+}
+
 export function extractToc(root: HTMLElement): TocItem[] {
   const items: TocItem[] = []
   const used = new Set<string>()
   const headings = root.querySelectorAll<HTMLElement>('h2, h3, h4')
   let seq = 0
   for (const el of headings) {
-    const text = el.textContent?.replace(/¶$/, '').trim() ?? ''
+    const text = extractHeadingText(el)
     if (!text) continue
     let id = el.id?.trim() || ''
     if (!id || used.has(id)) {

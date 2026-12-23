@@ -274,7 +274,7 @@ async function submitUrl() {
         />
         <button
           type="button"
-          class="btn-primary btn-sm"
+          class="btn-primary btn-sm media-url-submit"
           :disabled="busy || disabled || !urlInput.trim()"
           @click="submitUrl"
         >

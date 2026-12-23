@@ -27,6 +27,8 @@ onBeforeUnmount(() => {
   <Toaster
     class="koma-toaster toast-stack"
     :position="isMobile ? 'top-center' : 'bottom-right'"
+    :offset="isMobile ? { top: '64px', right: '12px', bottom: '16px', left: '12px' } : { right: '18px', bottom: '18px' }"
+    :mobile-offset="{ top: '64px', right: '12px', bottom: '16px', left: '12px' }"
     :theme="isDark ? 'dark' : 'light'"
     :visible-toasts="4"
     :gap="8"

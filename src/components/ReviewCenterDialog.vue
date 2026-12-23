@@ -622,7 +622,7 @@ defineExpose({ open, close, isOpen })
                 <button
                   v-if="currentCard.canJump"
                   type="button"
-                  class="btn-ghost btn-sm"
+                  class="btn-ghost btn-sm review-jump-btn"
                   @click="handleJumpItem(currentCard)"
                 >
                   <AppIcon name="external" :size="13" />

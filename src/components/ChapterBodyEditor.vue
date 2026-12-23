@@ -1093,6 +1093,7 @@ watch(
 <template>
   <div class="rich-editor-wrap">
     <div class="tiptap-toolbar-sticky">
+      <div class="tiptap-toolbar-dock">
       <div class="editor-toolbar tiptap-toolbar">
         <div v-if="!source && editor" class="toolbar-group" role="toolbar" aria-label="富文本格式">
           <!-- History -->
@@ -1469,6 +1470,7 @@ watch(
             <span>HTML</span>
           </button>
         </div>
+      </div>
       </div>
 
       <!-- Contextual Code Block Bar -->

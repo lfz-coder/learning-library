@@ -19,7 +19,7 @@ import ChapterBodyEditor from './ChapterBodyEditor.vue'
 import MarkdownCodeEditor from './MarkdownCodeEditor.vue'
 import CommandDictionaryModal from './CommandDictionaryModal.vue'
 import { type LatexSnippet } from '../lib/editorCompletions'
-import { buildTreeRows, resolveParentMap } from '../lib/chapterTree'
+import { buildTreeRows, extractHeadingText, resolveParentMap } from '../lib/chapterTree'
 import AppIcon from './AppIcon.vue'
 import AppSelect from './AppSelect.vue'
 import type { OutlineItem } from './OutlineList.vue'
@@ -138,7 +138,7 @@ const editorOutline = computed<OutlineItem[]>(() => {
   let idx = 0
   for (const el of tmp.querySelectorAll('h2, h3, h4')) {
     if (el.closest('[hidden], .fw-hidden-slot')) continue
-    const text = el.textContent?.trim() || ''
+    const text = extractHeadingText(el)
     if (!text) continue
     const level = Number(el.tagName[1])
     items.push({ id: `rich-h-${idx}`, text, level, index: idx })
@@ -449,18 +449,21 @@ async function save() {
         <button
           v-if="mode === 'edit' && page"
           type="button"
-          class="btn-ghost"
+          class="btn-ghost editor-history-btn"
           :disabled="saving"
+          aria-label="历史版本"
           title="查看本章历史版本并支持一键回滚"
           @click="emit('open-history')"
         >
           <AppIcon name="rotate-ccw" :size="14" />
-          <span>历史版本</span>
+          <span class="editor-btn-full">历史版本</span>
+          <span class="editor-btn-short" aria-hidden="true">历史</span>
         </button>
-        <button type="button" class="btn-ghost" :disabled="saving" @click="handleCancel">取消</button>
-        <button type="submit" class="btn-primary" :disabled="saving">
+        <button type="button" class="btn-ghost editor-cancel-btn" :disabled="saving" @click="handleCancel">取消</button>
+        <button type="submit" class="btn-primary editor-save-btn" :disabled="saving" aria-label="保存章节">
           <AppIcon name="check" :size="15" />
-          <span>保存章节</span>
+          <span class="editor-btn-full">保存章节</span>
+          <span class="editor-btn-short" aria-hidden="true">保存</span>
         </button>
       </div>
     </div>
@@ -551,8 +554,9 @@ async function save() {
     </div>
 
     <template v-if="editorMode === 'markdown'">
-      <div>
-        <div class="editor-toolbar">
+      <div class="markdown-editor-wrap">
+        <div class="editor-toolbar-dock">
+          <div class="editor-toolbar">
           <div class="toolbar-group" role="toolbar" aria-label="Markdown 快捷格式">
             <button type="button" class="toolbar-btn" title="二级标题" @click="insertMd('## ', '', '小节标题')">H2</button>
             <button type="button" class="toolbar-btn" title="三级标题" @click="insertMd('### ', '', '子标题')">H3</button>
@@ -600,6 +604,7 @@ async function save() {
               <span>{{ showPreview ? '关闭预览' : '实时预览' }}</span>
             </button>
           </div>
+        </div>
         </div>
 
         <div class="editor-split" :class="{ 'with-preview': showPreview }">
