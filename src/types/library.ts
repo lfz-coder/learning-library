@@ -8,8 +8,12 @@ export interface SourceGroup {
   readonly createdAt: string
   readonly updatedAt: string
 }
-export interface SourceConfig extends Source { readonly crawlPattern:string; readonly enabled:boolean; readonly imported?:boolean; readonly groupId?:string|null; readonly pinned?:boolean; readonly pinnedAt?:string|null; readonly createdAt:string; readonly updatedAt:string; readonly archivedAt?:string; readonly diskBytes?:number; readonly retentionDays?:number; readonly adapter?:string; readonly pageConcurrency?:number; readonly rateLimit?:number; readonly proxy?:string; readonly timeout?:number; readonly retries?:number; readonly importMode?:'auto'|'direct'|'browser'; readonly browserProfile?:string; readonly videoQuality?:string; readonly selectedEpisodes?:string[] }
-export interface ImportMetrics { requests:number; pages:number; assets:number; errors:number; warnings?:number; workers:number; queueDepth:number; tasks:number; retentionDays?:number }
+export interface SourceConfig extends Source { readonly crawlPattern:string; readonly enabled:boolean; readonly imported?:boolean; readonly groupId?:string|null; readonly pinned?:boolean; readonly pinnedAt?:string|null; readonly createdAt:string; readonly updatedAt:string; readonly archivedAt?:string; readonly diskBytes?:number; readonly retentionDays?:number; readonly adapter?:string; readonly pageConcurrency?:number; readonly rateLimit?:number; readonly proxy?:string; readonly timeout?:number; readonly retries?:number; readonly importMode?:'auto'|'direct'|'browser'; readonly browserProfile?:string; readonly videoQuality?:string; readonly selectedEpisodes?:string[]; readonly selectedStreamUrl?:string }
+export interface MediaToolsStatus {
+  ytDlp: { available: boolean; version: string }
+  ffmpeg?: { available: boolean }
+}
+export interface ImportMetrics { requests:number; pages:number; assets:number; errors:number; warnings?:number; workers:number; queueDepth:number; tasks:number; retentionDays?:number; mediaTools?:MediaToolsStatus }
 export type ImportTaskStatus = 'queued'|'running'|'waiting_login'|'cancelling'|'succeeded'|'failed'|'cancelled'|'needs_reimport'
 export interface ImportTask { id:string; sourceId:string; status:ImportTaskStatus; startedAt?:string; finishedAt?:string; createdAt?:string; updatedAt?:string; attempt?:number; progress:number; message:string; error?:string; actionHint?:string }
 export type VideoQualityAccess = 'available' | 'login_required' | 'vip_required'
@@ -45,7 +49,7 @@ export interface VideoEpisodeOption {
 }
 export interface VideoProbeResult {
   supported: boolean
-  platform: 'bilibili' | 'html5' | 'hls' | 'ytdlp' | 'unknown'
+  platform: 'bilibili' | 'html5' | 'hls' | 'dash' | 'ytdlp' | 'unknown'
   url: string
   title?: string
   description?: string
@@ -281,6 +285,8 @@ export interface DetectedMediaCandidate {
   headers?: Record<string, string>
   formatId?: string
   qn?: number
+  sourceHint?: string
+  confidence?: number
 }
 
 export interface MediaInspectResult {

@@ -534,6 +534,9 @@ public class WebScraperPlugin extends Plugin {
                             if (pathOnly.endsWith(".m3u8") || acceptHdr.contains("mpegurl")) {
                                 detectedKind = "video";
                                 streamType = "hls";
+                            } else if (pathOnly.endsWith(".mpd") || acceptHdr.contains("dash+xml")) {
+                                detectedKind = "video";
+                                streamType = "dash";
                             } else if (pathOnly.endsWith(".mp4") || pathOnly.endsWith(".webm") || pathOnly.endsWith(".mov") || pathOnly.endsWith(".m4v")) {
                                 detectedKind = "video";
                             } else if (pathOnly.endsWith(".mp3") || pathOnly.endsWith(".m4a") || pathOnly.endsWith(".wav") || pathOnly.endsWith(".ogg") || pathOnly.endsWith(".aac")) {
@@ -737,18 +740,26 @@ public class WebScraperPlugin extends Plugin {
         ioPool.execute(() -> {
             File tmpDir = getImportTempDir();
             String safePrefix = taskId.replaceAll("[^a-zA-Z0-9_-]", "_");
+            File media3Tmp = new File(tmpDir, safePrefix + "_hls_media3.mp4");
             File concatTmp = new File(tmpDir, safePrefix + "_hls_concat.ts");
             File muxedTmp = new File(tmpDir, safePrefix + "_hls_muxed.mp4");
             try {
                 File destFile = resolveContentDestFile(destRelPath);
+                Media3ExportHelper.ensureSufficientDiskSpace(tmpDir, destFile);
                 ImportForegroundService.startOrUpdate(getContext(), title, "正在解析 HLS 播放列表…", 5);
 
-                String currentUrl = playlistUrl.trim();
-                HlsPlaylistParser.ParsedPlaylist parsed = null;
+                String rawPlaylistUrl = playlistUrl.trim();
+                String currentUrl = rawPlaylistUrl;
+                HlsPlaylistParser.ParsedPlaylist topParsed = null;
+                HlsPlaylistParser.ParsedPlaylist mediaParsed = null;
                 for (int hop = 0; hop < 3; hop++) {
                     if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
                     String text = fetchTextSync(currentUrl, headersObj, referer, 20000, taskId, cancelled);
-                    parsed = HlsPlaylistParser.parse(text, currentUrl);
+                    HlsPlaylistParser.ParsedPlaylist parsed = HlsPlaylistParser.parse(text, currentUrl);
+                    if (hop == 0) {
+                        topParsed = parsed;
+                    }
+                    mediaParsed = parsed;
                     if (parsed.encrypted) {
                         throw new IOException("该视频流已加密（受站点保护），暂无法离线保存");
                     }
@@ -758,50 +769,173 @@ public class WebScraperPlugin extends Plugin {
                     }
                     break;
                 }
-                if (parsed == null || parsed.segmentUrls.isEmpty()) {
-                    throw new IOException("未在 HLS 播放列表中找到可下载的媒体分片");
-                }
-                if (parsed.segmentUrls.size() > 2000) {
-                    throw new IOException("HLS 分片数量过多，暂不支持单次离线封装");
-                }
 
-                long totalBytesWritten = 0L;
-                final long maxTotalBytes = 512L * 1024L * 1024L;
-                int totalSegs = parsed.segmentUrls.size();
-                try (FileOutputStream fos = new FileOutputStream(concatTmp)) {
-                    if (!parsed.initMapUrl.isEmpty()) {
-                        totalBytesWritten += appendUrlBytes(parsed.initMapUrl, fos, headersObj, referer, taskId, cancelled, maxTotalBytes - totalBytesWritten);
-                    }
-                    for (int i = 0; i < totalSegs; i++) {
-                        if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
-                        totalBytesWritten += appendUrlBytes(parsed.segmentUrls.get(i), fos, headersObj, referer, taskId, cancelled, maxTotalBytes - totalBytesWritten);
-                        int pct = Math.min(88, 10 + ((i + 1) * 78) / totalSegs);
-                        if (i == totalSegs - 1 || i % 3 == 0) {
-                            emitProgress(taskId, "downloading_video", totalBytesWritten, 0, pct);
-                            ImportForegroundService.startOrUpdate(getContext(), title, "正在下载分片 " + (i + 1) + "/" + totalSegs, pct);
+                // Prefer Media3 Transformer for multi-bitrate / separate-audio / fMP4 HLS streams.
+                // When master playlist has separate audio tracks (#EXT-X-MEDIA:TYPE=AUDIO), pass the master URL so Media3 muxes A+V.
+                // Otherwise pass the resolved variant URL (preserving user-selected quality URL when provided directly).
+                String media3SourceUrl = (topParsed != null && topParsed.isMaster && topParsed.hasSeparateAudio)
+                    ? rawPlaylistUrl
+                    : currentUrl;
+                Map<String, String> media3Headers = buildMedia3Headers(media3SourceUrl, headersObj, referer);
+                String media3Ua = resolveUserAgent(headersObj);
+
+                boolean media3Succeeded = false;
+                long finalBytes = 0L;
+                try {
+                    emitProgress(taskId, "downloading_video", 0, 0, 12);
+                    ImportForegroundService.startOrUpdate(getContext(), title, "正在通过 Media3 导出 HLS 视频…", 12);
+                    finalBytes = Media3ExportHelper.exportToMp4(
+                        getContext(),
+                        media3SourceUrl,
+                        androidx.media3.common.MimeTypes.APPLICATION_M3U8,
+                        media3Headers,
+                        media3Ua,
+                        media3Tmp,
+                        destFile,
+                        cancelled,
+                        pct -> {
+                            emitProgress(taskId, pct >= 90 ? "muxing" : "downloading_video", 0, 0, pct);
+                            ImportForegroundService.startOrUpdate(getContext(), title, "正在导出 HLS 视频 " + pct + "%", pct);
                         }
+                    );
+                    media3Succeeded = true;
+                } catch (MediaMuxerHelper.CancelledException ce) {
+                    throw ce;
+                } catch (Exception media3Err) {
+                    // Fallback to legacy single-track public HLS segment downloader + MediaMuxer
+                    deleteQuietly(media3Tmp);
+                    if (mediaParsed == null || mediaParsed.segmentUrls.isEmpty()) {
+                        throw media3Err;
                     }
-                    fos.flush();
                 }
 
-                if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
-                emitProgress(taskId, "muxing", totalBytesWritten, totalBytesWritten, 92);
-                ImportForegroundService.startOrUpdate(getContext(), title, "正在封装 HLS 视频为 MP4…", 92);
-                MediaMuxerHelper.remuxMediaFile(concatTmp, muxedTmp, cancelled);
-                MediaMuxerHelper.copyOrMoveAtomically(muxedTmp, destFile, cancelled);
+                if (!media3Succeeded) {
+                    if (mediaParsed == null || mediaParsed.segmentUrls.isEmpty()) {
+                        throw new IOException("未在 HLS 播放列表中找到可下载的媒体分片");
+                    }
+                    if (mediaParsed.segmentUrls.size() > 2000) {
+                        throw new IOException("HLS 分片数量过多，暂不支持单次离线封装");
+                    }
 
-                long finalBytes = destFile.length();
+                    long totalBytesWritten = 0L;
+                    final long maxTotalBytes = 512L * 1024L * 1024L;
+                    int totalSegs = mediaParsed.segmentUrls.size();
+                    try (FileOutputStream fos = new FileOutputStream(concatTmp)) {
+                        if (!mediaParsed.initMapUrl.isEmpty()) {
+                            totalBytesWritten += appendUrlBytes(mediaParsed.initMapUrl, fos, headersObj, referer, taskId, cancelled, maxTotalBytes - totalBytesWritten);
+                        }
+                        for (int i = 0; i < totalSegs; i++) {
+                            if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
+                            totalBytesWritten += appendUrlBytes(mediaParsed.segmentUrls.get(i), fos, headersObj, referer, taskId, cancelled, maxTotalBytes - totalBytesWritten);
+                            int pct = Math.min(88, 10 + ((i + 1) * 78) / totalSegs);
+                            if (i == totalSegs - 1 || i % 3 == 0) {
+                                emitProgress(taskId, "downloading_video", totalBytesWritten, 0, pct);
+                                ImportForegroundService.startOrUpdate(getContext(), title, "正在下载分片 " + (i + 1) + "/" + totalSegs, pct);
+                            }
+                        }
+                        fos.flush();
+                    }
+
+                    if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
+                    emitProgress(taskId, "muxing", totalBytesWritten, totalBytesWritten, 92);
+                    ImportForegroundService.startOrUpdate(getContext(), title, "正在封装 HLS 视频为 MP4…", 92);
+                    MediaMuxerHelper.remuxMediaFile(concatTmp, muxedTmp, cancelled);
+                    MediaMuxerHelper.copyOrMoveAtomically(muxedTmp, destFile, cancelled);
+                    finalBytes = destFile.length();
+                }
+
                 emitProgress(taskId, "done", finalBytes, finalBytes, 100);
                 JSObject res = new JSObject();
                 res.put("relPath", destRelPath);
                 res.put("bytes", finalBytes);
                 res.put("muxed", true);
+                res.put("engine", media3Succeeded ? "media3" : "legacy");
                 call.resolve(res);
             } catch (Exception e) {
                 call.reject(e.getMessage() != null ? e.getMessage() : "HLS 视频下载封装失败");
             } finally {
+                deleteQuietly(media3Tmp);
                 deleteQuietly(concatTmp);
                 deleteQuietly(muxedTmp);
+                unregisterTaskFlag(taskId, cancelled);
+                if (taskCancelFlags.isEmpty()) {
+                    ImportForegroundService.stop(getContext());
+                }
+            }
+        });
+    }
+
+    // ==================== 4a-2. Public Non-Encrypted DASH (.mpd) -> Local .mp4 ====================
+
+    @PluginMethod
+    public void downloadDashToMp4(PluginCall call) {
+        String taskId = call.getString("taskId", "dash-" + System.currentTimeMillis());
+        String manifestUrl = call.getString("manifestUrl", "");
+        String destRelPath = call.getString("destRelPath", "");
+        JSObject headersObj = call.getObject("headers");
+        String referer = call.getString("referer", "");
+        String title = call.getString("title", "正在下载 DASH 视频");
+
+        if (manifestUrl == null || manifestUrl.trim().isEmpty()) {
+            call.reject("缺少 DASH 清单 URL");
+            return;
+        }
+        if (destRelPath == null || destRelPath.trim().isEmpty()) {
+            call.reject("缺少目标路径");
+            return;
+        }
+
+        AtomicBoolean cancelled = registerTaskFlag(taskId);
+        ioPool.execute(() -> {
+            File tmpDir = getImportTempDir();
+            String safePrefix = taskId.replaceAll("[^a-zA-Z0-9_-]", "_");
+            File media3Tmp = new File(tmpDir, safePrefix + "_dash_media3.mp4");
+            try {
+                File destFile = resolveContentDestFile(destRelPath);
+                Media3ExportHelper.ensureSufficientDiskSpace(tmpDir, destFile);
+                ImportForegroundService.startOrUpdate(getContext(), title, "正在解析 DASH 清单…", 5);
+
+                String rawManifestUrl = manifestUrl.trim();
+                String mpdText = fetchTextSync(rawManifestUrl, headersObj, referer, 20000, taskId, cancelled);
+                DashManifestParser.ParsedDash parsed = DashManifestParser.parse(mpdText);
+                if (!parsed.valid) {
+                    throw new IOException("无效的 DASH (.mpd) 媒体清单");
+                }
+                if (parsed.encrypted) {
+                    throw new IOException("该视频流已加密（受站点保护），暂无法离线保存");
+                }
+
+                Map<String, String> media3Headers = buildMedia3Headers(rawManifestUrl, headersObj, referer);
+                String media3Ua = resolveUserAgent(headersObj);
+
+                emitProgress(taskId, "downloading_video", 0, 0, 12);
+                ImportForegroundService.startOrUpdate(getContext(), title, "正在通过 Media3 导出 DASH 视频…", 12);
+                long finalBytes = Media3ExportHelper.exportToMp4(
+                    getContext(),
+                    rawManifestUrl,
+                    androidx.media3.common.MimeTypes.APPLICATION_MPD,
+                    media3Headers,
+                    media3Ua,
+                    media3Tmp,
+                    destFile,
+                    cancelled,
+                    pct -> {
+                        emitProgress(taskId, pct >= 90 ? "muxing" : "downloading_video", 0, 0, pct);
+                        ImportForegroundService.startOrUpdate(getContext(), title, "正在导出 DASH 视频 " + pct + "%", pct);
+                    }
+                );
+
+                emitProgress(taskId, "done", finalBytes, finalBytes, 100);
+                JSObject res = new JSObject();
+                res.put("relPath", destRelPath);
+                res.put("bytes", finalBytes);
+                res.put("muxed", true);
+                res.put("engine", "media3");
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "DASH 视频下载封装失败");
+            } finally {
+                deleteQuietly(media3Tmp);
                 unregisterTaskFlag(taskId, cancelled);
                 if (taskCancelFlags.isEmpty()) {
                     ImportForegroundService.stop(getContext());
@@ -1294,6 +1428,56 @@ public class WebScraperPlugin extends Plugin {
                 }
             }
         }
+    }
+
+    private Map<String, String> buildMedia3Headers(String urlStr, JSObject headersObj, String referer) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (referer != null && !referer.trim().isEmpty()) {
+            out.put("Referer", referer.trim());
+        }
+        boolean hasCookie = false;
+        if (headersObj != null) {
+            Iterator<String> keys = headersObj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                String v = headersObj.getString(k);
+                if (k != null && v != null && !v.isEmpty()) {
+                    if ("user-agent".equalsIgnoreCase(k)) {
+                        continue; // Passed separately via DefaultHttpDataSource.Factory.setUserAgent
+                    }
+                    if ("cookie".equalsIgnoreCase(k)) {
+                        hasCookie = true;
+                    }
+                    out.put(k, v);
+                }
+            }
+        }
+        if (!hasCookie && urlStr != null && !urlStr.isEmpty()) {
+            try {
+                String cookie = CookieManager.getInstance().getCookie(urlStr);
+                if (cookie != null && !cookie.isEmpty()) {
+                    out.put("Cookie", cookie);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    private String resolveUserAgent(JSObject headersObj) {
+        if (headersObj != null) {
+            Iterator<String> keys = headersObj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if ("user-agent".equalsIgnoreCase(k)) {
+                    String v = headersObj.getString(k);
+                    if (v != null && !v.trim().isEmpty()) {
+                        return v.trim();
+                    }
+                }
+            }
+        }
+        return DESKTOP_UA;
     }
 
     private static String getHeaderIgnoreCase(Map<String, String> headers, String key) {

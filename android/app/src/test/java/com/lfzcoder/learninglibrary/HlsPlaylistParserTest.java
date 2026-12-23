@@ -55,4 +55,21 @@ public class HlsPlaylistParserTest {
         assertFalse(clearParsed.encrypted);
         assertEquals(1, clearParsed.segmentUrls.size());
     }
+
+    @Test
+    public void detectsSeparateAudioTrackAndAllVariantsInMasterPlaylist() {
+        String master = "#EXTM3U\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Chinese\",DEFAULT=YES,URI=\"audio/zh.m3u8\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480,CODECS=\"avc1.4d401f,mp4a.40.2\",AUDIO=\"audio\"\n"
+            + "video/480p.m3u8\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"audio\"\n"
+            + "video/1080p.m3u8\n";
+        HlsPlaylistParser.ParsedPlaylist parsed = HlsPlaylistParser.parse(master, "https://cdn.example.com/stream/master.m3u8");
+        assertTrue(parsed.isMaster);
+        assertTrue(parsed.hasSeparateAudio);
+        assertFalse(parsed.encrypted);
+        assertEquals(2, parsed.variants.size());
+        assertEquals("1920x1080", parsed.variants.get(1).resolution);
+        assertEquals("https://cdn.example.com/stream/video/1080p.m3u8", parsed.bestVariantUrl);
+    }
 }

@@ -273,6 +273,16 @@ function makeMockBiliScraper(fs, state = {}) {
       await fs.writeBytes(opts.destRelPath, fakeMp4)
       return { relPath: opts.destRelPath, bytes: fakeMp4.byteLength, muxed: true }
     },
+    async downloadDashToMp4(opts) {
+      calls.dashCalls = calls.dashCalls || []
+      calls.dashCalls.push(opts)
+      if (state.onDownloadDash) {
+        return state.onDownloadDash(opts, fs)
+      }
+      const fakeMp4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+      await fs.writeBytes(opts.destRelPath, fakeMp4)
+      return { relPath: opts.destRelPath, bytes: fakeMp4.byteLength, muxed: true }
+    },
     async cancelTask({ taskId }) {
       calls.cancelledTasks.push(taskId)
       return { cancelled: true }
@@ -859,4 +869,134 @@ test('mobile media signals (>300 chars), 2-level iframe, 403 protected card degr
   assert.equal(encRes.kind, 'article')
   assert.equal(encRes.protectedMedia, true)
   assert.match(encRes.reason || '', /加密/)
+})
+
+test('mobile v0.9.0: multi-stream ranking, DASH (.mpd) detection & ContentProtection rejection, and public audio/podcast import', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+
+  const scraper = makeMockBiliScraper(fs, {
+    onHttpGet: async (opts) => {
+      if (opts.url === 'https://media.example.com/multi') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'text/html',
+          bytes: 500,
+          body:
+            '<html><body><h1>多流演示</h1>' +
+            '<video><source src="https://media.example.com/ads/preroll.mp4" type="video/mp4"></video>' +
+            '<video><source src="https://media.example.com/main.mp4" type="video/mp4"></video>' +
+            '<a href="https://media.example.com/episode1.m4a">下载播客音频</a>' +
+            '</body></html>',
+        }
+      }
+      if (opts.url === 'https://media.example.com/ads/preroll.mp4' || opts.url === 'https://media.example.com/main.mp4') {
+        return { status: 200, finalUrl: opts.url, contentType: 'video/mp4', bytes: 128, body: '' }
+      }
+      if (opts.url === 'https://media.example.com/episode1.m4a') {
+        if (opts.responseType === 'file' && opts.destRelPath) {
+          const fakeAudio = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x10])
+          await fs.writeBytes(opts.destRelPath, fakeAudio)
+          return { status: 200, finalUrl: opts.url, contentType: 'audio/mp4', bytes: fakeAudio.byteLength, relPath: opts.destRelPath }
+        }
+        return { status: 200, finalUrl: opts.url, contentType: 'audio/mp4', bytes: 64, body: '' }
+      }
+      if (opts.url === 'https://dash.example.com/public.mpd') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'application/dash+xml',
+          bytes: 300,
+          body: '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4"><Representation id="v1" bandwidth="1500000" width="1280" height="720"/></AdaptationSet></Period></MPD>',
+        }
+      }
+      if (opts.url === 'https://dash.example.com/drm.mpd') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'application/dash+xml',
+          bytes: 340,
+          body: '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4"><ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/><Representation id="v1" bandwidth="1500000"/></AdaptationSet></Period></MPD>',
+        }
+      }
+      return null
+    },
+  })
+
+  const router = new LocalBackendRouter(db, fs, undefined, scraper)
+
+  // 1. Multi-stream ranking demotes /ads/preroll.mp4 and preserves public podcast audio
+  const multi = await router.handle('/api/media/inspect', 'POST', {
+    url: 'https://media.example.com/multi',
+    allowBrowserSniff: false,
+  })
+  assert.equal(multi.kind, 'video')
+  assert.equal(multi.candidates.length, 3)
+  assert.equal(multi.candidates[0].url, 'https://media.example.com/main.mp4')
+  assert.equal(multi.candidates[2].url, 'https://media.example.com/ads/preroll.mp4')
+  assert.equal(multi.candidates[2].sourceHint, '疑似片段')
+  const audioCand = multi.candidates.find((c) => c.kind === 'audio')
+  assert.ok(audioCand)
+  assert.equal(audioCand.url, 'https://media.example.com/episode1.m4a')
+
+  // 2. Public DASH (.mpd) detected and imported via downloadDashToMp4
+  const dashPublic = await router.handle('/api/media/inspect', 'POST', {
+    url: 'https://dash.example.com/public.mpd',
+    allowBrowserSniff: false,
+  })
+  assert.equal(dashPublic.kind, 'video')
+  assert.equal(dashPublic.platform, 'dash')
+  assert.equal(dashPublic.canHostLocally, true)
+
+  const dashSource = {
+    id: 'dash-pub-src',
+    name: 'DASH 公开流',
+    homepage: 'https://dash.example.com/public.mpd',
+    description: '',
+    kind: 'website',
+    crawlPattern: '',
+    enabled: true,
+    adapter: 'media',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }
+  const dashTask = router.importQueue.startImport(dashSource)
+  const dashDone = await router.importQueue.waitForTask(dashTask.id)
+  assert.equal(dashDone.status, 'succeeded')
+  assert.ok(scraper.calls.dashCalls && scraper.calls.dashCalls.length === 1)
+  assert.equal(scraper.calls.dashCalls[0].manifestUrl, 'https://dash.example.com/public.mpd')
+
+  // 3. Encrypted DASH (<ContentProtection>) is cleanly rejected as protected
+  const dashDrm = await router.handle('/api/media/inspect', 'POST', {
+    url: 'https://dash.example.com/drm.mpd',
+    allowBrowserSniff: false,
+  })
+  assert.equal(dashDrm.kind, 'article')
+  assert.equal(dashDrm.protectedMedia, true)
+  assert.match(dashDrm.reason || '', /加密/)
+
+  // 4. Selecting public audio stream via selectedStreamUrl imports an <audio> chapter
+  const audioSource = {
+    id: 'podcast-pick-src',
+    name: '精选播客',
+    homepage: 'https://media.example.com/multi',
+    description: '',
+    kind: 'website',
+    crawlPattern: '',
+    enabled: true,
+    adapter: 'media',
+    selectedStreamUrl: 'https://media.example.com/episode1.m4a',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }
+  const audioTask = router.importQueue.startImport(audioSource)
+  const audioDone = await router.importQueue.waitForTask(audioTask.id)
+  assert.equal(audioDone.status, 'succeeded')
+  const audioPages = await db.query('SELECT local_path FROM imported_pages WHERE source_id = ?', ['podcast-pick-src'])
+  assert.equal(audioPages.length, 1)
+  const audioHtml = await fs.readText(`podcast-pick-src/${audioPages[0].local_path}`)
+  assert.match(audioHtml, /<audio\b[^>]+controls/)
+  assert.match(audioHtml, /\.m4a/)
 })

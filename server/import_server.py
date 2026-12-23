@@ -1444,7 +1444,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(500, {"error": f"导出失败：{exc}"})
         if manage(self, "GET", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
+        if self.path == "/api/media/tools-status":
+            from .media_inspect import get_yt_dlp_status
+            from .video_import import has_ffmpeg
+            self.send_json(200, {
+                "ytDlp": get_yt_dlp_status(),
+                "ffmpeg": {"available": has_ffmpeg()},
+            })
+            return
         if self.path == "/api/metrics":
+            from .media_inspect import get_yt_dlp_status
+            from .video_import import has_ffmpeg
             IMPORTS.prune_expired()
             payload = {
                 **METRICS,
@@ -1452,6 +1462,10 @@ class Handler(BaseHTTPRequestHandler):
                 "workers": IMPORT_WORKERS,
                 **IMPORTS.metrics(),
                 "retentionDays": get_history_retention_days(),
+                "mediaTools": {
+                    "ytDlp": get_yt_dlp_status(),
+                    "ffmpeg": {"available": has_ffmpeg()},
+                },
             }
             self.send_json(200, payload)
             return

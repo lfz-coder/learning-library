@@ -74,12 +74,24 @@ const overview = computed(() => {
   return ['success', '运行正常', '当前无需处理']
 })
 
-const metricItems = computed(() => [
-  { key: 'queue', label: '排队中', value: props.metrics.queueDepth ?? '—', alert: false },
-  { key: 'workers', label: '并发上限', value: props.metrics.workers ?? '—', alert: false },
-  { key: 'errors', label: '历史错误', value: props.metrics.errors ?? '—', alert: (props.metrics.errors ?? 0) > 0 },
-  { key: 'tasks', label: '任务总数', value: props.metrics.tasks ?? props.tasks.length, alert: false },
-])
+const metricItems = computed(() => {
+  const items: Array<{ key: string; label: string; value: string | number; alert: boolean }> = [
+    { key: 'queue', label: '排队中', value: props.metrics.queueDepth ?? '—', alert: false },
+    { key: 'workers', label: '并发上限', value: props.metrics.workers ?? '—', alert: false },
+    { key: 'errors', label: '历史错误', value: props.metrics.errors ?? '—', alert: (props.metrics.errors ?? 0) > 0 },
+    { key: 'tasks', label: '任务总数', value: props.metrics.tasks ?? props.tasks.length, alert: false },
+  ]
+  const yt = props.metrics.mediaTools?.ytDlp
+  if (yt) {
+    items.push({
+      key: 'ytdlp',
+      label: 'yt-dlp',
+      value: yt.available ? (yt.version ? `已就绪 (${yt.version})` : '已就绪') : '未安装',
+      alert: false,
+    })
+  }
+  return items
+})
 
 function sourceName(task: ImportTask) {
   return props.sourceNames.get(task.sourceId) || task.sourceId

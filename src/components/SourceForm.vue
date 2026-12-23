@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import type { MediaInspectResult, SourceConfig, SourceInput, VideoProbeResult, VideoQualityOption } from '../types/library'
+import type { DetectedMediaCandidate, MediaInspectResult, SourceConfig, SourceInput, VideoProbeResult, VideoQualityOption } from '../types/library'
 import { probeVideoQualities } from '../lib/importApi'
 import { inspectMediaUrl } from '../lib/mediaApi'
 import AppIcon from './AppIcon.vue'
@@ -42,6 +42,7 @@ const form = reactive({
   browserProfile: seed?.browserProfile ?? '',
   videoQuality: seed?.videoQuality ?? '',
   selectedEpisodes: [...(seed?.selectedEpisodes ?? [])],
+  selectedStreamUrl: seed?.selectedStreamUrl ?? '',
 })
 
 const saving = ref(false)
@@ -74,9 +75,40 @@ const isLikelyVideoUrl = computed(() => {
   if (!/^https?:\/\//i.test(url)) return false
   return (
     /bilibili\.com\/video\/(BV[0-9A-Za-z]+|av\d+)/i.test(url) ||
-    /\.(mp4|webm|mov|ogg|m4v|m3u8|mp3|wav|m4a|png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)
+    /\.(mp4|webm|mov|ogg|m4v|m3u8|mpd|mp3|wav|m4a|aac|flac|png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)
   )
 })
+
+const distinctStreamCandidates = computed<DetectedMediaCandidate[]>(() => {
+  const list = inspectResult.value?.candidates ?? []
+  if (list.length <= 1) return []
+  const seen = new Set<string>()
+  const out: DetectedMediaCandidate[] = []
+  for (const cand of list) {
+    if (!cand?.url || cand.streamType === 'bilibili' || cand.streamType === 'ytdlp') continue
+    if (seen.has(cand.url)) continue
+    seen.add(cand.url)
+    out.push(cand)
+  }
+  return out.length > 1 ? out : []
+})
+
+function selectMediaStream(cand: DetectedMediaCandidate) {
+  form.selectedStreamUrl = cand.url
+  if (form.adapter === 'auto') {
+    form.adapter = 'media'
+  }
+}
+
+function formatStreamUrlHint(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl)
+    const seg = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() || '')
+    return seg ? `${parsed.hostname} / ${seg}` : parsed.hostname
+  } catch {
+    return rawUrl.slice(0, 48)
+  }
+}
 
 const inspectKindLabel = computed(() => {
   if (inspectResult.value?.protectedMedia) return '受保护视频'
@@ -156,6 +188,7 @@ watch(() => form.homepage, (nextUrl) => {
     probeResult.value = null
     probeError.value = ''
     form.selectedEpisodes = []
+    form.selectedStreamUrl = ''
     if (!props.lockedImport && !props.importing && /^https?:\/\/[^/\s]+/i.test(trimmed)) {
       autoInspectTimer = window.setTimeout(() => {
         autoInspectTimer = null
@@ -222,6 +255,19 @@ async function runProbeVideo(opts: { auto?: boolean } = {}) {
 
     if (!form.name.trim() && inspected?.title && inspected.title !== url) {
       form.name = inspected.videoProbe?.collectionTitle || inspected.title
+    }
+
+    // Auto-select top-ranked stream when multiple distinct streams are found
+    const multiStreams = distinctStreamCandidates.value
+    if (multiStreams.length > 1) {
+      if (!form.selectedStreamUrl || !multiStreams.some(c => c.url === form.selectedStreamUrl)) {
+        form.selectedStreamUrl = multiStreams[0].url
+      }
+      if (form.adapter === 'auto') {
+        form.adapter = 'media'
+      }
+    } else {
+      form.selectedStreamUrl = ''
     }
 
     const res = inspected?.videoProbe ?? null
@@ -320,6 +366,7 @@ async function submit() {
           browserProfile: props.source.browserProfile ?? '',
           videoQuality: props.source.videoQuality ?? '',
           selectedEpisodes: [...(props.source.selectedEpisodes ?? [])],
+          selectedStreamUrl: props.source.selectedStreamUrl ?? '',
         }
       : {
           ...form,
@@ -333,6 +380,7 @@ async function submit() {
           browserProfile: form.browserProfile.trim(),
           videoQuality: form.videoQuality.trim(),
           selectedEpisodes: hasMultipleEpisodes.value ? [...form.selectedEpisodes] : [],
+          selectedStreamUrl: distinctStreamCandidates.value.length > 1 ? form.selectedStreamUrl.trim() : '',
         }
     await props.save(payload, props.source)
     emit('close')
@@ -400,9 +448,43 @@ async function submit() {
       <span class="media-inspect-reason">{{ inspectResult.reason || '已自动识别链接类型' }}</span>
     </div>
 
+    <section
+      v-if="distinctStreamCandidates.length > 1"
+      class="media-stream-panel"
+      data-testid="media-stream-selector"
+      aria-label="候选媒体流选择"
+    >
+      <div class="media-stream-head">
+        <span class="media-stream-title">检测到多条公开媒体流</span>
+        <span class="media-stream-count">共 {{ distinctStreamCandidates.length }} 条</span>
+      </div>
+      <div class="media-stream-list" role="radiogroup" aria-label="选择要导入的媒体流">
+        <button
+          v-for="(cand, idx) in distinctStreamCandidates"
+          :key="cand.url"
+          type="button"
+          role="radio"
+          class="media-stream-item"
+          :class="{ active: form.selectedStreamUrl === cand.url }"
+          :aria-checked="form.selectedStreamUrl === cand.url"
+          :data-stream-kind="cand.kind"
+          @click="selectMediaStream(cand)"
+        >
+          <span class="media-stream-kind" :data-kind="cand.kind">
+            {{ cand.kind === 'audio' ? '音频' : '视频' }}
+          </span>
+          <span class="media-stream-body">
+            <span class="media-stream-label">{{ cand.label || `媒体流 #${idx + 1}` }}</span>
+            <span class="media-stream-url">{{ formatStreamUrlHint(cand.url) }}</span>
+          </span>
+          <span v-if="cand.sourceHint" class="media-stream-hint">{{ cand.sourceHint }}</span>
+        </button>
+      </div>
+    </section>
+
     <p v-if="probeError" class="video-probe-note" role="status">{{ probeError }}</p>
 
-    <section v-if="probeResult && probeResult.supported" class="video-quality-panel" aria-label="视频画质选择">
+    <section v-if="probeResult && probeResult.supported && distinctStreamCandidates.length <= 1" class="video-quality-panel" aria-label="视频画质选择">
       <div class="video-quality-header">
         <div class="video-quality-meta">
           <strong class="video-quality-title">{{ probeResult.title }}</strong>

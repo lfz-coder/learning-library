@@ -1,6 +1,10 @@
 import { api } from './request'
 import { backendFetch } from './backend'
-import type { HostedMediaAsset, MediaInspectResult } from '../types/library'
+import type { HostedMediaAsset, MediaInspectResult, MediaToolsStatus } from '../types/library'
+
+export function getMediaToolsStatus(signal?: AbortSignal): Promise<MediaToolsStatus> {
+  return api<MediaToolsStatus>('/api/media/tools-status', 'GET', undefined, signal)
+}
 
 export function inspectMediaUrl(
   url: string,

@@ -31,6 +31,7 @@ class SourceConfig:
     browserProfile: str = ""
     videoQuality: str = ""
     selectedEpisodes: tuple[str, ...] = ()
+    selectedStreamUrl: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", self.id):
@@ -59,7 +60,7 @@ class SourceConfig:
             object.__setattr__(self, "rateLimit", max(0.0, min(60.0, interval)))
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("请检查并发数、请求间隔、超时和失败重试次数") from exc
-        for key in ("browserProfile", "proxy", "crawlPattern", "videoQuality"):
+        for key in ("browserProfile", "proxy", "crawlPattern", "videoQuality", "selectedStreamUrl"):
             object.__setattr__(self, key, str(getattr(self, key) or "").strip())
         raw_eps = self.selectedEpisodes
         if raw_eps is None:

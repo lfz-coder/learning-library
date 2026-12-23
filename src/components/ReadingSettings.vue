@@ -8,6 +8,8 @@ import {
   type OfflineDictionaryStatus,
 } from '../lib/backend'
 import { clearDictionaryLookupCache } from '../lib/dictionary'
+import { getMediaToolsStatus } from '../lib/mediaApi'
+import type { MediaToolsStatus } from '../types/library'
 import { useToast } from '../composables/useToast'
 import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import { useMagneticIndicator } from '../composables/useMagneticIndicator'
@@ -50,6 +52,33 @@ const localMode = isLocalBackend()
 const { showToast } = useToast()
 const offlineDictStatus = ref<OfflineDictionaryStatus | null>(null)
 const offlineDictBusy = ref(false)
+const mediaToolsStatus = ref<MediaToolsStatus | null>(null)
+const mediaToolsLoaded = ref(false)
+
+const ytDlpState = computed<'ready' | 'missing' | 'loading'>(() => {
+  if (!mediaToolsLoaded.value) return 'loading'
+  return mediaToolsStatus.value?.ytDlp?.available ? 'ready' : 'missing'
+})
+
+const ytDlpLabel = computed(() => {
+  if (!mediaToolsLoaded.value) return '检测中…'
+  const yt = mediaToolsStatus.value?.ytDlp
+  if (yt?.available) {
+    return yt.version ? `已就绪（${yt.version}）` : '已就绪'
+  }
+  return '未安装'
+})
+
+async function refreshMediaToolsStatus() {
+  if (localMode || mediaToolsLoaded.value) return
+  try {
+    mediaToolsStatus.value = await getMediaToolsStatus()
+  } catch {
+    mediaToolsStatus.value = { ytDlp: { available: false, version: '' } }
+  } finally {
+    mediaToolsLoaded.value = true
+  }
+}
 const {
   isMobileViewport,
   sheetDragStyle,
@@ -106,6 +135,7 @@ watch(open, isOpen => {
   if (isOpen) {
     resetSnap()
     if (localMode) void refreshOfflineDict()
+    else void refreshMediaToolsStatus()
   }
 })
 
@@ -537,6 +567,14 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
           </div>
         </div>
 
+        <div v-if="!localMode" class="settings-row settings-media-engine" data-testid="ytdlp-status-row">
+          <span class="settings-label">媒体解析引擎 (yt-dlp)</span>
+          <span class="settings-engine-pill" :data-state="ytDlpState">
+            <i class="settings-engine-dot" aria-hidden="true" />
+            <span>{{ ytDlpLabel }}</span>
+          </span>
+        </div>
+
         <div class="settings-foot">
           <button type="button" class="btn-ghost btn-sm" @click="emit('reset')">
             <AppIcon name="rotate-ccw" :size="12" />
@@ -828,6 +866,14 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
             <span>移除词典</span>
           </button>
         </div>
+      </div>
+
+      <div v-if="!localMode" class="settings-row settings-media-engine" data-testid="ytdlp-status-row">
+        <span class="settings-label">媒体解析引擎 (yt-dlp)</span>
+        <span class="settings-engine-pill" :data-state="ytDlpState">
+          <i class="settings-engine-dot" aria-hidden="true" />
+          <span>{{ ytDlpLabel }}</span>
+        </span>
       </div>
 
       <div class="settings-foot">

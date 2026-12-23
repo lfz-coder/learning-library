@@ -100,6 +100,29 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
                 "seg0.ts\n"
             ).encode("utf-8")
             return self._send(200, "application/vnd.apple.mpegurl", pl)
+        if self.path == "/ads/preroll.mp4":
+            return self._send(200, "video/mp4", FAKE_MP4)
+        if self.path == "/podcast.m4a":
+            return self._send(200, "audio/mp4", FAKE_MP3)
+        if self.path == "/multi-media-page":
+            html = (
+                "<!doctype html><html><head><title>多流与播客页</title></head>"
+                "<body><h1>课程与播客</h1>"
+                "<video controls><source src='/ads/preroll.mp4' type='video/mp4'></video>"
+                "<video controls><source src='/clip.mp4' type='video/mp4'></video>"
+                "<a href='/podcast.m4a'>下载本节音频播客</a>"
+                "</body></html>"
+            ).encode("utf-8")
+            return self._send(200, "text/html; charset=utf-8", html)
+        if self.path == "/podcast-only-page":
+            html = (
+                "<!doctype html><html><head><title>公开播客单集</title></head>"
+                "<body><h1>第 1 期播客</h1>"
+                "<p>欢迎收听本期公开技术播客。</p>"
+                "<a href='/voice.mp3'>收听 MP3 音频</a>"
+                "</body></html>"
+            ).encode("utf-8")
+            return self._send(200, "text/html; charset=utf-8", html)
         return self._send(404, "text/plain", b"not found")
 
 
@@ -317,6 +340,160 @@ class MediaInspectTests(unittest.TestCase):
             res_no_ytdlp = inspect_media_url(f"{self.base}/long-player-page", allow_browser_sniff=False, allow_ytdlp=True)
         self.assertEqual(res_no_ytdlp["kind"], "article")
         self.assertTrue(res_no_ytdlp.get("protectedMedia"))
+
+    def test_ytdlp_status_probe_readonly(self) -> None:
+        from unittest import mock
+        from server.media_inspect import get_yt_dlp_status
+
+        with mock.patch("server.media_inspect._yt_dlp_command", return_value=["yt-dlp"]), \
+             mock.patch("server.media_inspect.subprocess.run", return_value=mock.Mock(returncode=0, stdout="2025.09.26\n", stderr="")):
+            st = get_yt_dlp_status(refresh=True)
+        self.assertTrue(st["available"])
+        self.assertEqual(st["version"], "2025.09.26")
+
+        with mock.patch("server.media_inspect._yt_dlp_command", return_value=None):
+            st_missing = get_yt_dlp_status(refresh=True)
+        self.assertFalse(st_missing["available"])
+        self.assertEqual(st_missing["version"], "")
+
+    def test_ytdlp_public_subtitle_auto_attach_and_failure_isolation(self) -> None:
+        from unittest import mock
+        import json
+
+        fake_probe_json = json.dumps({
+            "title": "带字幕的公开视频",
+            "webpage_url": f"{self.base}/long-player-page",
+            "formats": [
+                {"format_id": "22", "ext": "mp4", "width": 1280, "height": 720, "vcodec": "avc1", "acodec": "mp4a"},
+            ],
+        })
+        srt_zh = "1\n00:00:00,000 --> 00:00:02,000\n你好，欢迎学习\n"
+        srt_en = "1\n00:00:00,000 --> 00:00:02,000\nHello, welcome\n"
+
+        def fake_subprocess_run(cmd, **_kwargs):
+            if "--dump-single-json" in cmd:
+                return mock.Mock(returncode=0, stdout=fake_probe_json, stderr="")
+            if "--write-subs" in cmd:
+                out_idx = cmd.index("-o") + 1
+                sub_dir = Path(cmd[out_idx]).parent
+                (sub_dir / "sub.en.srt").write_text(srt_en, encoding="utf-8")
+                (sub_dir / "sub.zh-Hans.srt").write_text(srt_zh, encoding="utf-8")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            # Main video download
+            out_idx = cmd.index("-o") + 1
+            dl_dir = Path(cmd[out_idx]).parent
+            (dl_dir / "media.mp4").write_bytes(FAKE_MP4)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "content"
+            data_dir = Path(tmp) / "data"
+            root.mkdir(parents=True)
+            data_dir.mkdir(parents=True)
+            store = TaskStore(data_dir / "tasks.sqlite")
+            src = SourceConfig(id="ytdlp-sub-demo", name="字幕视频", homepage=f"{self.base}/long-player-page", kind="website", adapter="media")
+            store.save_source(src)
+            progress = ImportProgress(task_id="t-sub-1", source_id=src.id, status="running", message="start")
+            store.save(progress)
+
+            with mock.patch("server.media_inspect._yt_dlp_command", return_value=["yt-dlp"]), \
+                 mock.patch("server.media_inspect.subprocess.run", side_effect=fake_subprocess_run):
+                importer = GenericMediaImporter(
+                    src,
+                    root,
+                    progress,
+                    threading.Event(),
+                    store,
+                    progress_lock=threading.RLock(),
+                )
+                result = importer.run()
+
+            self.assertEqual(result["pages"], 1)
+            self.assertTrue(result["subtitleAttached"])
+            vtt_files = list((root / src.id / "assets").glob("sub-*.vtt"))
+            self.assertEqual(len(vtt_files), 1)
+            vtt_text = vtt_files[0].read_text("utf-8")
+            self.assertIn("WEBVTT", vtt_text)
+            self.assertIn("你好，欢迎学习", vtt_text)  # zh-Hans preferred over en
+            page_html = next((root / src.id / "pages").glob("*.html")).read_text("utf-8")
+            self.assertIn("<track", page_html)
+            self.assertIn('srclang="zh-Hans"', page_html)
+
+            # Subtitle failure must NOT fail main video import
+            src2 = SourceConfig(id="ytdlp-sub-fail", name="字幕失败容错", homepage=f"{self.base}/long-player-page", kind="website", adapter="media")
+            store.save_source(src2)
+            progress2 = ImportProgress(task_id="t-sub-2", source_id=src2.id, status="running", message="start")
+            store.save(progress2)
+
+            def fake_run_sub_fails(cmd, **_kwargs):
+                if "--write-subs" in cmd:
+                    raise RuntimeError("subtitle network error")
+                return fake_subprocess_run(cmd, **_kwargs)
+
+            with mock.patch("server.media_inspect._yt_dlp_command", return_value=["yt-dlp"]), \
+                 mock.patch("server.media_inspect.subprocess.run", side_effect=fake_run_sub_fails):
+                importer2 = GenericMediaImporter(
+                    src2,
+                    root,
+                    progress2,
+                    threading.Event(),
+                    store,
+                    progress_lock=threading.RLock(),
+                )
+                result2 = importer2.run()
+
+            self.assertEqual(result2["pages"], 1)
+            self.assertFalse(result2["subtitleAttached"])
+
+    def test_multi_stream_ranking_and_public_audio_podcast_import(self) -> None:
+        # 1. Mixed page: main clip.mp4 ranked above /ads/preroll.mp4, and podcast.m4a also detected
+        multi = inspect_media_url(f"{self.base}/multi-media-page", allow_browser_sniff=False, allow_ytdlp=False)
+        self.assertEqual(multi["kind"], "video")
+        urls = [c["url"] for c in multi["candidates"]]
+        self.assertEqual(len(urls), 3)
+        self.assertEqual(urls[0], f"{self.base}/clip.mp4")
+        self.assertEqual(urls[-1], f"{self.base}/ads/preroll.mp4")
+        self.assertEqual(multi["candidates"][-1]["sourceHint"], "疑似片段")
+        audio_cands = [c for c in multi["candidates"] if c["kind"] == "audio"]
+        self.assertEqual(len(audio_cands), 1)
+        self.assertEqual(audio_cands[0]["url"], f"{self.base}/podcast.m4a")
+
+        # 2. Podcast-only page detected as audio via <a href="/voice.mp3">
+        pod = inspect_media_url(f"{self.base}/podcast-only-page", allow_browser_sniff=False, allow_ytdlp=False)
+        self.assertEqual(pod["kind"], "audio")
+        self.assertEqual(pod["candidates"][0]["url"], f"{self.base}/voice.mp3")
+
+        # 3. GenericMediaImporter honors selectedStreamUrl to import chosen audio stream from mixed page
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "content"
+            data_dir = Path(tmp) / "data"
+            root.mkdir(parents=True)
+            data_dir.mkdir(parents=True)
+            store = TaskStore(data_dir / "tasks.sqlite")
+            src = SourceConfig(
+                id="multi-pick-audio",
+                name="播客音频选流",
+                homepage=f"{self.base}/multi-media-page",
+                kind="website",
+                adapter="media",
+                selectedStreamUrl=f"{self.base}/podcast.m4a",
+            )
+            store.save_source(src)
+            progress = ImportProgress(task_id="t-aud-1", source_id=src.id, status="running", message="start")
+            store.save(progress)
+            importer = GenericMediaImporter(
+                src,
+                root,
+                progress,
+                threading.Event(),
+                store,
+                progress_lock=threading.RLock(),
+            )
+            res = importer.run()
+            self.assertEqual(res["kind"], "audio")
+            page_html = next((root / src.id / "pages").glob("*.html")).read_text("utf-8")
+            self.assertIn("<audio", page_html)
+            self.assertIn(".m4a", page_html)
 
 
 if __name__ == "__main__":

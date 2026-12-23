@@ -15,9 +15,11 @@ import {
 import { downloadAndRewriteArticleImages, extractArticleFromHtml } from './mobileWebImport'
 import {
   inspectMobileMediaUrl,
+  isDashUrl,
   isDirectAudioUrl,
   isDirectImageUrl,
   isHlsUrl,
+  normalizeMediaCandidateUrl,
   PROTECTED_MEDIA_REASON,
 } from './mobileMediaInspect'
 import { indexChapter } from './searchIndex'
@@ -373,7 +375,14 @@ export class MobileImportQueue {
 
       if (isBilibiliVideoUrl(url)) {
         await this.runBilibiliImport(taskId, ctrl, writtenFiles, committedPageIds)
-      } else if (isDirectVideoUrl(url) || isHlsUrl(url) || source.adapter === 'media' || Boolean((source.videoQuality || '').trim())) {
+      } else if (
+        isDirectVideoUrl(url) ||
+        isHlsUrl(url) ||
+        isDashUrl(url) ||
+        source.adapter === 'media' ||
+        Boolean((source.videoQuality || '').trim()) ||
+        Boolean((source.selectedStreamUrl || '').trim())
+      ) {
         await this.runHtml5VideoImport(taskId, ctrl, writtenFiles, committedPageIds)
       } else if (isDirectAudioUrl(url)) {
         await this.runDirectMediaImport(taskId, ctrl, 'audio', writtenFiles, committedPageIds)
@@ -752,11 +761,78 @@ export class MobileImportQueue {
     if (inspected.protectedMedia) {
       throw new Error(inspected.reason || PROTECTED_MEDIA_REASON)
     }
-    const chosenCand = inspected.candidates[0]
+    const wantedStream = (source.selectedStreamUrl || '').trim()
+    let chosenCand = inspected.candidates[0]
+    if (wantedStream && inspected.candidates.length) {
+      const normWanted = normalizeMediaCandidateUrl(wantedStream)
+      const matched = inspected.candidates.find(c => normalizeMediaCandidateUrl(c.url) === normWanted)
+      if (matched) chosenCand = matched
+    }
+    const chosenKind = chosenCand?.kind || (inspected.kind === 'audio' ? 'audio' : 'video')
+    if (chosenKind === 'audio') {
+      const audioUrl = chosenCand?.url || url
+      const referer = chosenCand?.referer || inspected.finalUrl || url
+      const headers = chosenCand?.headers
+      const title = source.name || inspected.title || '在线音频'
+      const pathPart = audioUrl.split('?')[0].split('#')[0]
+      const dot = pathPart.lastIndexOf('.')
+      const ext = dot >= 0 ? pathPart.slice(dot).toLowerCase() : (chosenCand?.ext || '.mp3')
+      const assetRel = `assets/media-${taskId}-${shortHash(audioUrl)}${ext}`
+      const destRelPath = `${source.id}/${assetRel}`
+      writtenFiles.push(destRelPath)
+      const res = await this.scraper.httpGet({
+        url: audioUrl,
+        referer,
+        headers,
+        responseType: 'file',
+        destRelPath,
+        timeoutMs: 30000,
+        maxBytes: 100 * 1024 * 1024,
+        taskId,
+      })
+      if (res.status >= 400 || res.bytes <= 0) {
+        throw new Error(`下载音频失败（HTTP ${res.status}）`)
+      }
+      this.assertNotCancelled(ctrl)
+      this.metricsCounters.assets++
+      const publicUrl = `/content/${encodeURIComponent(source.id)}/${assetRel}`
+      const html = [
+        `<h1>${escapeHtml(title)}</h1>`,
+        `<audio controls preload="metadata" src="${escapeAttr(publicUrl)}"></audio>`,
+        `<p class="import-meta">来源：<a href="${escapeAttr(url)}">${escapeHtml(url)}</a></p>`,
+      ].join('\n')
+      const pageId = `audio-${shortHash(url)}`
+      const localPath = `pages/${pageId}-${taskId}.html`
+      await this.fs.writeText(`${source.id}/${localPath}`, html)
+      writtenFiles.push(`${source.id}/${localPath}`)
+      const now = utcNow()
+      await this.db.transaction(async (tx = this.db) => {
+        await tx.run(
+          `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
+           VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
+          [source.id, pageId, title, pageId, url, localPath, now],
+        )
+        await indexChapter(tx, {
+          sourceId: source.id,
+          pageId,
+          title,
+          html,
+          pageType: 'article',
+          edited: false,
+          now,
+        })
+      })
+      writtenFiles.length = 0
+      committedPageIds.push(pageId)
+      this.metricsCounters.pages++
+      return
+    }
+
     const probe = inspected.videoProbe ?? (await probeHtml5Video(url, this.scraper, taskId))
     const chosen = probe.qualities[0]
     const videoUrl = chosenCand?.url || chosen?.src || url
     const isHls = chosenCand?.streamType === 'hls' || isHlsUrl(videoUrl)
+    const isDash = chosenCand?.streamType === 'dash' || isDashUrl(videoUrl)
     const referer = chosenCand?.referer || inspected.finalUrl || url
     const headers = chosenCand?.headers
     const title = source.name || inspected.title || probe.title || '在线视频'
@@ -765,7 +841,19 @@ export class MobileImportQueue {
     const destRelPath = `${source.id}/${videoRel}`
 
     writtenFiles.push(destRelPath)
-    if (isHls) {
+    if (isDash) {
+      if (typeof this.scraper.downloadDashToMp4 !== 'function') {
+        throw new Error('当前环境暂不支持离线封装 DASH (.mpd) 视频流')
+      }
+      await this.scraper.downloadDashToMp4({
+        taskId,
+        manifestUrl: videoUrl,
+        destRelPath,
+        headers,
+        referer,
+        title,
+      })
+    } else if (isHls) {
       if (typeof this.scraper.downloadHlsToMp4 !== 'function') {
         throw new Error('当前环境暂不支持离线封装 HLS (.m3u8) 视频流')
       }

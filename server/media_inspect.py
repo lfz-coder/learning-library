@@ -47,10 +47,23 @@ DIRECT_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
 DIRECT_AUDIO_EXTS = frozenset({".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac"})
 DIRECT_VIDEO_EXTS = frozenset({".mp4", ".webm", ".mov", ".ogv", ".m4v"})
 HLS_EXTS = frozenset({".m3u8"})
+DASH_EXTS = frozenset({".mpd"})
 
 _M3U8_URL_RE = re.compile(r"""https?://[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?""", re.IGNORECASE)
+_MPD_URL_RE = re.compile(r"""https?://[^\s"'<>\\]+\.mpd(?:\?[^\s"'<>\\]*)?""", re.IGNORECASE)
 _DIRECT_MEDIA_URL_RE = re.compile(
     r"""https?://[^\s"'<>\\]+\.(?:mp4|webm|mov|m4v|mp3|m4a|wav|ogg)(?=[?#"'<>\s\\]|$)""",
+    re.IGNORECASE,
+)
+_AD_OR_TRACKER_URL_RE = re.compile(
+    r"(?:/ads?/|/advert|/preroll|/midroll|/postroll|/promo|/teaser|/sponsor|doubleclick|googlesyndication|adservice|tracker|beacon|[?&](?:ad|ads|ad_id|preroll)=)",
+    re.IGNORECASE,
+)
+_DASH_ENCRYPTED_RE = re.compile(
+    r"<(?:[a-zA-Z0-9_-]+:)?ContentProtection\b|cenc:default_KID|"
+    r"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed|"
+    r"urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95|"
+    r"urn:uuid:94ce86fb-07ff-4f43-adb8-93d2fa968ca2",
     re.IGNORECASE,
 )
 _IGNORED_IFRAME_RE = re.compile(
@@ -215,6 +228,24 @@ def _preflight_media_candidate(
         except Exception:
             return False, "视频流连接超时或不可访问"
 
+    if stream_type == "dash":
+        try:
+            req = urllib.request.Request(cand_url, headers=_build_req_headers(), method="GET")
+            with opener.open(req, timeout=timeout) as resp:
+                ct = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                snippet = resp.read(131072).decode("utf-8", "replace")
+                if ct in ("text/html", "application/xhtml+xml") and "<MPD" not in snippet.upper():
+                    return False, PROTECTED_MEDIA_REASON
+                if _DASH_ENCRYPTED_RE.search(snippet):
+                    return False, "该视频流已加密（受站点保护），暂无法离线保存"
+                return True, ""
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403, 451):
+                return False, PROTECTED_MEDIA_REASON
+            return False, f"视频流暂不可访问（HTTP {exc.code}）"
+        except Exception:
+            return False, "视频流连接超时或不可访问"
+
     last_code = 0
     for method in ("HEAD", "GET"):
         try:
@@ -253,8 +284,35 @@ def _yt_dlp_command() -> list[str] | None:
     return None
 
 
+_YT_DLP_STATUS_CACHE: dict[str, Any] | None = None
+_YT_DLP_STATUS_LOCK = threading.Lock()
+
+
 def has_yt_dlp() -> bool:
     return _yt_dlp_command() is not None
+
+
+def get_yt_dlp_status(*, refresh: bool = False) -> dict[str, Any]:
+    """Read-only probe of local yt-dlp availability and version. Never downloads executables."""
+    global _YT_DLP_STATUS_CACHE
+    with _YT_DLP_STATUS_LOCK:
+        if _YT_DLP_STATUS_CACHE is not None and not refresh:
+            return dict(_YT_DLP_STATUS_CACHE)
+    base_cmd = _yt_dlp_command()
+    if not base_cmd:
+        status = {"available": False, "version": ""}
+    else:
+        version = ""
+        try:
+            proc = subprocess.run([*base_cmd, "--version"], capture_output=True, text=True, timeout=5)
+            if proc.returncode == 0:
+                version = (proc.stdout or "").strip().splitlines()[0].strip() if (proc.stdout or "").strip() else ""
+        except Exception:
+            version = ""
+        status = {"available": True, "version": version}
+    with _YT_DLP_STATUS_LOCK:
+        _YT_DLP_STATUS_CACHE = dict(status)
+    return dict(status)
 
 
 def _probe_with_yt_dlp(
@@ -455,6 +513,165 @@ def _download_with_yt_dlp(
         shutil.copy2(files[0], dest)
 
 
+def _pick_best_subtitle_file(sub_dir: Path) -> tuple[Path, str, str] | None:
+    """Pick the highest-priority public subtitle file (.vtt / .srt) preferring zh > en."""
+    candidates = [
+        p for p in sub_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in (".vtt", ".srt") and p.stat().st_size > 0
+    ]
+    if not candidates:
+        return None
+
+    def _lang_rank(path: Path) -> tuple[int, int, str]:
+        name_low = path.name.lower()
+        # Extract language token from patterns like sub.zh-Hans.vtt or sub.en.srt
+        parts = path.stem.split(".")
+        lang_tok = parts[-1].lower() if len(parts) > 1 else ""
+        if lang_tok in ("zh-hans", "zh_hans"):
+            rank = 0
+        elif lang_tok in ("zh-cn", "zh_cn"):
+            rank = 1
+        elif lang_tok == "zh" or lang_tok.startswith("zh-"):
+            rank = 2
+        elif lang_tok == "en" or lang_tok.startswith("en-"):
+            rank = 3
+        elif "zh" in name_low:
+            rank = 2
+        elif ".en." in name_low:
+            rank = 3
+        else:
+            rank = 4
+        ext_rank = 0 if path.suffix.lower() == ".vtt" else 1
+        return (rank, ext_rank, path.name)
+
+    best = sorted(candidates, key=_lang_rank)[0]
+    parts = best.stem.split(".")
+    raw_lang = parts[-1] if len(parts) > 1 else "zh"
+    low_lang = raw_lang.lower()
+    if low_lang.startswith("zh"):
+        srclang = raw_lang
+        label = "中文字幕"
+    elif low_lang.startswith("en"):
+        srclang = raw_lang
+        label = "英文字幕"
+    else:
+        srclang = raw_lang[:12] or "und"
+        label = f"字幕 ({srclang})"
+    return best, srclang, label
+
+
+def _fetch_yt_dlp_subtitles(
+    url: str,
+    *,
+    proxy: str = "",
+    timeout: int = 30,
+) -> tuple[bytes, str, str, str] | None:
+    """Best-effort download of public manual/readable subtitles via yt-dlp (.vtt/.srt).
+    Returns (raw_bytes, filename, srclang, label) or None. Never raises on failure.
+    """
+    base_cmd = _yt_dlp_command()
+    if not base_cmd:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="ll-ytdlp-sub-") as sub_tmp:
+            sub_dir = Path(sub_tmp)
+            out_tmpl = str(sub_dir / "sub.%(ext)s")
+            cmd = [
+                *base_cmd,
+                "--skip-download",
+                "--no-playlist",
+                "--no-warnings",
+                "--write-subs",
+                "--sub-langs",
+                "zh-Hans,zh-CN,zh,zh-Hant,zh-TW,zh-HK,en.*",
+                "--sub-format",
+                "vtt/srt/best",
+                "-o",
+                out_tmpl,
+            ]
+            if proxy:
+                cmd.extend(["--proxy", proxy])
+            cmd.append(url)
+            subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            picked = _pick_best_subtitle_file(sub_dir)
+            if not picked:
+                return None
+            sub_path, srclang, label = picked
+            return sub_path.read_bytes(), sub_path.name, srclang, label
+    except Exception:
+        return None
+
+
+def is_dash_url(url: str) -> bool:
+    parsed = urllib.parse.urlsplit((url or "").strip())
+    if parsed.scheme not in ("http", "https"):
+        return False
+    return Path(parsed.path).suffix.lower() in DASH_EXTS
+
+
+def _normalize_candidate_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit((url or "").strip())
+    return urllib.parse.urlunsplit((
+        parsed.scheme.lower(),
+        parsed.netloc.lower(),
+        parsed.path,
+        parsed.query,
+        "",
+    ))
+
+
+def rank_media_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate and sort media candidates by credibility (non-ad > source tier > format)."""
+    source_tier_scores = {
+        "direct_url": 95,
+        "html5_tag": 90,
+        "og_meta": 84,
+        "audio_link": 80,
+        "iframe": 76,
+        "sniffed": 72,
+        "regex": 64,
+    }
+    source_hint_labels = {
+        "direct_url": "直链",
+        "html5_tag": "页面媒体",
+        "og_meta": "页面元数据",
+        "audio_link": "音频链接",
+        "iframe": "内嵌播放器",
+        "sniffed": "动态嗅探",
+        "regex": "脚本解析",
+    }
+    deduped: dict[str, dict[str, Any]] = {}
+    order_idx = 0
+    for raw in candidates:
+        u = str(raw.get("url") or "").strip()
+        if not u:
+            continue
+        norm = _normalize_candidate_url(u)
+        item = dict(raw)
+        is_ad = bool(_AD_OR_TRACKER_URL_RE.search(u))
+        origin = str(item.get("_origin") or "html5_tag")
+        score = source_tier_scores.get(origin, 70)
+        st = str(item.get("streamType") or "direct")
+        if st in ("direct", "hls", "dash"):
+            score += 4
+        if is_ad:
+            score -= 55
+        if not item.get("sourceHint"):
+            item["sourceHint"] = "疑似片段" if is_ad else source_hint_labels.get(origin, "页面媒体")
+        item["confidence"] = max(5, min(100, score))
+        item["_rank"] = (0 if is_ad else 1, item["confidence"], -order_idx)
+        order_idx += 1
+        prev = deduped.get(norm)
+        if prev is None or item["_rank"] > prev["_rank"]:
+            deduped[norm] = item
+
+    ranked = sorted(deduped.values(), key=lambda x: x["_rank"], reverse=True)
+    for item in ranked:
+        item.pop("_rank", None)
+        item.pop("_origin", None)
+    return ranked
+
+
 def is_direct_image_url(url: str) -> bool:
     parsed = urllib.parse.urlsplit((url or "").strip())
     if parsed.scheme not in ("http", "https"):
@@ -482,6 +699,7 @@ def is_generic_direct_media_url(url: str) -> bool:
         or is_direct_audio_url(url)
         or is_direct_image_url(url)
         or is_hls_url(url)
+        or is_dash_url(url)
     )
 
 
@@ -493,6 +711,8 @@ def _guess_kind_from_mime(mime: str) -> tuple[str | None, str]:
         return "audio", "direct"
     if m in ("application/vnd.apple.mpegurl", "application/x-mpegurl"):
         return "video", "hls"
+    if m == "application/dash+xml":
+        return "video", "dash"
     if m.startswith("video/"):
         return "video", "direct"
     return None, "direct"
@@ -610,6 +830,8 @@ def _sniff_media_with_playwright(
         if not kind:
             if is_hls_url(clean):
                 kind, stream_type = "video", "hls"
+            elif is_dash_url(clean):
+                kind, stream_type = "video", "dash"
             elif is_direct_video_url(clean):
                 kind, stream_type = "video", "direct"
             elif is_direct_audio_url(clean):
@@ -617,7 +839,9 @@ def _sniff_media_with_playwright(
         if not kind or kind == "image":
             return
         seen.add(clean)
-        ext = Path(urllib.parse.urlsplit(clean).path).suffix.lower() or (".m3u8" if stream_type == "hls" else ".mp4" if kind == "video" else ".mp3")
+        ext = Path(urllib.parse.urlsplit(clean).path).suffix.lower() or (
+            ".m3u8" if stream_type == "hls" else ".mpd" if stream_type == "dash" else ".mp4" if kind == "video" else ".mp3"
+        )
         headers_clean: dict[str, str] = {}
         if req_headers:
             for k, v in req_headers.items():
@@ -842,17 +1066,22 @@ def inspect_media_url(
             "reason": f"已识别为音频直链（{ext.lstrip('.').upper()}）",
         }
 
-    if ext in DIRECT_VIDEO_EXTS or ext in HLS_EXTS:
-        stream_type = "hls" if ext in HLS_EXTS else "direct"
+    if ext in DIRECT_VIDEO_EXTS or ext in HLS_EXTS or ext in DASH_EXTS:
+        stream_type = "hls" if ext in HLS_EXTS else ("dash" if ext in DASH_EXTS else "direct")
         name = _url_filename(cleaned, "在线视频")
-        mime = "application/vnd.apple.mpegurl" if stream_type == "hls" else (mimetypes.guess_type(name)[0] or "video/mp4")
+        mime = (
+            "application/vnd.apple.mpegurl" if stream_type == "hls"
+            else ("application/dash+xml" if stream_type == "dash" else (mimetypes.guess_type(name)[0] or "video/mp4"))
+        )
         cand = {
             "kind": "video",
             "url": cleaned,
             "mime": mime,
             "ext": ext,
-            "label": f"{'HLS 流媒体' if stream_type == 'hls' else '直链视频'} ({ext.lstrip('.').upper()})",
+            "label": f"{'HLS 流媒体' if stream_type == 'hls' else 'DASH 流媒体' if stream_type == 'dash' else '直链视频'} ({ext.lstrip('.').upper()})",
             "streamType": stream_type,
+            "sourceHint": "直链",
+            "confidence": 98,
         }
         return {
             "url": cleaned,
@@ -864,7 +1093,7 @@ def inspect_media_url(
             "candidates": [cand],
             "videoProbe": _build_simple_video_probe(cleaned, name, [cand], platform=stream_type),
             "canHostLocally": True if (stream_type == "direct" or has_ffmpeg()) else False,
-            "reason": f"已识别为{'HLS 视频流（.m3u8）' if stream_type == 'hls' else '视频直链'}",
+            "reason": f"已识别为{'HLS 视频流（.m3u8）' if stream_type == 'hls' else 'DASH 视频流（.mpd）' if stream_type == 'dash' else '视频直链'}",
         }
 
     # Tier 1b: HEAD / Range GET Content-Type detection (for extensionless CDN URLs)
@@ -922,15 +1151,25 @@ def inspect_media_url(
     visited_pages: set[str] = {final_url}
     iframe_fetches = 0
 
-    def _add_cand(kind: str, raw_u: str, base_u: str, mime: str = "", label: str = "") -> None:
+    def _add_cand(
+        kind: str,
+        raw_u: str,
+        base_u: str,
+        mime: str = "",
+        label: str = "",
+        origin: str = "html5_tag",
+    ) -> None:
         if not raw_u or raw_u.startswith(("blob:", "data:", "javascript:")):
             return
         abs_u = urllib.parse.urljoin(base_u, raw_u.strip())
-        if abs_u in seen_cands:
+        norm_u = _normalize_candidate_url(abs_u)
+        if norm_u in seen_cands:
             return
-        seen_cands.add(abs_u)
-        st = "hls" if is_hls_url(abs_u) else "direct"
-        c_ext = Path(urllib.parse.urlsplit(abs_u).path).suffix.lower() or (".m3u8" if st == "hls" else ".mp4" if kind == "video" else ".mp3")
+        seen_cands.add(norm_u)
+        st = "hls" if is_hls_url(abs_u) else ("dash" if is_dash_url(abs_u) else "direct")
+        c_ext = Path(urllib.parse.urlsplit(abs_u).path).suffix.lower() or (
+            ".m3u8" if st == "hls" else ".mpd" if st == "dash" else ".mp4" if kind == "video" else ".mp3"
+        )
         item = {
             "kind": kind,
             "url": abs_u,
@@ -939,6 +1178,7 @@ def inspect_media_url(
             "label": label or f"页面{'视频' if kind == 'video' else '音频'} ({c_ext.lstrip('.').upper()})",
             "streamType": st,
             "referer": base_u,
+            "_origin": origin,
         }
         if kind == "video":
             video_cands.append(item)
@@ -949,6 +1189,7 @@ def inspect_media_url(
         nonlocal title, poster, plain_len, has_media_signals, iframe_fetches
         if not doc_html:
             return
+        tag_origin = "iframe" if depth > 0 else "html5_tag"
         soup = BeautifulSoup(doc_html, "html.parser")
         if depth == 0:
             og_title = soup.select_one('meta[property="og:title"]')
@@ -966,14 +1207,25 @@ def inspect_media_url(
             if not poster and v.get("poster"):
                 poster = urllib.parse.urljoin(doc_url, str(v["poster"]))
             if v.get("src"):
-                _add_cand("video", str(v["src"]), doc_url)
+                _add_cand("video", str(v["src"]), doc_url, origin=tag_origin)
             for s in v.select("source[src]"):
-                _add_cand("video", str(s["src"]), doc_url, str(s.get("type") or ""))
+                _add_cand("video", str(s["src"]), doc_url, str(s.get("type") or ""), origin=tag_origin)
         for a in soup.select("audio"):
+            a_title = str(a.get("title") or a.get("aria-label") or "").strip()
             if a.get("src"):
-                _add_cand("audio", str(a["src"]), doc_url)
+                _add_cand("audio", str(a["src"]), doc_url, label=a_title, origin=tag_origin)
             for s in a.select("source[src]"):
-                _add_cand("audio", str(s["src"]), doc_url, str(s.get("type") or ""))
+                _add_cand("audio", str(s["src"]), doc_url, str(s.get("type") or ""), label=a_title, origin=tag_origin)
+        # Recognize podcast / public audio links (<a href="...mp3|m4a|ogg|wav"> and <link type="audio/...">)
+        for link_el in soup.select("a[href]"):
+            href = str(link_el.get("href") or "").strip()
+            if href and is_direct_audio_url(urllib.parse.urljoin(doc_url, href)):
+                link_label = link_el.get_text(" ", strip=True)[:48]
+                _add_cand("audio", href, doc_url, label=link_label, origin="audio_link")
+        for link_el in soup.select('link[href][type^="audio/"]'):
+            href = str(link_el.get("href") or "").strip()
+            if href:
+                _add_cand("audio", href, doc_url, str(link_el.get("type") or ""), str(link_el.get("title") or "").strip(), origin="audio_link")
         for meta_sel, m_kind in (
             ('meta[property="og:video"]', "video"),
             ('meta[property="og:video:secure_url"]', "video"),
@@ -983,16 +1235,18 @@ def inspect_media_url(
         ):
             for tag in soup.select(meta_sel):
                 content = str(tag.get("content") or "").strip()
-                if content and (is_direct_video_url(content) or is_hls_url(content) or is_direct_audio_url(content)):
-                    _add_cand(m_kind, content, doc_url)
+                if content and (is_direct_video_url(content) or is_hls_url(content) or is_dash_url(content) or is_direct_audio_url(content)):
+                    _add_cand(m_kind, content, doc_url, origin="og_meta")
         for m in _M3U8_URL_RE.findall(doc_html):
-            _add_cand("video", m, doc_url, "application/vnd.apple.mpegurl", "页面 HLS 流 (M3U8)")
+            _add_cand("video", m, doc_url, "application/vnd.apple.mpegurl", "页面 HLS 流 (M3U8)", origin="regex")
+        for m in _MPD_URL_RE.findall(doc_html):
+            _add_cand("video", m, doc_url, "application/dash+xml", "页面 DASH 流 (MPD)", origin="regex")
         if depth > 0:
             for m in _DIRECT_MEDIA_URL_RE.findall(doc_html):
                 if is_direct_video_url(m):
-                    _add_cand("video", m, doc_url)
+                    _add_cand("video", m, doc_url, origin="iframe")
                 elif is_direct_audio_url(m):
-                    _add_cand("audio", m, doc_url)
+                    _add_cand("audio", m, doc_url, origin="iframe")
 
         sig, iframes = _detect_page_media_signals(soup, doc_html, doc_url)
         if sig:
@@ -1046,35 +1300,29 @@ def inspect_media_url(
                     protected_reason = reason
         return reachable
 
-    reachable_videos = _filter_reachable(video_cands) if video_cands else []
-    if reachable_videos:
-        plat = "hls" if reachable_videos[0]["streamType"] == "hls" else "html5"
+    reachable_videos = rank_media_candidates(_filter_reachable(video_cands)) if video_cands else []
+    reachable_audios = rank_media_candidates(_filter_reachable(audio_cands)) if audio_cands else []
+    if reachable_videos or reachable_audios:
+        all_reachable = rank_media_candidates([*reachable_videos, *reachable_audios])
+        primary = all_reachable[0]
+        primary_kind = primary["kind"]
+        plat = primary["streamType"] if primary["streamType"] in ("hls", "dash") else "html5"
+        video_only = [c for c in all_reachable if c["kind"] == "video"]
         return {
             "url": cleaned,
             "finalUrl": final_url,
-            "kind": "video",
+            "kind": primary_kind,
             "title": title,
             "platform": plat,
-            "mime": reachable_videos[0].get("mime") or "video/mp4",
-            "candidates": reachable_videos,
-            "videoProbe": _build_simple_video_probe(final_url, title, reachable_videos, poster=poster, platform=plat),
-            "canHostLocally": True if (plat != "hls" or has_ffmpeg()) else False,
-            "reason": f"已在页面中探测到 {len(reachable_videos)} 个可用视频源",
-        }
-
-    reachable_audios = _filter_reachable(audio_cands) if audio_cands else []
-    if reachable_audios:
-        return {
-            "url": cleaned,
-            "finalUrl": final_url,
-            "kind": "audio",
-            "title": title,
-            "platform": "html5",
-            "mime": reachable_audios[0].get("mime") or "audio/mpeg",
-            "candidates": reachable_audios,
-            "videoProbe": None,
-            "canHostLocally": True,
-            "reason": f"已在页面中探测到 {len(reachable_audios)} 个可用音频源",
+            "mime": primary.get("mime") or ("video/mp4" if primary_kind == "video" else "audio/mpeg"),
+            "candidates": all_reachable,
+            "videoProbe": _build_simple_video_probe(final_url, title, video_only, poster=poster, platform=plat) if primary_kind == "video" else None,
+            "canHostLocally": True if (plat not in ("hls", "dash") or has_ffmpeg()) else False,
+            "reason": (
+                f"已在页面中探测到 {len(all_reachable)} 条可用媒体流"
+                if len(all_reachable) > 1
+                else f"已在页面中探测到 1 个可用{'视频' if primary_kind == 'video' else '音频'}源"
+            ),
         }
 
     # Tier 3: Playwright dynamic network sniffing (sparse text OR page media signals)
@@ -1083,10 +1331,12 @@ def inspect_media_url(
         if sn_title and title == cleaned:
             title = sn_title
         if sniffed:
-            reachable_sniffed = _filter_reachable(sniffed)
+            for item in sniffed:
+                item.setdefault("_origin", "sniffed")
+            reachable_sniffed = rank_media_candidates(_filter_reachable(sniffed))
             if reachable_sniffed:
                 first_kind = reachable_sniffed[0]["kind"]
-                plat = "hls" if reachable_sniffed[0]["streamType"] == "hls" else "html5"
+                plat = reachable_sniffed[0]["streamType"] if reachable_sniffed[0]["streamType"] in ("hls", "dash") else "html5"
                 return {
                     "url": cleaned,
                     "finalUrl": sn_final or final_url,
@@ -1097,7 +1347,7 @@ def inspect_media_url(
                     "candidates": reachable_sniffed,
                     "videoProbe": _build_simple_video_probe(sn_final or final_url, title, [c for c in reachable_sniffed if c["kind"] == "video"], platform=plat)
                     if first_kind == "video" else None,
-                    "canHostLocally": True if (plat != "hls" or has_ffmpeg()) else False,
+                    "canHostLocally": True if (plat not in ("hls", "dash") or has_ffmpeg()) else False,
                     "reason": f"通过无头浏览器网络嗅探发现 {len(reachable_sniffed)} 个可用媒体流",
                 }
 
@@ -1349,12 +1599,20 @@ class GenericMediaImporter:
             raise ValueError("未在该链接中检测到可下载的视频、音频或图片")
 
         chosen = candidates[0]
+        wanted_stream = (getattr(self.source, "selectedStreamUrl", "") or "").strip()
         wanted_qn = (self.source.videoQuality or "").strip()
-        if wanted_qn:
+        if wanted_stream:
+            norm_wanted = _normalize_candidate_url(wanted_stream)
+            for cand in candidates:
+                if _normalize_candidate_url(str(cand.get("url") or "")) == norm_wanted:
+                    chosen = cand
+                    break
+        elif wanted_qn:
             for cand in candidates:
                 if str(cand.get("qn") or "") == wanted_qn:
                     chosen = cand
                     break
+        kind = str(chosen.get("kind") or kind)
         media_url = str(chosen.get("url") or url)
         stream_type = str(chosen.get("streamType") or "direct")
         referer = str(chosen.get("referer") or info.get("finalUrl") or url)
@@ -1499,5 +1757,25 @@ class GenericMediaImporter:
                 "order": 1,
             },
         )
+        # Best-effort public subtitle auto-fetch & attachment for yt-dlp video imports
+        subtitle_attached = False
+        if stream_type == "ytdlp" and kind == "video":
+            try:
+                sub_data = _fetch_yt_dlp_subtitles(media_url, proxy=self.source.proxy)
+                if sub_data is not None:
+                    sub_bytes, sub_name, sub_lang, sub_label = sub_data
+                    from .chapters import Chapters
+                    Chapters(self.store, self.output_root).set_chapter_subtitles(
+                        self.source.id,
+                        page_id,
+                        content=sub_bytes,
+                        filename=sub_name,
+                        label=sub_label,
+                        srclang=sub_lang,
+                    )
+                    subtitle_attached = True
+            except Exception:
+                subtitle_attached = False
+
         self._set_status("running", "媒体导入完成", 95)
-        return {"pages": 1, "assets": 1, "title": title, "kind": kind}
+        return {"pages": 1, "assets": 1, "title": title, "kind": kind, "subtitleAttached": subtitle_attached}

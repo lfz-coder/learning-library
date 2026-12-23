@@ -53,7 +53,7 @@ export interface RenderPageOptions {
 export interface SniffedMediaItem {
   url: string
   kind: 'video' | 'audio'
-  streamType: 'direct' | 'hls'
+  streamType: 'direct' | 'hls' | 'dash'
   referer?: string
   userAgent?: string
 }
@@ -78,6 +78,15 @@ export interface DownloadAndMuxOptions {
 export interface DownloadHlsOptions {
   taskId: string
   playlistUrl: string
+  destRelPath: string
+  headers?: Record<string, string>
+  referer?: string
+  title?: string
+}
+
+export interface DownloadDashOptions {
+  taskId: string
+  manifestUrl: string
   destRelPath: string
   headers?: Record<string, string>
   referer?: string
@@ -122,6 +131,7 @@ export interface WebScraperBridge {
   renderPage(options: RenderPageOptions): Promise<RenderPageResult>
   downloadAndMuxMedia(options: DownloadAndMuxOptions): Promise<DownloadAndMuxResult>
   downloadHlsToMp4?(options: DownloadHlsOptions): Promise<DownloadAndMuxResult>
+  downloadDashToMp4?(options: DownloadDashOptions): Promise<DownloadAndMuxResult>
   extractVideoPoster?(options: ExtractVideoPosterOptions): Promise<ExtractVideoPosterResult>
   cancelTask(options: { taskId: string }): Promise<{ cancelled: boolean }>
   startForeground(options: { title: string; message: string; progress?: number }): Promise<void>
@@ -138,6 +148,7 @@ interface WebScraperNativePlugin {
   renderPage(options: RenderPageOptions): Promise<RenderPageResult>
   downloadAndMuxMedia(options: DownloadAndMuxOptions): Promise<DownloadAndMuxResult>
   downloadHlsToMp4(options: DownloadHlsOptions): Promise<DownloadAndMuxResult>
+  downloadDashToMp4(options: DownloadDashOptions): Promise<DownloadAndMuxResult>
   extractVideoPoster(options: ExtractVideoPosterOptions): Promise<ExtractVideoPosterResult>
   cancelTask(options: { taskId: string }): Promise<{ cancelled: boolean }>
   startForeground(options: { title: string; message: string; progress?: number }): Promise<void>
@@ -168,6 +179,7 @@ export function createCapacitorWebScraper(): WebScraperBridge {
     renderPage: (options) => nativePlugin.renderPage(options),
     downloadAndMuxMedia: (options) => nativePlugin.downloadAndMuxMedia(options),
     downloadHlsToMp4: (options) => nativePlugin.downloadHlsToMp4(options),
+    downloadDashToMp4: (options) => nativePlugin.downloadDashToMp4(options),
     extractVideoPoster: (options) => nativePlugin.extractVideoPoster(options),
     cancelTask: (options) => nativePlugin.cancelTask(options),
     startForeground: (options) => nativePlugin.startForeground(options),
