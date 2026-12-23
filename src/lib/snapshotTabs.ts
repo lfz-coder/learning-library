@@ -2,6 +2,38 @@
 // and automatically unifies any repeating multi-variant tab family (e.g., frameworks, languages, OS, package managers).
 import { variantStorageKey } from './frameworkScope'
 
+const KNOWN_FRAMEWORK_LABELS = new Set([
+  'pytorch',
+  'tensorflow',
+  'jax',
+  'mxnet',
+  'paddle',
+  'paddlepaddle',
+  'mindspore',
+  'keras',
+  'flax',
+  'onnx',
+  'caffe',
+  'chainer',
+  'theano',
+])
+
+export function isSingleFrameworkTabset(el: Element, tabNames: string[]): boolean {
+  if (tabNames.length < 2) return false
+  const group = (el.getAttribute('data-group') ?? '').trim().toLowerCase()
+  if (group === 'framework') return true
+  const contentGroup = (el.querySelector(':scope > .tab-content')?.getAttribute('data-group') ?? '').trim().toLowerCase()
+  if (contentGroup === 'framework') return true
+  let matched = 0
+  for (const name of tabNames) {
+    if (KNOWN_FRAMEWORK_LABELS.has(name.trim().toLowerCase())) {
+      matched += 1
+      if (matched >= 2) return true
+    }
+  }
+  return false
+}
+
 export class SnapshotTabs {
   private readonly sets: Array<{
     el: HTMLElement
@@ -42,18 +74,33 @@ export class SnapshotTabs {
     }
 
     // Automatically detect any repeating tab family (labels appearing in >= 2 tabsets) — zero hardcoding!
+    // Fallback: when a chapter only has 1 multi-tab .panel-tabset belonging to a framework switcher group
+    // (e.g., data-group="framework" or >= 2 known framework labels), unify it into the top framework bar
+    // with seamless styling so single-tabset chapters match multi-tabset chapters without catching ordinary tabs.
     const recurring = labelOrder.filter(name => (labelCounts.get(name) ?? 0) >= 2)
-    const familySet = new Set(recurring.length >= 2 ? recurring : [])
+    const multiTabEntries = rawEntries.filter(raw => raw.tabs.length >= 2)
+    let family: string[] = recurring.length >= 2 ? recurring : []
+    if (!family.length && multiTabEntries.length === 1) {
+      const single = multiTabEntries[0]
+      const names = single.tabs.map(t => t.name)
+      if (isSingleFrameworkTabset(single.el, names)) {
+        family = names
+      }
+    }
+    const familySet = new Set(family)
 
     for (const raw of rawEntries) {
       const isVariant = familySet.size > 0 && raw.tabs.some(t => familySet.has(t.name))
       this.sets.push({ el: raw.el, isVariant, tabs: raw.tabs, activeName: raw.chosenName })
     }
 
-    if (recurring.length >= 2) {
-      this.frameworkOptions.push(...recurring)
-      this.storageKey = variantStorageKey(recurring)
-      const saved = localStorage.getItem(this.storageKey) || localStorage.getItem('learning-library:tab:framework')
+    if (family.length >= 2) {
+      this.frameworkOptions.push(...family)
+      this.storageKey = variantStorageKey(family)
+      const saved =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem(this.storageKey) || localStorage.getItem('learning-library:tab:framework')
+          : null
       this.activeFramework =
         (saved && this.frameworkOptions.includes(saved) ? saved : this.frameworkOptions[0]) || ''
       for (const s of this.sets) {
@@ -89,7 +136,9 @@ export class SnapshotTabs {
 
   setFramework(name: string) {
     this.activeFramework = name
-    localStorage.setItem(this.storageKey, name)
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(this.storageKey, name)
+    }
     for (const s of this.sets) {
       if (!s.isVariant) continue
       const match = s.tabs.find(t => t.name === name)

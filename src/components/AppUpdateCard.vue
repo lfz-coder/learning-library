@@ -52,8 +52,8 @@ onMounted(async () => {
   } catch {
     appInfo.value = {
       applicationId: 'com.lfzcoder.learninglibrary',
-      versionName: '0.8.0',
-      versionCode: 12,
+      versionName: '0.8.1',
+      versionCode: 13,
       canRequestPackageInstalls: false,
     }
   }
@@ -183,7 +183,7 @@ async function handleCleanupCache() {
     <div class="storage-card-header">
       <span class="storage-card-title">版本与更新</span>
       <span class="storage-mode-pill" data-mode="directory" data-testid="app-version-pill">
-        v{{ appInfo?.versionName || '0.8.0' }} ({{ appInfo?.versionCode || 12 }})
+        v{{ appInfo?.versionName || '0.8.1' }} ({{ appInfo?.versionCode || 13 }})
       </span>
     </div>
 

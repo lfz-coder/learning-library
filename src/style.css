@@ -2425,7 +2425,8 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   box-shadow: none;
   overflow: visible;
 }
-.snapshot .panel-tabset.framework-seamless > .nav-tabs { display: none; }
+.snapshot .panel-tabset.framework-seamless > .nav-tabs,
+.snapshot .panel-tabset.framework-seamless > [role="tablist"] { display: none; }
 .snapshot .panel-tabset.framework-seamless > .tab-content { padding: 0; }
 .snapshot .panel-tabset .nav-tabs {
   margin: 0;
@@ -2435,8 +2436,8 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   gap: 4px;
 }
 .snapshot .panel-tabset .tab-content { padding: 14px 16px; }
-.snapshot .panel-tabset .tab-pane > :first-child { margin-top: 0; }
-.snapshot .panel-tabset .tab-pane > :last-child { margin-bottom: 0; }
+.snapshot .panel-tabset:not(.framework-seamless) .tab-pane > :first-child { margin-top: 0; }
+.snapshot .panel-tabset:not(.framework-seamless) .tab-pane > :last-child { margin-bottom: 0; }
 
 /* Callouts & Admonitions */
 .snapshot .callout, .snapshot .admonition {
