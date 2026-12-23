@@ -393,17 +393,17 @@ export class MobileImportQueue {
     } catch (err) {
       const isCancel = err instanceof TaskCancelledError || ctrl.cancelled
       if (isCancel) {
-        await this.rollbackUncommitted(source.id, writtenFiles, committedPageIds)
+        await this.rollbackUncommitted(writtenFiles)
         this.updateTask(taskId, {
           status: 'cancelled',
           finishedAt: utcNow(),
-          message: '导入已取消，已清理临时文件',
+          message: '导入已取消，已提交的章节已保留',
           error: undefined,
           actionHint: undefined,
         })
       } else {
         this.metricsCounters.errors++
-        await this.rollbackUncommitted(source.id, writtenFiles, committedPageIds)
+        await this.rollbackUncommitted(writtenFiles)
         const msg = err instanceof Error ? err.message : '导入失败'
         this.updateTask(taskId, {
           status: 'failed',
@@ -459,30 +459,14 @@ export class MobileImportQueue {
     }
   }
 
-  private async rollbackUncommitted(sourceId: string, writtenFiles: string[], pageIds: string[]): Promise<void> {
+  private async rollbackUncommitted(writtenFiles: string[]): Promise<void> {
+    // A committed chapter owns its files. Only the current unpublished
+    // generation is eligible for rollback.
     for (let i = writtenFiles.length - 1; i >= 0; i--) {
       try {
         await this.fs.deletePath(writtenFiles[i])
       } catch {
         /* best-effort */
-      }
-    }
-    if (pageIds.length) {
-      for (const pageId of pageIds) {
-        try {
-          await this.db.run('DELETE FROM imported_pages WHERE source_id = ? AND id = ?', [sourceId, pageId])
-          await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
-          const docRows = await this.db.query<{ rowid_id: number }>(
-            'SELECT rowid_id FROM search_docs WHERE doc_key = ?',
-            [`chapter:${sourceId}:${pageId}`],
-          )
-          for (const r of docRows) {
-            await this.db.run('DELETE FROM search_fts WHERE rowid = ?', [Number(r.rowid_id)])
-          }
-          await this.db.run('DELETE FROM search_docs WHERE doc_key = ?', [`chapter:${sourceId}:${pageId}`])
-        } catch {
-          /* best-effort */
-        }
       }
     }
   }
@@ -635,7 +619,7 @@ export class MobileImportQueue {
       }
 
       const streams = selectStreamsFromPlayurl(dashData, durlData, resolvedTargetQn)
-      const videoRel = `assets/bili-${shortHash(`${ep.id}:${epCid}:${streams.actualQn}`)}.mp4`
+      const videoRel = `assets/bili-${taskId}-${shortHash(`${ep.id}:${epCid}:${streams.actualQn}`)}.mp4`
       const destRelPath = `${source.id}/${videoRel}`
 
       this.updateTask(taskId, {
@@ -675,12 +659,13 @@ export class MobileImportQueue {
         writtenFiles,
       })
       const posterAttr = publicPosterUrl ? ` poster="${escapeAttr(publicPosterUrl)}"` : ''
+      const subtitlePaths: string[] = []
       const trackTags: string[] = []
       const now = utcNow()
 
       for (let tIdx = 0; tIdx < subtitleTracks.length; tIdx++) {
         const tr = subtitleTracks[tIdx]
-        const subRel = `assets/sub-${shortHash(`${ep.id}:${tr.srclang}:${tIdx}`)}.vtt`
+        const subRel = `assets/sub-${taskId}-${shortHash(`${ep.id}:${tr.srclang}:${tIdx}`)}.vtt`
         const subFullRel = `${source.id}/${subRel}`
         await this.fs.writeText(subFullRel, tr.vtt)
         writtenFiles.push(subFullRel)
@@ -690,11 +675,7 @@ export class MobileImportQueue {
         trackTags.push(
           `<track kind="subtitles" src="${escapeAttr(publicSubUrl)}" srclang="${escapeAttr(tr.srclang)}" label="${escapeAttr(tr.label)}"${defAttr} />`,
         )
-        await this.db.run(
-          `INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [source.id, pageId, subRel, tr.label, tr.srclang, JSON.stringify(tr.cues), now],
-        )
+        subtitlePaths.push(subRel)
       }
 
       const chapterHtml = [
@@ -711,25 +692,37 @@ export class MobileImportQueue {
         .filter(Boolean)
         .join('\n')
 
-      const localPath = `pages/${pageId}.html`
+      const localPath = `pages/${pageId}-${taskId}.html`
       const pageFullRel = `${source.id}/${localPath}`
       await this.fs.writeText(pageFullRel, chapterHtml)
       writtenFiles.push(pageFullRel)
 
-      await this.db.run(
-        `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
-         VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, ?, ?)`,
-        [source.id, pageId, ep.title, pageId, ep.url, localPath, baseOrder + i + 1, now],
-      )
-      await indexChapter(this.db, {
-        sourceId: source.id,
-        pageId,
-        title: ep.title,
-        html: chapterHtml,
-        pageType: 'article',
-        edited: false,
-        now,
+      await this.db.transaction(async (tx = this.db) => {
+        await tx.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [source.id, pageId])
+        for (const [i, subRel] of subtitlePaths.entries()) {
+          const tr = subtitleTracks[i]
+          await tx.run(
+            `INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [source.id, pageId, subRel, tr.label, tr.srclang, JSON.stringify(tr.cues), now],
+          )
+        }
+        await tx.run(
+          `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
+           VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, ?, ?)`,
+          [source.id, pageId, ep.title, pageId, ep.url, localPath, baseOrder + i + 1, now],
+        )
+        await indexChapter(tx, {
+          sourceId: source.id,
+          pageId,
+          title: ep.title,
+          html: chapterHtml,
+          pageType: 'article',
+          edited: false,
+          now,
+        })
       })
+      writtenFiles.length = 0
       committedPageIds.push(pageId)
       this.metricsCounters.pages++
     }
@@ -751,7 +744,7 @@ export class MobileImportQueue {
     const videoUrl = chosen?.src || url
     const title = source.name || probe.title || '在线视频'
     const pageId = `vid-${shortHash(url)}`
-    const videoRel = `assets/vid-${shortHash(videoUrl)}.mp4`
+    const videoRel = `assets/vid-${taskId}-${shortHash(videoUrl)}.mp4`
     const destRelPath = `${source.id}/${videoRel}`
 
     writtenFiles.push(destRelPath)
@@ -780,25 +773,28 @@ export class MobileImportQueue {
       `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicVideoUrl)}"${posterAttr}><source src="${escapeAttr(publicVideoUrl)}" type="video/mp4" /></video>`,
     ].join('\n')
 
-    const localPath = `pages/${pageId}.html`
+    const localPath = `pages/${pageId}-${taskId}.html`
     await this.fs.writeText(`${source.id}/${localPath}`, html)
     writtenFiles.push(`${source.id}/${localPath}`)
 
     const now = utcNow()
-    await this.db.run(
-      `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
-       VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
-      [source.id, pageId, title, pageId, url, localPath, now],
-    )
-    await indexChapter(this.db, {
-      sourceId: source.id,
-      pageId,
-      title,
-      html,
-      pageType: 'article',
-      edited: false,
-      now,
+    await this.db.transaction(async (tx = this.db) => {
+      await tx.run(
+        `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
+         VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
+        [source.id, pageId, title, pageId, url, localPath, now],
+      )
+      await indexChapter(tx, {
+        sourceId: source.id,
+        pageId,
+        title,
+        html,
+        pageType: 'article',
+        edited: false,
+        now,
+      })
     })
+    writtenFiles.length = 0
     committedPageIds.push(pageId)
     this.metricsCounters.pages++
   }
@@ -879,7 +875,7 @@ export class MobileImportQueue {
     const pathPart = url.split('?')[0].split('#')[0]
     const dot = pathPart.lastIndexOf('.')
     const ext = dot >= 0 ? pathPart.slice(dot).toLowerCase() : (kind === 'audio' ? '.mp3' : '.png')
-    const assetRel = `assets/media-${shortHash(url)}${ext}`
+    const assetRel = `assets/media-${taskId}-${shortHash(url)}${ext}`
     const destRelPath = `${source.id}/${assetRel}`
     writtenFiles.push(destRelPath)
 
@@ -911,25 +907,28 @@ export class MobileImportQueue {
     ].join('\n')
 
     const pageId = `${kind}-${shortHash(url)}`
-    const localPath = `pages/${pageId}.html`
+    const localPath = `pages/${pageId}-${taskId}.html`
     await this.fs.writeText(`${source.id}/${localPath}`, html)
     writtenFiles.push(`${source.id}/${localPath}`)
 
     const now = utcNow()
-    await this.db.run(
-      `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
-       VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
-      [source.id, pageId, title, pageId, url, localPath, now],
-    )
-    await indexChapter(this.db, {
-      sourceId: source.id,
-      pageId,
-      title,
-      html,
-      pageType: 'article',
-      edited: false,
-      now,
+    await this.db.transaction(async (tx = this.db) => {
+      await tx.run(
+        `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
+         VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
+        [source.id, pageId, title, pageId, url, localPath, now],
+      )
+      await indexChapter(tx, {
+        sourceId: source.id,
+        pageId,
+        title,
+        html,
+        pageType: 'article',
+        edited: false,
+        now,
+      })
     })
+    writtenFiles.length = 0
     committedPageIds.push(pageId)
     this.metricsCounters.pages++
   }
@@ -1020,27 +1019,30 @@ export class MobileImportQueue {
     this.assertNotCancelled(ctrl)
 
     const pageId = `web-${shortHash(finalUrl)}`
-    const localPath = `pages/${pageId}.html`
+    const localPath = `pages/${pageId}-${taskId}.html`
     const pageFullRel = `${source.id}/${localPath}`
     await this.fs.writeText(pageFullRel, finalHtml)
     writtenFiles.push(pageFullRel)
 
     const now = utcNow()
     const pageTitle = extracted.title || source.name || finalUrl
-    await this.db.run(
-      `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
-       VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
-      [source.id, pageId, pageTitle, pageId, finalUrl, localPath, now],
-    )
-    await indexChapter(this.db, {
-      sourceId: source.id,
-      pageId,
-      title: pageTitle,
-      html: finalHtml,
-      pageType: 'article',
-      edited: false,
-      now,
+    await this.db.transaction(async (tx = this.db) => {
+      await tx.run(
+        `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
+         VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
+        [source.id, pageId, pageTitle, pageId, finalUrl, localPath, now],
+      )
+      await indexChapter(tx, {
+        sourceId: source.id,
+        pageId,
+        title: pageTitle,
+        html: finalHtml,
+        pageType: 'article',
+        edited: false,
+        now,
+      })
     })
+    writtenFiles.length = 0
     committedPageIds.push(pageId)
     this.metricsCounters.pages++
   }

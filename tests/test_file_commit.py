@@ -66,7 +66,9 @@ class RecoveryTest(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix', 'requires SIGKILL')
     def test_kill_before_commit(self):
         self.crash('before')
+        self.assertTrue(list(self.root.glob('.ll-stage-*')))
         self.check(False)
+        self.assertFalse(list(self.root.glob('.ll-stage-*')))
 
     @unittest.skipUnless(os.name == 'posix', 'requires SIGKILL')
     def test_kill_after_commit_and_during_recovery(self):
@@ -103,3 +105,39 @@ class RecoveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore_backup_zip(self.store, self.root, archive)
         self.check(False)
+
+    def test_sweep_ignores_live_unknown_and_other_databases(self):
+        import concurrent.futures
+        from server.file_commit import stage_prefix
+        unknown = self.root / (stage_prefix(self.store) + 'unknown')
+        unknown.mkdir()
+        (unknown / 'keep').touch()
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            with file_commit(self.store, self.root, [(self.root / 'new', 'a')]):
+                stage = next(self.root.glob(stage_prefix(self.store) + '*/0'))
+                TaskStore(self.root / 'other')
+                future = pool.submit(TaskStore, self.db)
+                with self.assertRaises(TimeoutError):
+                    future.result(timeout=.1)
+                self.assertTrue(stage.is_file())
+            future.result(timeout=5)
+        TaskStore(self.db)
+        self.assertTrue((unknown / 'keep').exists())
+        self.assertFalse(stage.exists())
+        self.assertEqual((self.root / 'a').read_bytes(), b'new')
+
+    def test_rename_does_not_need_a_second_copy(self):
+        from server.file_commit import publish, digest
+        stage = self.root / 'new'
+        checksum = digest(stage)
+        with patch('server.file_commit.shutil.copyfile', side_effect=AssertionError):
+            publish(stage, self.root / 'a', checksum)
+            publish(stage, self.root / 'a', checksum)
+        self.assertEqual((self.root / 'a').read_bytes(), b'new')
+
+    def test_crawler_flush_failure_preserves_snapshot(self):
+        from server.snapshot_files import publish
+        with patch('server.snapshot_files.flush', side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                publish(self.root / 'a', b'replacement')
+        self.assertEqual((self.root / 'a').read_bytes(), b'old')

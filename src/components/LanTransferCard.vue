@@ -152,7 +152,7 @@ async function handlePullSource(src: LanDesktopSource) {
       `已同步「${summary.sourceName}」到手机（${summary.pagesImported} 章节、${summary.assetsImported} 媒体资源）`,
       'success',
     )
-    showToast(`已拉取「${summary.sourceName}」`, 'success')
+    showToast(summary.duplicate ? '相同版本已接收，保留本地更改' : `已拉取「${summary.sourceName}」`, 'success')
     playUiSound('chime')
   } catch (err) {
     const msg = err instanceof Error ? err.message : '拉取资料失败'
@@ -193,7 +193,7 @@ async function handlePushSource() {
       `已上传「${summary.sourceName}」到电脑（${summary.pagesImported} 章节、${summary.assetsImported} 资源）`,
       'success',
     )
-    showToast(`已上传「${summary.sourceName}」到电脑`, 'success')
+    showToast(summary.duplicate ? '电脑已接收相同版本，保留本地更改' : `已上传「${summary.sourceName}」到电脑`, 'success')
     playUiSound('chime')
   } catch (err) {
     const msg = err instanceof Error ? err.message : '上传资料到电脑失败'

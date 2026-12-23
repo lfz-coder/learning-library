@@ -92,9 +92,9 @@ export async function shareExportedFile(payload: {
   }
 
   // Clean up previous stale exports before writing the new one
-  await cleanupExportCache(5 * 60 * 1000)
+  await cleanupExportCache(24 * 60 * 60 * 1000)
 
-  const relPath = `${EXPORT_CACHE_DIR}/${filename}`
+  const relPath = `${EXPORT_CACHE_DIR}/${crypto.randomUUID()}-${filename}`
   if (payload.bytes) {
     await writeCacheBytes(relPath, payload.bytes)
   } else {
@@ -107,6 +107,12 @@ export async function shareExportedFile(payload: {
     })
   }
 
+  const expected = payload.bytes?.length ?? new TextEncoder().encode(payload.text ?? '').length
+  const stat = await Filesystem.stat({ path: relPath, directory: Directory.Cache })
+  if (stat.size !== expected) {
+    await Filesystem.deleteFile({ path: relPath, directory: Directory.Cache }).catch(() => {})
+    throw new Error('导出缓存不完整，未发送，请释放空间后重试')
+  }
   const { uri } = await Filesystem.getUri({
     path: relPath,
     directory: Directory.Cache,
@@ -120,18 +126,9 @@ export async function shareExportedFile(payload: {
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    // User dismissing the share sheet is not an error
-    if (!/cancel|abort|dismiss/i.test(msg)) {
-      await Filesystem.deleteFile({ path: relPath, directory: Directory.Cache }).catch(() => {})
-      throw err
-    }
-  }
-
-  // Schedule delayed cleanup so receiving apps finish reading the shared URI
-  if (typeof window !== 'undefined') {
-    window.setTimeout(() => {
-      void Filesystem.deleteFile({ path: relPath, directory: Directory.Cache }).catch(() => {})
-    }, 60_000)
+    await Filesystem.deleteFile({ path: relPath, directory: Directory.Cache }).catch(() => {})
+    if (/cancel|abort|dismiss/i.test(msg)) throw new Error('已取消分享，原资料已保留')
+    throw err
   }
 
   return { mode: 'share', filename }

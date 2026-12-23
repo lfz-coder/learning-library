@@ -28,12 +28,16 @@ public class LibraryFilesPlugin extends Plugin {
                     syncDir(stage.getParentFile());
                     syncDir(base);
                     result.put("checksum", LibraryFile.verify(stage, size, null));
+                    if (base.getUsableSpace() < 256 * 1024L)
+                        throw new IOException("空间不足，请释放其他文件占用的空间，保留应用数据后重试");
                     if (target.isDirectory()) throw new IOException("文件与目录冲突");
                     File ancestor = target.getParentFile();
                     while (!ancestor.exists()) ancestor = ancestor.getParentFile();
                     if (!ancestor.isDirectory()) throw new IOException("目录与文件冲突");
                 } else {
                     File parent = target.getParentFile();
+                    if (!parent.isDirectory() && base.getUsableSpace() < 65536L)
+                        throw new IOException("恢复空间不足，请保留应用数据，释放其他空间后重启");
                     if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("无法创建资料目录");
                     if (stage.exists()) {
                         LibraryFile.verify(stage, size, expected);

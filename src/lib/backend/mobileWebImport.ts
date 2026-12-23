@@ -221,7 +221,7 @@ export async function downloadAndRewriteArticleImages(params: {
     }
     try {
       const ext = guessImageExt(imgUrl)
-      const assetRel = `assets/img-${shortHash(imgUrl)}${ext}`
+      const assetRel = `assets/img-${params.taskId}-${shortHash(imgUrl)}${ext}`
       const destRelPath = `${params.sourceId}/${assetRel}`
       const res = await params.scraper.httpGet({
         url: imgUrl,

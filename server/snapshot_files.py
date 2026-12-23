@@ -1,7 +1,6 @@
 """Atomic writes and bounded-memory checks for local pages and assets."""
 import hashlib
-import os
-from .file_commit import sync_dir
+from .file_commit import sync_dir, durable_parent, flush
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -10,7 +9,7 @@ from typing import Callable
 
 @contextmanager
 def stage(path: Path, data: bytes):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    durable_parent(path)
     temp = NamedTemporaryFile(dir=path.parent, delete=False)
     temp_path = Path(temp.name)
     try:
@@ -18,7 +17,7 @@ def stage(path: Path, data: bytes):
             if temp.write(data) != len(data):
                 raise IOError("文件写入不完整")
             temp.flush()
-            os.fsync(temp.fileno())
+            flush(temp.fileno())
 
         def commit():
             temp_path.replace(path)
@@ -40,7 +39,7 @@ def publish_file(
     check_cancelled: Callable[[], None] | None = None,
 ) -> tuple[int, str]:
     """Stream-copy src into dest atomically while computing (size, sha256) with bounded memory."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    durable_parent(dest)
     digest = hashlib.sha256()
     total = 0
     temp = NamedTemporaryFile(dir=dest.parent, delete=False)
@@ -50,11 +49,12 @@ def publish_file(
             for chunk in iter(lambda: reader.read(256 * 1024), b""):
                 if check_cancelled is not None:
                     check_cancelled()
-                temp.write(chunk)
+                if temp.write(chunk) != len(chunk):
+                    raise IOError("资源写入不完整")
                 digest.update(chunk)
                 total += len(chunk)
             temp.flush()
-            os.fsync(temp.fileno())
+            flush(temp.fileno())
         temp_path.replace(dest)
         sync_dir(dest.parent)
         return total, digest.hexdigest()

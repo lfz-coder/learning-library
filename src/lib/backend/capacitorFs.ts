@@ -57,6 +57,17 @@ export class CapacitorFileStore implements FileStore {
 
   private contentRootUri = ''
 
+  // Called only during single-flight startup, before exposing the router
+  // or starting background imports. Keep unknown and committed files.
+  async sweepIncoming(live: Set<string>) {
+    const entries = await Filesystem.readdir({ directory: Directory.Data, path: 'incoming' }).catch(() => null)
+    for (const entry of entries?.files ?? []) {
+      if (entry.type === 'file' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(entry.name) && !live.has(entry.name)) {
+        await this.publisher.discard(entry.name).catch(() => {})
+      }
+    }
+  }
+
   async init(): Promise<void> {
     // stat first: mkdir on an existing dir rejects, which logs a misleading console error every launch.
     const exists = await Filesystem.stat({ path: CONTENT_DIR, directory: Directory.Data }).then(() => true, () => false)

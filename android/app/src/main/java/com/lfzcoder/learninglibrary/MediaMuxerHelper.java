@@ -202,6 +202,15 @@ public final class MediaMuxerHelper {
         }
     }
 
+    private static void syncParent(File parent) throws IOException {
+        try {
+            java.io.FileDescriptor fd = android.system.Os.open(parent.getPath(), android.system.OsConstants.O_RDONLY, 0);
+            try { android.system.Os.fsync(fd); } finally { android.system.Os.close(fd); }
+        } catch (android.system.ErrnoException e) {
+            throw new IOException("无法同步媒体目录", e);
+        }
+    }
+
     public static void copyOrMoveAtomically(File src, File dst, AtomicBoolean cancelled) throws IOException {
         checkCancelled(cancelled);
         File parent = dst.getParentFile();
@@ -209,15 +218,17 @@ public final class MediaMuxerHelper {
             //noinspection ResultOfMethodCallIgnored
             parent.mkdirs();
         }
-        if (dst.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dst.delete();
+        try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(src, "rw")) {
+            if (file.length() == 0) throw new IOException("下载文件为空");
+            file.getFD().sync();
         }
+        checkCancelled(cancelled);
         if (src.renameTo(dst)) {
+            syncParent(parent);
             return;
         }
         // Fallback streaming copy across filesystems (e.g. cacheDir -> filesDir on some devices)
-        File tmp = new File(parent, dst.getName() + ".part");
+        File tmp = File.createTempFile(".media-", ".part", parent);
         boolean ok = false;
         try (FileInputStream in = new FileInputStream(src); FileOutputStream out = new FileOutputStream(tmp)) {
             byte[] buf = new byte[64 * 1024];
@@ -229,9 +240,13 @@ public final class MediaMuxerHelper {
                 }
             }
             out.flush();
+            out.getFD().sync();
+            if (tmp.length() != src.length()) throw new IOException("媒体文件复制不完整");
+            checkCancelled(cancelled);
             if (!tmp.renameTo(dst)) {
                 throw new IOException("无法原子落盘目标视频文件");
             }
+            syncParent(parent);
             ok = true;
         } finally {
             if (!ok && tmp.exists()) {

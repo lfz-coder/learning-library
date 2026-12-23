@@ -105,6 +105,16 @@ class MediaGcTests(unittest.TestCase):
         self.assertEqual(scan["protected"]["recentFiles"], 1)
         self.assertEqual(scan["protected"]["activeSources"], ["importing-src"])
 
+    def test_interrupted_unlink_is_safe_to_retry(self):
+        from unittest.mock import patch
+        rel = "_media/retry.png"
+        orphan = self._touch(rel)
+        with patch.object(Path, "unlink", side_effect=InterruptedError):
+            self.assertEqual(clean_orphan_media(self.store, self.root, [rel])["skippedCount"], 1)
+        self.assertTrue(orphan.exists())
+        self.assertEqual(clean_orphan_media(self.store, self.root, [rel])["deletedCount"], 1)
+        self.assertEqual(clean_orphan_media(self.store, self.root, [rel])["deletedCount"], 0)
+
     def test_clean_double_checks_before_deleting_and_syncs_media_table(self) -> None:
         orphan1 = self._touch("book-gc/assets/o1.png", b"a" * 200)
         orphan2 = self._touch("book-gc/assets/o2.png", b"b" * 300)

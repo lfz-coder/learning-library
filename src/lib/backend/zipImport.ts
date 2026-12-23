@@ -8,6 +8,7 @@ import type { FileStore, SqlExecutor } from './types'
 import type { ContentPage, NoteColor, NoteStyle, SourceConfig } from '../../types/library'
 
 export interface ZipImportSummary {
+  duplicate?: boolean
   format: 'offline-package' | 'backup-zip'
   sourceId: string
   sourceName: string
@@ -308,11 +309,33 @@ function verifyEntries(bytes: Uint8Array, names: string[], entries: Record<strin
   }
 }
 
+// Ignore generated export timestamps, never user prose or asset bytes.
+async function packageIdentity(entries: Map<string, Uint8Array>) {
+  async function hash(bytes: Uint8Array) {
+    const value = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
+    return Array.from(new Uint8Array(value), b => b.toString(16).padStart(2, '0')).join('')
+  }
+  const parts = []
+  for (const name of [...entries.keys()].sort()) {
+    let bytes = entries.get(name)!
+    if (name.endsWith('.md')) {
+      const raw = strFromU8(bytes)
+      const stable = name === 'README.md'
+        ? raw.replace(/^> 导出时间：\d{4}-\d\d-\d\d \d\d:\d\d:\d\d · 共 /m, '> 共 ')
+        : raw.replace(/^---\n[\s\S]*?\n---\n/, header => header.replace(/^exported_at: "[^"\n]*"$/m, ''))
+      if (stable !== raw) bytes = new TextEncoder().encode(stable)
+    }
+    parts.push([name, await hash(bytes)])
+  }
+  return hash(new TextEncoder().encode(JSON.stringify(parts)))
+}
+
 export async function importOfflinePackageZip(
   zipBytes: Uint8Array,
   filename: string,
   db: SqlExecutor,
   fs: FileStore,
+  lan = false,
 ): Promise<ZipImportSummary> {
   if (zipBytes.byteLength > MAX_IMPORT_ZIP_BYTES) {
     throw new Error('知识包超过 512 MB，手机内存可能不足。请在桌面端按章节拆分导出后再分别导入。')
@@ -350,10 +373,23 @@ export async function importOfflinePackageZip(
     if (safe) cleanEntries.set(safe, data)
   }
 
+  let receipt: string | undefined
+  if (lan) {
+    if (cleanEntries.has('backup.json')) throw new Error('快传不允许覆盖恢复整库')
+    receipt = await packageIdentity(cleanEntries)
+    await db.execute('CREATE TABLE IF NOT EXISTS lan_receipts(hash TEXT PRIMARY KEY, source TEXT, summary TEXT)')
+    const [prior] = await db.query<{ source: string; summary: string }>('SELECT source,summary FROM lan_receipts WHERE hash=?', [receipt])
+    if (prior) {
+      if (!(await db.query('SELECT id FROM sources WHERE id=?', [prior.source])).length) {
+        throw new Error('本地已删除该同步副本，未自动恢复。请手动导入或发送新版本')
+      }
+      return { ...JSON.parse(prior.summary), duplicate: true }
+    }
+  }
   if (fs.publisher) {
     return stageImport(db, fs, fs.publisher, (batch, files) => cleanEntries.has('backup.json')
       ? importBackupZip(cleanEntries, batch, files)
-      : importChapters(cleanEntries, filename, batch, files))
+      : importChapters(cleanEntries, filename, batch, files, receipt))
   }
 
   // SQLite cannot roll back media and HTML. Journal each destination before
@@ -378,7 +414,7 @@ export async function importOfflinePackageZip(
   try {
     result = cleanEntries.has('backup.json')
       ? await importBackupZip(cleanEntries, db, files)
-      : await importChapters(cleanEntries, filename, db, files)
+      : await importChapters(cleanEntries, filename, db, files, receipt)
   } catch (err) {
     const failures = []
     for (const original of [...originals.values()].reverse()) {
@@ -392,14 +428,14 @@ export async function importOfflinePackageZip(
 }
 
 async function importChapters(
-  cleanEntries: Map<string, Uint8Array>, filename: string, db: SqlExecutor, fs: FileStore,
+  cleanEntries: Map<string, Uint8Array>, filename: string, db: SqlExecutor, fs: FileStore, receipt?: string,
 ): Promise<ZipImportSummary> {
   const now = new Date().toISOString()
   const baseName = filename.replace(/\.zip$/i, '').trim() || '离线知识包'
   const readmeRaw = cleanEntries.get('README.md')
   const readmeText = readmeRaw ? strFromU8(readmeRaw) : ''
   const readmeInfo = readmeText ? parseReadmeMetadata(readmeText) : { title: '', description: '', toc: [] }
-  const sourceName = readmeInfo.title || baseName
+  let sourceName = readmeInfo.title || baseName
 
   // Build ordered list of chapter markdown files
   let tocEntries = readmeInfo.toc.filter(item => cleanEntries.has(item.relPath))
@@ -423,9 +459,15 @@ async function importChapters(
   })
   // Prefer the desktop source id (newer exports put it in each chapter's frontmatter) so
   // re-importing an updated package updates the same source instead of duplicating it.
-  const sourceId =
+  let sourceId =
     safeId(parsedChapters.find(ch => ch.meta.source_id)?.meta.source_id) ??
     `pkg-${slugifyId(sourceName, 'source')}-${shortHash(sourceName).slice(0, 6)}`
+
+  if (receipt && ((await db.query('SELECT id FROM sources WHERE id=?', [sourceId])).length || await fs.exists(sourceId)
+      || (await db.query('SELECT source FROM lan_receipts WHERE source=?', [sourceId])).length)) {
+    sourceId = 'lan-' + crypto.randomUUID()
+    sourceName += '（快传副本，已保留本地更改）'
+  }
 
   let assetsImported = 0
   const vttTexts = new Map<string, string>()
@@ -564,6 +606,10 @@ async function importChapters(
     // Rebuild the source's index from what is actually stored, so removed chapters drop out
     // and the phone's newer notes (kept above) are what search finds.
     await reindexSource(tx, fs, sourceId, now)
+    if (receipt) {
+      const summary = { format: 'offline-package', sourceId, sourceName, pagesImported: pages.length, assetsImported, notesImported, subtitlesIndexed }
+      await tx.run('INSERT INTO lan_receipts VALUES(?,?,?)', [receipt, sourceId, JSON.stringify(summary)])
+    }
   })
 
   return {

@@ -249,11 +249,6 @@ def _simple_markdown_to_html(md: str) -> str:
     return "\n".join(blocks) or "<p></p>"
 
 
-def _split_trailing_notes(md: str) -> str:
-    m = re.search(r"\n---\s*\n+##\s+(?:我的学习笔记|原文便利贴)\b", md)
-    return md[:m.start()].rstrip() if m else md
-
-
 def import_offline_zip_to_desktop(
     store: TaskStore,
     chapters: Chapters,
@@ -302,11 +297,30 @@ def import_offline_zip_to_desktop(
             readme_title, readme_desc, toc = _parse_readme_toc(readme_md)
 
         base_name = readme_title or Path(filename).stem or "局域网同步资料"
+        # ZIP container times change on every send. Fingerprint the actual
+        # entries and keep receipts independent of the local source lifetime.
+        identity = hashlib.sha256()
+        for name in sorted(safe_entries):
+            part = hashlib.sha256()
+            with zf.open(safe_entries[name]) as stream:
+                for chunk in iter(lambda: stream.read(STREAM_CHUNK_BYTES), b""):
+                    part.update(chunk)
+            identity.update(hashlib.sha256(name.encode()).digest() + part.digest())
+        receipt = identity.hexdigest()
+        with store.lock, store.db() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS lan_receipts(hash TEXT PRIMARY KEY, source TEXT, summary TEXT)")
+            prior = conn.execute("SELECT source,summary FROM lan_receipts WHERE hash=?", (receipt,)).fetchone()
+            if prior:
+                if not store.get_source(prior[0]):
+                    raise ValueError("本地已删除该同步副本，未自动恢复。请手动导入或发送新版本")
+                return {**json.loads(prior[1]), "duplicate": True}
+
         base_id = _slugify(base_name, "lan-import")
         source_id = base_id
         # Never overwrite an existing desktop source; allocate a unique id if needed.
         if store.get_source(source_id) is not None or (root / source_id).exists():
             source_id = f"{base_id}-{secrets.token_hex(3)}"
+            base_name += "（快传副本，已保留本地版本）"
 
         source_dir = (root / source_id).resolve()
         root_resolved = root.resolve()
@@ -353,7 +367,7 @@ def import_offline_zip_to_desktop(
             for order_idx, (toc_title, rel, depth) in enumerate(ordered):
                 raw_md = zf.read(safe_entries[rel]).decode("utf-8", errors="replace")
                 meta, body = _parse_frontmatter(raw_md)
-                body = _split_trailing_notes(body)
+                # Preserve the sender’s note appendix in the independent copy.
                 title = (meta.get("title") or toc_title or Path(rel).stem or f"章节 {order_idx + 1}").strip()
                 rewritten_md = _rewrite_markdown_assets(body, rel, source_id)
                 rendered_html = _simple_markdown_to_html(rewritten_md)
@@ -423,14 +437,18 @@ def import_offline_zip_to_desktop(
                             (source_id, record["id"], record["title"], record["parent_id"], body_html, record["order"]),
                         )
 
+                summary = {
+                    "ok": True,
+                    "sourceId": source_id,
+                    "sourceName": base_name,
+                    "pagesImported": len(pages),
+                    "assetsImported": assets_imported,
+                }
+                with store.db() as conn:
+                    conn.execute("INSERT INTO lan_receipts VALUES(?,?,?)",
+                                 (receipt, source_id, json.dumps(summary)))
             store._notify_search("rebuild_source", source_id)
-            return {
-                "ok": True,
-                "sourceId": source_id,
-                "sourceName": base_name,
-                "pagesImported": len(pages),
-                "assetsImported": assets_imported,
-            }
+            return summary
 
 
 class LanTransferManager:

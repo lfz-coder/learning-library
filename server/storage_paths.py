@@ -374,8 +374,15 @@ def save_to_default_export_dir(
                                 break
                             dst.write(chunk)
                 dst.flush()
-                os.fsync(dst.fileno())
-            os.replace(tmp_path, target)
+                from .file_commit import flush, sync_dir
+                flush(dst.fileno())
+            expected = len(data) if data is not None else src_path.stat().st_size
+            if tmp_path.stat().st_size != expected:
+                raise IOError("导出文件不完整")
+            # Atomic no-clobber publication even if another application won the name.
+            os.link(tmp_path, target)
+            tmp_path.unlink()
+            sync_dir(export_dir)
             tmp_path = None
         finally:
             if tmp_path is not None:

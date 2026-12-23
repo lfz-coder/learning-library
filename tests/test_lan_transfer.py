@@ -199,6 +199,16 @@ class LanTransferTests(unittest.TestCase):
         self.assertTrue((self.root / new_id / "manifest.json").is_file())
         self.assertTrue((self.root / new_id / "assets" / "a.png").is_file())
 
+        code, body = self._req(f"{base}/lan/import-zip", method="POST", headers=headers, data=good_buf.getvalue())
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["duplicate"])
+        self.assertEqual(json.loads(body)["sourceId"], new_id)
+        with self.store.db() as conn:
+            conn.execute("DELETE FROM sources WHERE id=?", (new_id,))
+        code, body = self._req(f"{base}/lan/import-zip", method="POST", headers=headers, data=good_buf.getvalue())
+        self.assertEqual(code, 400)
+        self.assertIn("已删除", json.loads(body)["error"])
+
     def test_dictionary_and_apk_endpoints(self) -> None:
         # Prepare fake ecdict.db and fake app-release.apk + output-metadata.json
         dict_file = self.data / "ecdict.db"

@@ -44,6 +44,8 @@ export async function getLocalBackend(): Promise<LocalBackendRouter> {
       await runMigrations(db)
       const fs = new CapacitorFileStore()
       await fs.init()
+      await db.execute('CREATE TABLE IF NOT EXISTS pending_files(id TEXT PRIMARY KEY, path TEXT UNIQUE, size INTEGER, checksum TEXT)')
+      await fs.sweepIncoming(new Set((await db.query<{ id: string }>('SELECT id FROM pending_files')).map(r => r.id)))
       await recoverFiles(db, fs.publisher)
       localFsInstance = fs
       // Serialize whole requests, including read-modify-write operations on page state.

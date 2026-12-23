@@ -148,6 +148,16 @@ class StoragePathsUnitTests(unittest.TestCase):
         tmp_leftovers = [p for p in self.export_dir.iterdir() if p.name.endswith(".tmp")]
         self.assertEqual(tmp_leftovers, [])
 
+    def test_external_publish_failure_preserves_existing_file(self):
+        set_default_export_dir(self.store, str(self.export_dir))
+        old = self.export_dir / "doc.md"
+        old.write_bytes(b"keep")
+        with mock.patch("server.storage_paths.os.link", side_effect=OSError("detached")):
+            with self.assertRaises(OSError):
+                save_to_default_export_dir(self.store, "doc.md", data=b"new")
+        self.assertEqual(list(self.export_dir.iterdir()), [old])
+        self.assertEqual(old.read_bytes(), b"keep")
+
     def test_open_allowed_path_whitelist_and_boundaries(self) -> None:
         calls: list[tuple[Path, bool]] = []
 

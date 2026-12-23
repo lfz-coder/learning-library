@@ -53,6 +53,7 @@ export interface LanPushSummary {
   ok: boolean
   sourceId: string
   sourceName: string
+  duplicate?: boolean
   pagesImported: number
   assetsImported: number
 }
@@ -326,7 +327,7 @@ export async function pullSourceFromLanDesktop(
       })
       const raw = typeof fileData.data === 'string' ? base64ToUint8(fileData.data) : new Uint8Array(await fileData.data.arrayBuffer())
       const router = await getLocalBackend()
-      const summary = await router.importZip(raw, `${sourceName || sourceId}.zip`)
+      const summary = await router.importZip(raw, `${sourceName || sourceId}.zip`, true)
       onProgress?.({
         taskId,
         phase: 'done',
@@ -353,7 +354,7 @@ export async function pullSourceFromLanDesktop(
   }
   const bytes = new Uint8Array(await res.arrayBuffer())
   const router = await getLocalBackend()
-  return router.importZip(bytes, `${sourceName || sourceId}.zip`)
+  return router.importZip(bytes, `${sourceName || sourceId}.zip`, true)
 }
 
 /** Package a local mobile source as offline ZIP, stream-upload to desktop LAN server, and always clean temp cache. */

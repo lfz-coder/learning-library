@@ -319,7 +319,7 @@ class TaskStore:
         try:
             recover(self)
         except Exception as exc:
-            raise RuntimeError("无法恢复资料，请保留暂存文件并检查磁盘后重新启动") from exc
+            raise RuntimeError(f"无法恢复资料，请保留资料和暂存，释放其他文件占用的空间后重新启动。{exc}") from exc
         with self.db() as conn:
             conn.executescript(
                 """
@@ -483,7 +483,8 @@ class TaskStore:
             return
         # SQLite's transaction context alone leaves the file open until GC.
         with closing(sqlite3.connect(self.path, timeout=30)) as conn, conn:
-            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA fullfsync=ON")
+            conn.execute("PRAGMA synchronous=EXTRA")
             conn.row_factory = sqlite3.Row
             yield conn
 

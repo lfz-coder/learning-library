@@ -267,52 +267,52 @@ def clean_orphan_media(
     if not isinstance(rel_paths, list) or not all(isinstance(p, str) for p in rel_paths):
         raise ValueError("relPaths 必须是字符串数组")
 
-    root_resolved = content_root.resolve()
-    # Re-scan immediately before deleting so newly referenced or protected files are never touched.
-    fresh = scan_orphan_media(
-        store,
-        root_resolved,
-        active_import_source_ids=active_import_source_ids,
-        grace_seconds=grace_seconds,
-        now=now,
-    )
-    eligible: dict[str, int] = {}
-    for group in fresh["groups"]:
-        for item in group["files"]:
-            eligible[item["relPath"]] = item["bytes"]
+    from .file_commit import sync_dir
+    with store.lock:
+        root_resolved = content_root.resolve()
+        # Re-scan immediately before deleting so newly referenced or protected files are never touched.
+        fresh = scan_orphan_media(
+            store,
+            root_resolved,
+            active_import_source_ids=active_import_source_ids,
+            grace_seconds=grace_seconds,
+            now=now,
+        )
+        eligible: dict[str, int] = {}
+        for group in fresh["groups"]:
+            for item in group["files"]:
+                eligible[item["relPath"]] = item["bytes"]
 
-    deleted_count = 0
-    freed_bytes = 0
-    skipped_count = 0
-    deleted_media_paths: list[str] = []
-    seen: set[str] = set()
+        deleted_count = 0
+        freed_bytes = 0
+        skipped_count = 0
+        seen: set[str] = set()
 
-    for raw in rel_paths:
-        rel = raw.strip().lstrip("/")
-        if not rel or rel in seen:
-            continue
-        seen.add(rel)
-        if rel not in eligible:
-            skipped_count += 1
-            continue
-        target = (root_resolved / rel).resolve()
-        if not target.is_relative_to(root_resolved) or target.is_symlink() or not target.is_file():
-            skipped_count += 1
-            continue
-        try:
-            size = target.stat().st_size
-            target.unlink()
-            deleted_count += 1
-            freed_bytes += int(size)
-            if rel.startswith("_media/"):
-                deleted_media_paths.append(rel)
-        except OSError:
-            skipped_count += 1
-
-    if deleted_media_paths:
-        with store.lock, store.db() as conn:
-            for rel in deleted_media_paths:
-                conn.execute("DELETE FROM media WHERE local_path=?", (rel,))
+        for raw in rel_paths:
+            rel = raw.strip().lstrip("/")
+            if not rel or rel in seen:
+                continue
+            seen.add(rel)
+            if rel not in eligible:
+                skipped_count += 1
+                continue
+            target = (root_resolved / rel).resolve()
+            if not target.is_relative_to(root_resolved) or target.is_symlink() or not target.is_file():
+                skipped_count += 1
+                continue
+            try:
+                size = target.stat().st_size
+                # A crash can leave an unreferenced file for the next scan,
+                # never a media row pointing at a removed file.
+                if rel.startswith("_media/"):
+                    with store.db() as conn:
+                        conn.execute("DELETE FROM media WHERE local_path=?", (rel,))
+                target.unlink()
+                sync_dir(target.parent)
+                deleted_count += 1
+                freed_bytes += int(size)
+            except OSError:
+                skipped_count += 1
 
     return {
         "deletedCount": deleted_count,

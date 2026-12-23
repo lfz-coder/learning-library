@@ -305,7 +305,7 @@ public class WebScraperPlugin extends Plugin {
                         //noinspection ResultOfMethodCallIgnored
                         parent.mkdirs();
                     }
-                    tmpFile = new File(parent, destFile.getName() + ".dl.tmp");
+                    tmpFile = File.createTempFile(".download-", ".tmp", parent);
                     long written = 0;
                     try (InputStream is = in; FileOutputStream fos = new FileOutputStream(tmpFile)) {
                         byte[] buf = new byte[32 * 1024];
@@ -324,13 +324,8 @@ public class WebScraperPlugin extends Plugin {
                         }
                         fos.flush();
                     }
-                    if (destFile.exists()) {
-                        //noinspection ResultOfMethodCallIgnored
-                        destFile.delete();
-                    }
-                    if (!tmpFile.renameTo(destFile)) {
-                        throw new IOException("无法落盘下载文件");
-                    }
+                    MediaMuxerHelper.copyOrMoveAtomically(tmpFile, destFile, cancelled);
+                    deleteQuietly(tmpFile);
                     tmpFile = null;
 
                     JSObject res = new JSObject();
@@ -607,7 +602,6 @@ public class WebScraperPlugin extends Plugin {
                 : null;
             File muxedTmp = new File(tmpDir, safePrefix + "_muxed.mp4");
             File destFile = null;
-            boolean committed = false;
 
             try {
                 destFile = resolveContentDestFile(destRelPath);
@@ -661,7 +655,6 @@ public class WebScraperPlugin extends Plugin {
                 }
 
                 long finalBytes = destFile.length();
-                committed = true;
                 emitProgress(taskId, "done", finalBytes, finalBytes, 100);
 
                 JSObject res = new JSObject();
@@ -670,10 +663,6 @@ public class WebScraperPlugin extends Plugin {
                 res.put("muxed", audioTmp != null);
                 call.resolve(res);
             } catch (Exception e) {
-                if (!committed && destFile != null && destFile.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    destFile.delete();
-                }
                 call.reject(e.getMessage() != null ? e.getMessage() : "视频下载合流失败");
             } finally {
                 deleteQuietly(videoTmp);
@@ -765,13 +754,8 @@ public class WebScraperPlugin extends Plugin {
                         throw new IOException("JPEG 编码失败");
                     }
                 }
-                if (posterFile.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    posterFile.delete();
-                }
-                if (!tmpFile.renameTo(posterFile)) {
-                    MediaMuxerHelper.copyOrMoveAtomically(tmpFile, posterFile, null);
-                }
+                MediaMuxerHelper.copyOrMoveAtomically(tmpFile, posterFile, null);
+                deleteQuietly(tmpFile);
                 tmpFile = null;
 
                 JSObject res = new JSObject();

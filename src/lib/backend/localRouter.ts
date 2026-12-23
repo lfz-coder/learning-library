@@ -106,8 +106,8 @@ export class LocalBackendRouter {
       : run(this.db, this.fs)
   }
 
-  async importZip(zipBytes: Uint8Array, filename: string): Promise<ZipImportSummary> {
-    return importOfflinePackageZip(zipBytes, filename, this.db, this.fs)
+  async importZip(zipBytes: Uint8Array, filename: string, lan = false): Promise<ZipImportSummary> {
+    return importOfflinePackageZip(zipBytes, filename, this.db, this.fs, lan)
   }
 
   async importLocalFile(input: BinaryInput, filename: string): Promise<LocalImportSummary> {

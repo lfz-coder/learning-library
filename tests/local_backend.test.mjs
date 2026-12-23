@@ -1129,3 +1129,34 @@ test('missing backup member and malformed table prevent restoration', async () =
     assert.equal(fs.files.size, 0)
   }
 })
+
+test('LAN snapshots preserve local edits, ignore export time and respect deletion on replay', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+  const receive = (body, time = '01') => router.importZip(zipSync({
+    'chapter.md': strToU8(`---\nsource_id: "book"\npage_id: "a"\nexported_at: "2026-01-01 10:00:${time}"\n---\n\n${body}`),
+  }), 'book.zip', true)
+  const first = await receive('desktop')
+  assert.equal(first.sourceId, 'book')
+  await fs.writeText('book/pages/a.html', 'phone edit')
+  assert.equal((await receive('desktop', '02')).duplicate, true)
+  const run = db.run.bind(db)
+  db.run = async (sql, args) => {
+    if (sql.includes('INSERT INTO lan_receipts')) throw new Error('interrupted')
+    return run(sql, args)
+  }
+  await assert.rejects(receive('new desktop edit'), /interrupted/)
+  assert.equal((await db.query('SELECT * FROM sources')).length, 1)
+  assert.equal((await db.query('SELECT * FROM lan_receipts')).length, 1)
+  db.run = run
+  const second = await receive('new desktop edit')
+  assert.notEqual(second.sourceId, first.sourceId)
+  assert.match(await fs.readText(second.sourceId + '/pages/a.html'), /new desktop edit/)
+  assert.equal(await fs.readText('book/pages/a.html'), 'phone edit')
+  await db.run('DELETE FROM sources WHERE id=?', [second.sourceId])
+  await assert.rejects(receive('new desktop edit'), /已删除/)
+  await assert.rejects(router.importZip(zipSync({ 'backup.json': strToU8('{}') }), 'x.zip', true), /整库/)
+  assert.equal((await db.query('SELECT * FROM lan_receipts')).length, 2)
+})
