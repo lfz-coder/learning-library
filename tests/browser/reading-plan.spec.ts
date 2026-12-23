@@ -375,7 +375,9 @@ test.describe('Reading Progress: 4-Stage Pills & Weighted Learning Plan', () => 
       }
       await expect(progressCard.locator('.plan-item')).toHaveCount(6)
 
-      // Fill enough note text so expanded state overflows .companion-body while collapsed does not
+      // The sidebar now displays one note view. Use a shorter desktop window
+      // to exercise a real overflow transition with the same six plan items.
+      await page.setViewportSize({ width: 1440, height: 640 })
       const noteTextarea = page.locator('textarea[aria-label="我的学习笔记"]')
       await noteTextarea.fill(
         '本章从用户可见的启动页文案切入，串联 PixCake 冷启动的四阶段主线：只读单例防卫与环境清场、beforeInit 基础设施与 SQLite 双轨演进、pix-work 硬件试跑的超时兜底与分层容错。\n\n第二段补充笔记，确保学习计划展开时右侧学习伴侣面板触发纵向滚动，而收起时不触发纵向滚动。\n\n第三段补充笔记，验证展开与收起前后卡片宽度与文本换行完全恒定。',
@@ -399,11 +401,27 @@ test.describe('Reading Progress: 4-Stage Pills & Weighted Learning Plan', () => 
           }
         })
 
+      const toggleWithFrames = async () => {
+        const widths = await progressCard.evaluate(async card => {
+          const cards = Array.from(document.querySelectorAll('.companion-body .companion-card, .companion-body .note-label textarea'))
+          const measure = () => cards.map(c => c.getBoundingClientRect().width)
+          const initial = measure()
+          const deltas: number[] = []
+          const toggle = card.querySelector<HTMLButtonElement>('.plan-collapse-btn')!
+          toggle.click()
+          const start = performance.now()
+          do {
+            await new Promise(requestAnimationFrame)
+            measure().forEach((width, i) => deltas.push(Math.abs(width - initial[i])))
+          } while (performance.now() - start < 350)
+          return deltas
+        })
+        expect(Math.max(...widths)).toBeLessThanOrEqual(0.5)
+      }
       const desktopExpanded = await measureCompanion()
       expect(desktopExpanded.overflowY).toBe(true)
 
-      await progressCard.locator('.plan-collapse-btn').click()
-      await page.waitForTimeout(300)
+      await toggleWithFrames()
       const desktopCollapsed = await measureCompanion()
       expect(desktopCollapsed.overflowY).toBe(false)
 
@@ -414,8 +432,7 @@ test.describe('Reading Progress: 4-Stage Pills & Weighted Learning Plan', () => 
       expect(Math.abs(desktopExpanded.taW - desktopCollapsed.taW)).toBeLessThanOrEqual(0.5)
 
       // Re-expand and verify width stays identical
-      await progressCard.locator('.plan-collapse-btn').click()
-      await page.waitForTimeout(300)
+      await toggleWithFrames()
       const desktopReexpanded = await measureCompanion()
       expect(Math.abs(desktopReexpanded.progressW - desktopCollapsed.progressW)).toBeLessThanOrEqual(0.5)
       expect(Math.abs(desktopReexpanded.noteW - desktopCollapsed.noteW)).toBeLessThanOrEqual(0.5)
@@ -462,13 +479,13 @@ test.describe('Reading Progress: 4-Stage Pills & Weighted Learning Plan', () => 
       await page.waitForTimeout(260)
 
       const mobileExpanded = await measureCompanion()
-      await progressCard.locator('.plan-collapse-btn').click()
-      await page.waitForTimeout(300)
+      await toggleWithFrames()
       const mobileCollapsed = await measureCompanion()
 
       expect(Math.abs(mobileExpanded.progressW - mobileCollapsed.progressW)).toBeLessThanOrEqual(0.5)
       expect(Math.abs(mobileExpanded.noteW - mobileCollapsed.noteW)).toBeLessThanOrEqual(0.5)
       expect(Math.abs(mobileExpanded.taW - mobileCollapsed.taW)).toBeLessThanOrEqual(0.5)
+      await toggleWithFrames()
     } finally {
       await request.delete(`/api/sources/${srcId}`).catch(() => {})
       await request.delete(`/api/sources/${srcId}/purge`).catch(() => {})

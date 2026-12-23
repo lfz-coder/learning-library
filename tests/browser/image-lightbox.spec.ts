@@ -165,18 +165,20 @@ test('image lightbox supports Mermaid SVG diagrams in reader and images inside n
     // Double-click image inside NoteBody preview also opens lightbox
     const noteBox = page.getByRole('textbox', { name: '我的学习笔记' })
     await noteBox.fill('![笔记示意图](data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22240%22%20height%3D%22140%22%3E%3Crect%20width%3D%22240%22%20height%3D%22140%22%20fill%3D%22%233a6650%22/%3E%3C/svg%3E)')
-    const previewToggle = page.getByRole('button', { name: '预览' }).first()
-    if (await previewToggle.isVisible()) {
-      await previewToggle.click()
-    }
+    const panel = page.locator('#companion-panel')
+    await expect(panel.locator('.note-preview-box')).toHaveCount(0)
+    await panel.getByRole('button', { name: '预览', exact: true }).click()
+    await expect(noteBox).toHaveCount(0)
     const noteImg = page.locator('.note-content img').first()
-    if (await noteImg.isVisible()) {
-      await noteImg.dblclick()
-      await expect(dialog).toBeVisible()
-      await expect(dialog.locator('.image-lightbox-caption')).toContainText('笔记示意图')
-      await page.keyboard.press('Escape')
-      await expect(dialog).toHaveCount(0)
-    }
+    await expect(noteImg).toBeVisible()
+    await noteImg.dblclick()
+    await expect(dialog).toBeVisible()
+    await expect(dialog.locator('.image-lightbox-caption')).toContainText('笔记示意图')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await panel.getByRole('button', { name: '编辑', exact: true }).click()
+    await expect(noteBox).toHaveValue(/笔记示意图/)
+    await expect(panel.locator('.note-preview-box')).toHaveCount(0)
   } finally {
     await page.request.delete(`/api/library/d2l-zh/chapters/${encodeURIComponent(chapterId)}`, { data: {} })
     await page.request.delete(`/api/trash/chapters/d2l-zh/${encodeURIComponent(chapterId)}`)

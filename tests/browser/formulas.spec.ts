@@ -61,6 +61,7 @@ test('formula palette inserts at the caret, markdown preserves LaTeX underscores
   await note.press('Alt+m')
   await panel.getByRole('button', { name: '根号', exact: true }).click()
   await panel.getByRole('button', { name: '插入到光标处' }).click()
+  await page.locator('#companion-panel').getByRole('button', { name: '预览', exact: true }).click()
   await expect(page.locator('.companion-rail .note-content .katex')).toBeVisible()
 
   // Theme & Font size persistence

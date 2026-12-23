@@ -319,20 +319,20 @@ function findScrollClipContainer(node: Node | undefined, root: HTMLElement | und
   return null
 }
 
-function getSharedScrollClipRect(startNode: Node | undefined, endNode: Node | undefined): DOMRect | null {
-  const c1 = findScrollClipContainer(startNode, body.value)
-  if (!c1) return null
-  const c2 = findScrollClipContainer(endNode, body.value)
-  if (c1 !== c2) return null
-  return c1.getBoundingClientRect()
-}
-
 function layout() {
   if (!index || !host.value) return
   const placedMarkers: typeof markers.value = []
   const placedRects: typeof highlights.value = []
   const statuses: Record<string, AnchorStatus> = {}
 
+  // A selection may span normal text and several independently scrolling blocks.
+  const clips = new Map<HTMLElement, DOMRect>()
+  function clipFor(node: Node | undefined) {
+    const container = findScrollClipContainer(node, body.value)
+    if (!container) return null
+    if (!clips.has(container)) clips.set(container, container.getBoundingClientRect())
+    return clips.get(container)!
+  }
   for (const note of props.notes) {
     const loc = getLocated(note)
     if (!loc) {
@@ -341,24 +341,18 @@ function layout() {
     }
     statuses[note.id] = loc.matchLevel
     const start = loc.start
-    const len = loc.length
-    const rects = index.rects(start, len)
-    const startNode = index.nodeAt(start)
+    // Historical anchors may end in whitespace outside the last scroll container.
+    const len = index.text.slice(start, start + loc.length).trimEnd().length
     const endNode = index.nodeAt(start + len - 1)
-    const clipRect = getSharedScrollClipRect(startNode, endNode)
-    const clipBox = clipRect ? relativeBox(clipRect) : null
-    const visibleRects = clipRect
-      ? rects
-          .map(r => {
-            const left = Math.max(r.left, clipRect.left)
-            const right = Math.min(r.right, clipRect.right)
-            const top = Math.max(r.top, clipRect.top)
-            const bottom = Math.min(r.bottom, clipRect.bottom)
-            if (right - left <= 0.5 || bottom - top <= 0.5) return null
-            return { ...r, left, top, right, bottom, width: right - left, height: bottom - top }
-          })
-          .filter((r): r is typeof rects[number] => r !== null)
-      : rects
+    const visibleRects = index.rects(start, len, clipFor).flatMap(r => {
+      if (!r.clip) return [r]
+      const left = Math.max(r.left, r.clip.left)
+      const right = Math.min(r.right, r.clip.right)
+      const top = Math.max(r.top, r.clip.top)
+      const bottom = Math.min(r.bottom, r.clip.bottom)
+      if (right - left <= 0.5 || bottom - top <= 0.5) return []
+      return [{ ...r, left, right, top, bottom, width: right - left, height: bottom - top }]
+    })
 
     const color = note.color || 'amber'
     const style = note.style || 'highlight'
@@ -374,6 +368,7 @@ function layout() {
     })
     visibleRects.forEach((r, idx) => {
       const box = relativeBox(r)
+      const clipBox = r.clip ? relativeBox(r.clip) : null
       const padX = r.isObject ? 4 : 2
       const padY = r.isObject ? 4 : 1
       let left = Math.max(0, box.left - padX)
@@ -402,6 +397,8 @@ function layout() {
       })
     })
 
+    const clipRect = clipFor(endNode)
+    const clipBox = clipRect ? relativeBox(clipRect) : null
     const endRect = index.endRect(start, len)
     if (!endRect || (!endRect.height && !endRect.width)) continue
     if (clipRect && (endRect.right <= clipRect.left + 1 || endRect.left >= clipRect.right - 1)) continue

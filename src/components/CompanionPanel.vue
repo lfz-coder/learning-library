@@ -73,6 +73,10 @@ const bodyEl = ref<HTMLElement>()
 const tabsRef = ref<HTMLElement>()
 const scopeSegRef = ref<HTMLElement>()
 const kindSegRef = ref<HTMLElement>()
+const previewNote = ref(false)
+watch([() => props.page?.sourceId, () => props.page?.id, () => Boolean(props.state?.note)], () => {
+  previewNote.value = false
+})
 const mobileFiltersOpen = ref(false)
 const {
   isMobileViewport,
@@ -221,10 +225,13 @@ async function clearNote() {
         />
 
         <section class="companion-card">
-          <div class="card-head">
-            <h3>我的学习笔记</h3>
+          <div class="card-head" style="flex-wrap: wrap">
+            <h3>{{ noteExpanded ? '浮窗编辑中' : '我的学习笔记' }}</h3>
             <div class="manage-actions" style="gap: 4px">
-              <button v-if="state?.note" type="button" class="btn-ghost btn-sm" @click="clearNote">清空本页笔记</button>
+              <template v-if="state?.note && !noteExpanded">
+                <button type="button" class="btn-ghost btn-sm" aria-label="清空本页笔记" @click="clearNote">清空</button>
+                <button type="button" class="btn-ghost btn-sm" @click="previewNote = !previewNote">{{ previewNote ? '编辑' : '预览' }}</button>
+              </template>
               <button
                 type="button"
                 class="btn-ghost btn-sm"
@@ -237,7 +244,7 @@ async function clearNote() {
               </button>
             </div>
           </div>
-          <FormulaTools>
+          <FormulaTools v-if="!noteExpanded && !previewNote">
             <label class="note-label">
               <SmartTextarea
                 :model-value="state?.note || ''"
@@ -248,7 +255,7 @@ async function clearNote() {
               />
             </label>
           </FormulaTools>
-          <div v-if="state?.note" class="note-preview-box">
+          <div v-else-if="!noteExpanded && state?.note" class="note-preview-box">
             <NoteBody :content="state.note" />
           </div>
           <p v-if="stateError" role="alert">

@@ -22,6 +22,7 @@ export interface HighlightBox {
   bottom: number
   width: number
   height: number
+  clip?: DOMRect | null
   isObject?: boolean
 }
 
@@ -72,7 +73,7 @@ export function mergeHighlightBoxes(raw: HighlightBox[]): HighlightBox[] {
         current = { ...r }
         continue
       }
-      if (r.left - current.right <= 28) {
+      if (current.clip === r.clip && r.left - current.right <= 28) {
         current.left = Math.min(current.left, r.left)
         current.right = Math.max(current.right, r.right)
         current.top = Math.min(current.top, r.top)
@@ -622,12 +623,13 @@ export class PassageIndex {
     return fallbackRects.length ? fallbackRects[fallbackRects.length - 1] : null
   }
 
-  rects(start: number, length: number): HighlightBox[] {
+  rects(start: number, length: number, clipFor?: (node: Node) => DOMRect | null): HighlightBox[] {
     const end = start + length
     const out: HighlightBox[] = []
     for (const unit of this.units) {
       if (unit.end <= start) continue
       if (unit.start >= end) break
+      const clip = clipFor?.(unit.node)
       if (unit.node instanceof Text) {
         const s = Math.max(0, start - unit.start)
         const e = Math.min(unit.node.data.length, end - unit.start)
@@ -638,6 +640,7 @@ export class PassageIndex {
         for (const rect of Array.from(r.getClientRects())) {
           if (rect.width > 0.5 && rect.height > 0.5) {
             out.push({
+              clip,
               left: rect.left,
               top: rect.top,
               right: rect.right,
@@ -652,6 +655,7 @@ export class PassageIndex {
         const rect = unit.node.getBoundingClientRect()
         if (rect.width > 0.5 && rect.height > 0.5) {
           out.push({
+            clip,
             left: rect.left,
             top: rect.top,
             right: rect.right,

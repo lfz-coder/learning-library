@@ -247,6 +247,7 @@ test('page note expands as draggable floating sheet with maximize toggle, autosa
 
   const noteSheet = page.getByRole('region', { name: '展开编辑学习笔记' })
   await expect(noteSheet).toBeVisible()
+  await expect(page.locator('#companion-panel .note-label, #companion-panel .note-preview-box')).toHaveCount(0)
   // Reader content remains mounted & visible behind the floating sheet
   await expect(page.locator('#first')).toBeVisible()
 
@@ -664,7 +665,7 @@ test('highlights render above opaque table & code block backgrounds, stay clippe
     },
     {
       id: `para-note-${ts}`,
-      quote: '普通段落批注回归验证文字',
+      quote: '普通段落批注回归验证文字，确保正文高亮与便利贴脚标保持正常。\n演进轨道',
       content: '正文段落批注回归。',
       color: 'sky',
       style: 'highlight',
@@ -771,11 +772,17 @@ test('highlights render above opaque table & code block backgrounds, stay clippe
       scroller.dispatchEvent(new Event('scroll'))
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
 
+      // The sky selection starts outside the table and ends in its first header.
+      // Once that cell scrolls away only the ordinary paragraph should remain.
+      const tableTop = table.getBoundingClientRect().top
+      const leaked = [...document.querySelectorAll('.highlight-rect[data-color="sky"]')]
+        .some(el => el.getBoundingClientRect().top >= tableTop - 1 && el.getBoundingClientRect().left < sRect.left - 2)
       const sageRectsAfter = Array.from(document.querySelectorAll('.highlight-rect[data-color="sage"]')).map(el => {
         const r = el.getBoundingClientRect()
         return { left: r.left, right: r.right, width: r.width, height: r.height }
       })
       return {
+        leaked,
         maxScroll,
         scrollerLeft: sRect.left,
         scrollerRight: sRect.right,
@@ -785,6 +792,10 @@ test('highlights render above opaque table & code block backgrounds, stay clippe
         leftAfter: sageRectsAfter[0]?.left ?? null,
       }
     })
+    await expect(page.locator('.passage-marker[data-color="sky"]')).toHaveCount(0)
+    await page.locator('.snapshot-table-scroll').first().evaluate(el => { el.scrollLeft = 0 })
+    await expect(page.locator('.passage-marker[data-color="sky"]')).toHaveCount(1)
+    expect(scrollCheck.leaked).toBe(false)
     expect(scrollCheck.maxScroll).toBeGreaterThan(50)
     expect(scrollCheck.sageRects.length).toBeGreaterThan(0)
     for (const r of scrollCheck.sageRects) {
