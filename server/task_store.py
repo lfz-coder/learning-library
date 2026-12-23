@@ -311,12 +311,20 @@ class TaskStore:
     def __init__(self, path: Path):
         self.path = path
         self.lock = threading.RLock()
+        self._batch = threading.local()
+        self._blocked = False
         self.search_index: Any = None
         path.parent.mkdir(parents=True, exist_ok=True)
+        from .file_commit import recover
+        try:
+            recover(self)
+        except Exception as exc:
+            raise RuntimeError("无法恢复资料，请保留暂存文件并检查磁盘后重新启动") from exc
         with self.db() as conn:
             conn.executescript(
                 """
                 PRAGMA journal_mode=WAL;
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, payload TEXT NOT NULL, source_id TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, filename TEXT NOT NULL, content_type TEXT NOT NULL, local_path TEXT NOT NULL, size INTEGER NOT NULL, checksum TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -468,8 +476,14 @@ class TaskStore:
 
     @contextmanager
     def db(self) -> Iterator[sqlite3.Connection]:
+        if self._blocked:
+            raise RuntimeError("资料恢复未完成，请检查磁盘并重启")
+        if getattr(self._batch, "conn", None) is not None:
+            yield self._batch.conn
+            return
         # SQLite's transaction context alone leaves the file open until GC.
         with closing(sqlite3.connect(self.path, timeout=30)) as conn, conn:
+            conn.execute("PRAGMA synchronous=FULL")
             conn.row_factory = sqlite3.Row
             yield conn
 

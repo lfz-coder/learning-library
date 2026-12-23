@@ -1,5 +1,7 @@
 """Atomic writes and bounded-memory checks for local pages and assets."""
 import hashlib
+import os
+from .file_commit import sync_dir
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -13,8 +15,16 @@ def stage(path: Path, data: bytes):
     temp_path = Path(temp.name)
     try:
         with temp:
-            temp.write(data)
-        yield lambda: temp_path.replace(path)
+            if temp.write(data) != len(data):
+                raise IOError("文件写入不完整")
+            temp.flush()
+            os.fsync(temp.fileno())
+
+        def commit():
+            temp_path.replace(path)
+            sync_dir(path.parent)
+
+        yield commit
     finally:
         temp_path.unlink(missing_ok=True)
 
@@ -43,7 +53,10 @@ def publish_file(
                 temp.write(chunk)
                 digest.update(chunk)
                 total += len(chunk)
+            temp.flush()
+            os.fsync(temp.fileno())
         temp_path.replace(dest)
+        sync_dir(dest.parent)
         return total, digest.hexdigest()
     finally:
         temp_path.unlink(missing_ok=True)

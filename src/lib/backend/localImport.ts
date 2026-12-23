@@ -1188,21 +1188,21 @@ export async function importLocalFileAsSource(
       updatedAt: now,
     }
 
-    await db.transaction(async () => {
-      await db.run(
+    await db.transaction(async (tx = db) => {
+      await tx.run(
         `INSERT INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
          VALUES (?, ?, 0, NULL, NULL, 0, NULL, ?, ?)`,
         [sourceId, JSON.stringify(sourceConfig), now, now],
       )
       for (let i = 0; i < parsed.chapters.length; i++) {
         const ch = parsed.chapters[i]
-        await db.run(
+        await tx.run(
           `INSERT INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
           [sourceId, ch.id, ch.parentId, ch.title, slugifyId(ch.title, ch.id), ch.pageType || 'article', chapterLocalPaths[i], i, now],
         )
       }
-      await reindexSource(db, fs, sourceId, now)
+      await reindexSource(tx, fs, sourceId, now)
     })
 
     return {
@@ -1295,15 +1295,15 @@ export async function importLocalFileIntoSource(
       chapterLocalPaths.push(relHtml)
     }
 
-    await db.transaction(async () => {
+    await db.transaction(async (tx = db) => {
       for (let i = 0; i < parsed.chapters.length; i++) {
         const ch = parsed.chapters[i]
-        await db.run(
+        await tx.run(
           `INSERT INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
            VALUES (?, ?, ?, ?, ?, 'article', '', ?, ?, ?)`,
           [sourceId, ch.id, ch.parentId, ch.title, slugifyId(ch.title, ch.id), chapterLocalPaths[i], baseOrder + i, now],
         )
-        await indexChapter(db, {
+        await indexChapter(tx, {
           sourceId,
           pageId: ch.id,
           title: ch.title,

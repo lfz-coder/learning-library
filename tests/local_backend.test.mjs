@@ -1021,3 +1021,111 @@ test('a partial media write rolls back before the backup database transaction st
   assert.equal(await fs.readText('_media/clip.mp4'), 'original')
   assert.equal(await fs.exists('demo/new.html'), false)
 })
+
+test('committed ZIP publication survives interrupted replay and reimport', async () => {
+  const { serializeSql } = await import('../src/lib/backend/capacitorSqlite.ts')
+  const { recoverFiles } = await import('../src/lib/backend/fileCommit.ts')
+  const db = serializeSql(new NodeSqliteExecutor())
+  const fs = new MemoryFileStore()
+  const staged = new Map()
+  let seq = 0
+  let fail = false
+  fs.publisher = {
+    async stage(path, bytes) {
+      const id = String(++seq)
+      staged.set(id, bytes)
+      return { id, path, size: bytes.length, checksum: 'mock' }
+    },
+    async publish({ id, path }) {
+      if (fail) throw new Error('ENOSPC')
+      if (staged.has(id)) await fs.writeBytes(path, staged.get(id))
+      staged.delete(id)
+    },
+    async discard(id) { staged.delete(id) },
+  }
+  await runMigrations(db)
+  await recoverFiles(db, fs.publisher)
+  const router = new LocalBackendRouter(db, fs)
+  await router.importZip(buildPackage(), 'original.zip')
+  const original = new Map(fs.files)
+  fail = true
+  await assert.rejects(router.importZip(buildPackage({ withNewChapter: true }), 'next.zip'), /重启/)
+  assert.equal(fs.blocked, true)
+  assert.deepEqual(fs.files, original)
+  await assert.rejects(recoverFiles(db, fs.publisher), /ENOSPC/)
+  fail = false
+  await recoverFiles(db, fs.publisher)
+  await recoverFiles(db, fs.publisher)
+  assert.equal(staged.size, 0)
+  assert.notDeepEqual(fs.files, original)
+  assert.equal((await db.query('SELECT * FROM pending_files')).length, 0)
+})
+
+test('a concurrent foreground note survives background transaction rollback', async () => {
+  const { serializeSql } = await import('../src/lib/backend/capacitorSqlite.ts')
+  const db = serializeSql(new NodeSqliteExecutor())
+  await db.execute('CREATE TABLE edits(note TEXT)')
+  let outside
+  await assert.rejects(db.transaction(async tx => {
+    await tx.run("INSERT INTO edits VALUES('rollback')")
+    outside = db.run("INSERT INTO edits VALUES('keep')")
+    throw new Error('abort')
+  }), /abort/)
+  await outside
+  assert.deepEqual((await db.query('SELECT note FROM edits')).map(row => row.note), ['keep'])
+})
+
+test('reject corrupt stored ZIP payload before writing any files', async () => {
+  const fs = new MemoryFileStore()
+  const zip = zipSync({ 'README.md': strToU8('original') }, { level: 0 })
+  zip[39] ^= 1
+  await assert.rejects(new LocalBackendRouter(new NodeSqliteExecutor(), fs).importZip(zip, 'bad.zip'), /解压/)
+  assert.equal(fs.files.size, 0)
+})
+
+test('page state merges concurrent writes and rolls back failed indexing', async () => {
+  const { serializeSql } = await import('../src/lib/backend/capacitorSqlite.ts')
+  const db = serializeSql(new NodeSqliteExecutor())
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, new MemoryFileStore())
+  await router.importZip(buildPackage(), 'book.zip')
+  const url = '/api/library/linalg-book/chapters/ch-a/state'
+  await Promise.all([
+    router.handle(url, 'PUT', { note: 'local' }),
+    router.handle(url, 'PUT', { progress: 47 }),
+    router.handle(url, 'PUT', { bookmarked: true }),
+  ])
+  const { state } = await router.handle(url)
+  assert.equal(state.note, 'local')
+  assert.equal(state.progress, 47)
+  assert.equal(state.bookmarked, true)
+  await db.execute("CREATE TRIGGER fail_index BEFORE DELETE ON search_docs BEGIN SELECT RAISE(ABORT, 'injected'); END")
+  await assert.rejects(router.handle(url, 'PUT', { note: '', progress: 80 }), /injected/)
+  assert.deepEqual((await router.handle(url)).state, state)
+})
+
+test('failed schema upgrade rolls back DDL and migration marker', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  await assert.rejects(runMigrations(db, [...MIGRATIONS, {
+    version: 2, name: 'bad', statements: ['ALTER TABLE notes ADD COLUMN scratch TEXT', 'INVALID SQL'],
+  }]))
+  assert.ok(!(await db.query('PRAGMA table_info(notes)')).some(row => row.name === 'scratch'))
+  assert.equal((await db.query('SELECT MAX(version) AS v FROM schema_migrations'))[0].v, 1)
+})
+
+test('missing backup member and malformed table prevent restoration', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+  const router = new LocalBackendRouter(db, fs)
+  for (const payload of [{ sources: [], notes: {} }, { sources: [] }]) {
+    const zip = zipSync({
+      'backup.json': strToU8(JSON.stringify(payload)),
+      'backup_meta.json': strToU8('{"contentFiles":2}'),
+      'content/_media/demo.png': strToU8('demo'),
+    })
+    await assert.rejects(router.importZip(zip, 'broken.zip'), /格式无效|数量/)
+    assert.equal(fs.files.size, 0)
+  }
+})

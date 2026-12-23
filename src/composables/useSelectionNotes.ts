@@ -118,6 +118,7 @@ export function useSelectionNotes() {
     return saved
   }
 
+  const confirmed = new Map<string, SelectionNote>()
   const pendingUpdates = new Map<string, Promise<SelectionNote>>()
 
   function updateMeta(
@@ -134,38 +135,44 @@ export function useSelectionNotes() {
     commit([...notes.value.filter(n => n.id !== id), optimistic])
 
     const previous = pendingUpdates.get(id) ?? Promise.resolve(current)
-    const next = previous
-      .catch(() => notes.value.find(n => n.id === id) ?? current)
-      .then(async () => {
-        const latest = notes.value.find(n => n.id === id) ?? optimistic
+    const next: Promise<SelectionNote> = previous
+      .catch(() => confirmed.get(id) ?? current)
+      .then(async latest => {
         try {
           const saved = await updateSyncedNote(id, {
             ...patch,
             previousUpdate: latest.synced ? latest.updatedAt : undefined,
           })
           revision++
-          const after = notes.value.find(n => n.id === id)
+          const after = pendingUpdates.get(id) !== next && notes.value.find(n => n.id === id)
           // Preserve any newer optimistic edits made while this request was in flight.
           const merged: SelectionNote = after
             ? { ...after, updatedAt: saved.updatedAt, synced: true }
             : saved
           commit([...notes.value.filter(n => n.id !== id), merged])
-          return merged
+          confirmed.set(id, saved)
+          return saved
         } catch (err) {
           // Roll back optimistic state on server rejection (e.g. 409 NoteConflict).
           revision++
-          commit([...notes.value.filter(n => n.id !== id), current])
+          confirmed.set(id, latest)
+          if (pendingUpdates.get(id) === next) commit([...notes.value.filter(n => n.id !== id), latest])
           throw err
         }
       })
     pendingUpdates.set(id, next)
-    void next.finally(() => {
-      if (pendingUpdates.get(id) === next) pendingUpdates.delete(id)
-    })
+    const cleanup = () => {
+      if (pendingUpdates.get(id) === next) {
+        pendingUpdates.delete(id)
+        confirmed.delete(id)
+      }
+    }
+    void next.then(cleanup, cleanup)
     return next
   }
 
   async function remove(id: string) {
+    await pendingUpdates.get(id)?.catch(() => {})
     await removeSyncedNote(id)
     revision++
     commit(notes.value.filter(n => n.id !== id))

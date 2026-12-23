@@ -329,7 +329,8 @@ export async function exportLocalSourceZip(
       }
     }
     const bytes = await fs.readBytes(fullRel)
-    if (bytes) {
+    if (!bytes) throw new Error('无法读取媒体文件 ' + fullRel)
+    {
       totalAssetBytes += bytes.byteLength
       if (totalAssetBytes > MAX_LOCAL_ZIP_EXPORT_BYTES) {
         throw new Error('该资料源包含的媒体资源超过 180 MB，手机端无法在内存中打包为完整 ZIP。建议导出 Markdown 笔记或按单章导出。')
@@ -376,7 +377,7 @@ export async function exportLocalBackup(
   const sources: Array<SourceConfig & { archivedAt?: string }> = []
   for (const r of sourceRows) {
     const base = safeJsonParse<SourceConfig | null>(r.payload, null)
-    if (!base) continue
+    if (!base) throw new Error('资料源元数据损坏，无法完成备份 ' + r.id)
     sources.push({
       ...base,
       groupId: r.group_id ?? null,
@@ -433,11 +434,15 @@ export async function exportLocalBackup(
       const size = await fs.statSize?.(rel)
       if (total + (size ?? 0) > MAX_LOCAL_ZIP_EXPORT_BYTES) throw new Error('完整备份超过 180 MB，请分资料源导出')
       const bytes = await fs.readBytes(rel)
-      if (!bytes) throw new Error('读取备份文件失败，请重试')
+      if (!bytes || (size != null && bytes.length !== size)) throw new Error('读取备份文件失败，请重试')
       total += bytes.length
       if (total > MAX_LOCAL_ZIP_EXPORT_BYTES) throw new Error('完整备份超过 180 MB，请分资料源导出')
       files['content/' + rel] = PRECOMPRESSED_EXT_RE.test(rel) ? [bytes, { level: 0 }] : bytes
     }
+    files['backup_meta.json'] = strToU8(JSON.stringify({
+      contentFiles: Object.keys(files).length - 1,
+      contentBytes: total - metadata.length,
+    }))
     const archive = zipSync(files, { level: 6 })
     return {
       filename: `learning-library-backup-${dateTag}.zip`,

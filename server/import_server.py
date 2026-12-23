@@ -1060,9 +1060,13 @@ class Handler(BaseHTTPRequestHandler):
                 relative = f"_media/{media_id}{ext}"
                 target = ROOT / "_media" / f"{media_id}{ext}"
                 target.parent.mkdir(parents=True, exist_ok=True)
-                if not target.exists():
-                    target.write_bytes(binary)
-                STORE.save_media({"id": media_id, "filename": data.get("filename", media_id + ext), "content_type": content_type, "local_path": relative, "size": len(binary), "checksum": checksum, "created_at": utc_now()})
+                from .file_commit import file_commit
+                with tempfile.TemporaryDirectory() as tmp:
+                    staged = Path(tmp) / "media"
+                    if staged.write_bytes(binary) != len(binary):
+                        raise IOError("媒体写入不完整")
+                    with file_commit(STORE, ROOT, [(staged, relative)]):
+                        STORE.save_media({"id": media_id, "filename": data.get("filename", media_id + ext), "content_type": content_type, "local_path": relative, "size": len(binary), "checksum": checksum, "created_at": utc_now()})
                 self.send_json(201, {"id": media_id, "url": f"/content/_media/{media_id}{ext}", "contentType": content_type})
                 return
             if self.path == "/api/notes":

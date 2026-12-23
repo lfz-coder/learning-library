@@ -21,10 +21,12 @@ export interface SqlExecutor {
   /** Query rows as plain objects. */
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>
   /** Run a callback inside a transaction (BEGIN / COMMIT / ROLLBACK). */
-  transaction<T>(fn: () => Promise<T>): Promise<T>
+  transaction<T>(fn: (tx?: SqlExecutor) => Promise<T>): Promise<T>
 }
 
 export interface FileStore {
+  blocked?: boolean
+  publisher?: import('./fileCommit').Publisher
   listFiles?(): Promise<string[]>
   /** Write UTF-8 text relative to the content root (e.g. "my-src/pages/p1.html"). */
   writeText(relPath: string, content: string): Promise<void>

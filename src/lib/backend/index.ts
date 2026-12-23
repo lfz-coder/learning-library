@@ -1,6 +1,7 @@
+import { recoverFiles } from './fileCommit'
 import { Capacitor } from '@capacitor/core'
 import { CapacitorFileStore } from './capacitorFs'
-import { CapacitorSqliteExecutor } from './capacitorSqlite'
+import { CapacitorSqliteExecutor, serializeSql } from './capacitorSqlite'
 import { LocalBackendRouter } from './localRouter'
 import { runMigrations } from './migrations'
 import { cleanupExportCache } from './nativeShare'
@@ -37,13 +38,30 @@ export function isLocalBackend(): boolean {
 export async function getLocalBackend(): Promise<LocalBackendRouter> {
   if (!localRouterPromise) {
     localRouterPromise = (async () => {
-      const db = new CapacitorSqliteExecutor()
-      await db.open()
+      const connection = new CapacitorSqliteExecutor()
+      await connection.open()
+      const db = serializeSql(connection)
       await runMigrations(db)
       const fs = new CapacitorFileStore()
       await fs.init()
+      await recoverFiles(db, fs.publisher)
       localFsInstance = fs
-      return new LocalBackendRouter(db, fs)
+      // Serialize whole requests, including read-modify-write operations on page state.
+      let tail = Promise.resolve()
+      return new Proxy(new LocalBackendRouter(db, fs), {
+        get(target, key) {
+          const method = Reflect.get(target, key)
+          if (typeof method !== 'function') return method
+          return (...args: unknown[]) => {
+            const next = tail.then(() => {
+              if (fs.blocked) throw new Error('资料恢复未完成，请检查磁盘空间后重启应用')
+              return method.apply(target, args)
+            })
+            tail = next.then(() => {}, () => {})
+            return next
+          }
+        },
+      })
     })()
     // A transient failure (e.g. storage busy on first launch) must not poison every later call.
     localRouterPromise.catch(() => {

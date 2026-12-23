@@ -1,6 +1,12 @@
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import type { FileStore } from './types'
+
+import type { PendingFile, Publisher } from './fileCommit'
+
+const nativeFiles = registerPlugin<{
+  applyFile(file: Omit<PendingFile, 'checksum'> & { checksum?: string }): Promise<{ checksum: string }>
+}>('LibraryFiles')
 
 const CONTENT_DIR = 'content'
 
@@ -28,6 +34,27 @@ function normalizeRel(relPath: string): string {
 }
 
 export class CapacitorFileStore implements FileStore {
+  blocked = false
+  readonly publisher: Publisher = {
+    stage: async (path, data) => {
+      if (this.blocked) throw new Error('请重启应用完成文件恢复')
+      const id = crypto.randomUUID()
+      try {
+        const tmp = 'incoming/' + id
+        if (data instanceof Uint8Array) await this.writeChunks(tmp, data)
+        else await this.writeBlobChunks(tmp, data)
+        const file = { id, path, size: data instanceof Uint8Array ? data.length : data.size }
+        const { checksum } = await nativeFiles.applyFile(file)
+        return { ...file, checksum }
+      } catch (error) {
+        await this.publisher.discard(id).catch(() => {})
+        throw error
+      }
+    },
+    publish: async file => { await nativeFiles.applyFile(file) },
+    discard: async id => { await Filesystem.deleteFile({ directory: Directory.Data, path: 'incoming/' + id }) },
+  }
+
   private contentRootUri = ''
 
   async init(): Promise<void> {
@@ -47,39 +74,18 @@ export class CapacitorFileStore implements FileStore {
     return `${CONTENT_DIR}/${normalizeRel(relPath)}`
   }
 
-  async snapshotFile(relPath: string) {
-    const path = this.fullPath(relPath)
-    const directory = Directory.Data
-    const backup = 'import-' + crypto.randomUUID() + '.bak'
-    const info = await Filesystem.stat({ path, directory })
-    if (info.type !== 'file') throw new Error('导入文件与已有目录冲突')
-    // Keep the copy outside content/ so it cannot enter exports or the search index.
-    await Filesystem.copy({ from: path, to: backup, directory, toDirectory: directory })
-    return {
-      restore: async () => {
-        // Some Android providers reject moves over an existing destination.
-        await this.deletePath(relPath)
-        await Filesystem.rename({ from: backup, to: path, directory, toDirectory: directory })
-      },
-      discard: async () => { await Filesystem.deleteFile({ path: backup, directory }) },
-    }
-  }
-
   async writeText(relPath: string, content: string): Promise<void> {
-    await Filesystem.writeFile({
-      path: this.fullPath(relPath),
-      data: content,
-      directory: Directory.Data,
-      encoding: Encoding.UTF8,
-      recursive: true,
-    })
+    await this.writeBytes(relPath, new TextEncoder().encode(content))
   }
 
   async writeBytes(relPath: string, data: Uint8Array): Promise<void> {
+    await this.publisher.publish(await this.publisher.stage(relPath, data))
+  }
+
+  private async writeChunks(path: string, data: Uint8Array) {
     // Videos can be hundreds of MB: one base64 string that size would blow the WebView heap
     // and the bridge message limit, so stream it to disk in bounded chunks (multiple of 3 bytes).
     const CHUNK = 3 * 1024 * 1024
-    const path = this.fullPath(relPath)
     await Filesystem.writeFile({
       path,
       data: uint8ToBase64(data.subarray(0, CHUNK)),
@@ -96,9 +102,12 @@ export class CapacitorFileStore implements FileStore {
   }
 
   async writeBlob(relPath: string, blob: Blob): Promise<void> {
+    await this.publisher.publish(await this.publisher.stage(relPath, blob))
+  }
+
+  private async writeBlobChunks(path: string, blob: Blob) {
     // Stream Blob/File directly in 3 MB slices so large videos never load fully into JS heap.
     const CHUNK = 3 * 1024 * 1024
-    const path = this.fullPath(relPath)
     if (blob.size === 0) {
       await Filesystem.writeFile({
         path,

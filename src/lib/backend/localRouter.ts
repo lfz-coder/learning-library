@@ -1,3 +1,4 @@
+import { stageImport } from './fileCommit'
 import type {
   ContentPage,
   NoteColor,
@@ -95,11 +96,24 @@ export class LocalBackendRouter {
     this.importQueue = new MobileImportQueue(this.db, this.fs, this.scraper)
   }
 
+  private atomic<T>(work: (router: LocalBackendRouter) => Promise<T>, withFiles = false): Promise<T> {
+    const run = (db: SqlExecutor, fs: FileStore) => db.transaction(async (tx = db) => {
+      const scoped = Object.create(this, { db: { value: tx }, fs: { value: fs } })
+      return work(scoped)
+    })
+    return withFiles && this.fs.publisher
+      ? stageImport(this.db, this.fs, this.fs.publisher, run)
+      : run(this.db, this.fs)
+  }
+
   async importZip(zipBytes: Uint8Array, filename: string): Promise<ZipImportSummary> {
     return importOfflinePackageZip(zipBytes, filename, this.db, this.fs)
   }
 
   async importLocalFile(input: BinaryInput, filename: string): Promise<LocalImportSummary> {
+    if (this.fs.publisher && !/\.zip$/i.test(filename)) {
+      return stageImport(this.db, this.fs, this.fs.publisher, (db, fs) => importLocalFileAsSource(input, filename, db, fs, this.scraper))
+    }
     return importLocalFileAsSource(input, filename, this.db, this.fs, this.scraper)
   }
 
@@ -109,6 +123,9 @@ export class LocalBackendRouter {
     filename: string,
     options?: { parentId?: string | null; title?: string },
   ): Promise<LocalChapterImportResult> {
+    if (this.fs.publisher) {
+      return stageImport(this.db, this.fs, this.fs.publisher, (db, fs) => importLocalFileIntoSource(sourceId, input, filename, db, fs, options))
+    }
     return importLocalFileIntoSource(sourceId, input, filename, this.db, this.fs, options)
   }
 
@@ -137,7 +154,7 @@ export class LocalBackendRouter {
     }
     if (path === '/api/backup') {
       const fmt = (query.get('format') || 'json').toLowerCase() === 'zip' ? 'zip' : 'json'
-      return exportLocalBackup(this.db, fmt, this.fs)
+      return this.atomic(router => exportLocalBackup(router.db, fmt, router.fs))
     }
     throw new UnsupportedFeatureError('该导出格式仅在桌面版支持')
   }
@@ -242,10 +259,10 @@ export class LocalBackendRouter {
       const pageId = decodeURIComponent(sourceSubtitlesMatch[2])
       if (upperMethod === 'POST') {
         const p = body as { filename?: string; content?: string; label?: string; srclang?: string }
-        return this.uploadSubtitle(sourceId, pageId, p)
+        return this.atomic(router => router.uploadSubtitle(sourceId, pageId, p), true)
       }
       if (upperMethod === 'DELETE') {
-        return this.deleteSubtitles(sourceId, pageId)
+        return this.atomic(router => router.deleteSubtitles(sourceId, pageId), true)
       }
     }
     const sourceSingleMatch = path.match(/^\/api\/sources\/([^/]+)$/)
@@ -267,7 +284,7 @@ export class LocalBackendRouter {
       const sourceId = decodeURIComponent(chapterStateMatch[1])
       const pageId = decodeURIComponent(chapterStateMatch[2])
       if (upperMethod === 'GET') return this.getReadingState(sourceId, pageId)
-      if (upperMethod === 'PUT') return this.updateReadingState(sourceId, pageId, (body ?? {}) as Record<string, unknown>)
+      if (upperMethod === 'PUT') return this.atomic(router => router.updateReadingState(sourceId, pageId, (body ?? {}) as Record<string, unknown>))
     }
     const chapterPurgeMatch = path.match(/^\/api\/library\/([^/]+)\/chapters\/([^/]+)\/purge$/)
     if (chapterPurgeMatch && upperMethod === 'DELETE') {
@@ -303,13 +320,13 @@ export class LocalBackendRouter {
     if (path === '/api/notes' && upperMethod === 'POST') {
       const note = (body as { note?: Record<string, unknown> } | undefined)?.note
       if (!note) throw new Error('无效的笔记内容')
-      return this.upsertNote(note)
+      return this.atomic(router => router.upsertNote(note))
     }
     const noteMatch = path.match(/^\/api\/notes\/([^/]+)$/)
     if (noteMatch) {
       const id = decodeURIComponent(noteMatch[1])
-      if (upperMethod === 'PUT') return this.updateNote(id, (body ?? {}) as Record<string, unknown>)
-      if (upperMethod === 'DELETE') return this.deleteNote(id)
+      if (upperMethod === 'PUT') return this.atomic(router => router.updateNote(id, (body ?? {}) as Record<string, unknown>))
+      if (upperMethod === 'DELETE') return this.atomic(router => router.deleteNote(id))
     }
     if (path === '/api/media' && upperMethod === 'POST') {
       return this.saveMedia((body ?? {}) as { data?: string; filename?: string; contentType?: string })
@@ -573,19 +590,19 @@ export class LocalBackendRouter {
   }
 
   private async purgeSource(id: string): Promise<{ id: string; freedBytes: number }> {
-    await this.db.transaction(async () => {
-      await deleteSearchDocsBySource(this.db, id)
-      const noteRows = await this.db.query<{ id: string }>('SELECT id FROM notes WHERE source_id = ?', [id])
+    await this.db.transaction(async (tx = this.db) => {
+      await deleteSearchDocsBySource(tx, id)
+      const noteRows = await tx.query<{ id: string }>('SELECT id FROM notes WHERE source_id = ?', [id])
       for (const n of noteRows) {
-        await this.db.run("DELETE FROM review_schedules WHERE item_type = 'cloze' AND item_id = ?", [n.id])
+        await tx.run("DELETE FROM review_schedules WHERE item_type = 'cloze' AND item_id = ?", [n.id])
       }
-      await this.db.run("DELETE FROM review_schedules WHERE item_type = 'chapter' AND item_id LIKE ?", [`${id}:%`])
-      await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [id])
-      await this.db.run('DELETE FROM chapter_edits WHERE source_id = ?', [id])
-      await this.db.run('DELETE FROM imported_pages WHERE source_id = ?', [id])
-      await this.db.run('DELETE FROM reading_states WHERE source_id = ?', [id])
-      await this.db.run('DELETE FROM notes WHERE source_id = ?', [id])
-      await this.db.run('DELETE FROM sources WHERE id = ?', [id])
+      await tx.run("DELETE FROM review_schedules WHERE item_type = 'chapter' AND item_id LIKE ?", [`${id}:%`])
+      await tx.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [id])
+      await tx.run('DELETE FROM chapter_edits WHERE source_id = ?', [id])
+      await tx.run('DELETE FROM imported_pages WHERE source_id = ?', [id])
+      await tx.run('DELETE FROM reading_states WHERE source_id = ?', [id])
+      await tx.run('DELETE FROM notes WHERE source_id = ?', [id])
+      await tx.run('DELETE FROM sources WHERE id = ?', [id])
     })
     await this.fs.deletePath(id)
     return { id, freedBytes: 0 }
@@ -838,15 +855,15 @@ export class LocalBackendRouter {
     const now = utcNow()
     const { pages } = await this.listChapters(sourceId)
     const page = pages.find(p => p.id === pageId)
-    await this.db.transaction(async () => {
-      await this.db.run(
+    await this.db.transaction(async (tx = this.db) => {
+      await tx.run(
         `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
          VALUES (?, ?, ?, ?, NULL, 1, ?, 1, ?, 0)
          ON CONFLICT(source_id, id) DO UPDATE SET deleted = 1, deleted_at = excluded.deleted_at`,
         [sourceId, pageId, page?.title ?? pageId, page?.parentId ?? null, now, page?.order ?? 0],
       )
-      await deleteSearchDoc(this.db, `chapter:${sourceId}:${pageId}`)
-      await deleteSearchDoc(this.db, `page_note:${sourceId}:${pageId}`)
+      await deleteSearchDoc(tx, `chapter:${sourceId}:${pageId}`)
+      await deleteSearchDoc(tx, `page_note:${sourceId}:${pageId}`)
     })
     return { deleted: true }
   }
@@ -913,19 +930,19 @@ export class LocalBackendRouter {
     const { body: purgedHtml } = await this.getChapterBody(sourceId, pageId)
     const candidateAssets = this.extractSourceAssetsFromHtml(sourceId, purgedHtml)
 
-    await this.db.transaction(async () => {
-      await deleteSearchDoc(this.db, `chapter:${sourceId}:${pageId}`)
-      await deleteSearchDoc(this.db, `page_note:${sourceId}:${pageId}`)
+    await this.db.transaction(async (tx = this.db) => {
+      await deleteSearchDoc(tx, `chapter:${sourceId}:${pageId}`)
+      await deleteSearchDoc(tx, `page_note:${sourceId}:${pageId}`)
       for (const n of noteRows) {
-        await deleteSearchDoc(this.db, `note:${n.id}`)
-        await this.db.run("DELETE FROM review_schedules WHERE item_type = 'cloze' AND item_id = ?", [n.id])
+        await deleteSearchDoc(tx, `note:${n.id}`)
+        await tx.run("DELETE FROM review_schedules WHERE item_type = 'cloze' AND item_id = ?", [n.id])
       }
-      await this.db.run("DELETE FROM review_schedules WHERE item_type = 'chapter' AND item_id = ?", [`${sourceId}:${pageId}`])
-      await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
-      await this.db.run('DELETE FROM chapter_edits WHERE source_id = ? AND id = ?', [sourceId, pageId])
-      await this.db.run('DELETE FROM imported_pages WHERE source_id = ? AND id = ?', [sourceId, pageId])
-      await this.db.run('DELETE FROM reading_states WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
-      await this.db.run('DELETE FROM notes WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
+      await tx.run("DELETE FROM review_schedules WHERE item_type = 'chapter' AND item_id = ?", [`${sourceId}:${pageId}`])
+      await tx.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
+      await tx.run('DELETE FROM chapter_edits WHERE source_id = ? AND id = ?', [sourceId, pageId])
+      await tx.run('DELETE FROM imported_pages WHERE source_id = ? AND id = ?', [sourceId, pageId])
+      await tx.run('DELETE FROM reading_states WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
+      await tx.run('DELETE FROM notes WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
     })
 
     // Clean disk artifacts: chapter HTML, subtitle VTTs, and assets exclusively used by this chapter
@@ -1132,6 +1149,10 @@ export class LocalBackendRouter {
   private async upsertNote(note: Record<string, unknown>): Promise<SelectionNote> {
     const now = utcNow()
     const id = String(note.id || makeUuid())
+    if (note.previousUpdate) {
+      const rows = await this.db.query<{ updated_at: string }>('SELECT updated_at FROM notes WHERE id = ?', [id])
+      if (rows[0]?.updated_at !== note.previousUpdate) throw new Error('批注已被修改，请重新加载后再编辑')
+    }
     const sourceId = String(note.source_id ?? note.sourceId ?? '')
     const pageId = String(note.page_id ?? note.pageId ?? '')
     const pageTitle = String(note.page_title ?? note.pageTitle ?? '')
@@ -1182,6 +1203,7 @@ export class LocalBackendRouter {
     const cur = this.mapNoteRow(rows[0])
     return this.upsertNote({
       id,
+      previousUpdate: patch.previousUpdate,
       source_id: cur.sourceId,
       page_id: cur.pageId,
       page_title: cur.pageTitle,
@@ -1305,14 +1327,12 @@ export class LocalBackendRouter {
 
     await this.fs.writeText(fullPath, vtt)
     try {
-      await this.db.transaction(async () => {
-        await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
-        await this.db.run(
-          `INSERT INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [sourceId, pageId, relPath, label, srclang, JSON.stringify(cues), now],
-        )
-      })
+      await this.db.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
+      await this.db.run(
+        `INSERT INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [sourceId, pageId, relPath, label, srclang, JSON.stringify(cues), now],
+      )
       const { body } = await this.getChapterBody(sourceId, pageId)
       const contentSrc = `/content/${encodeURIComponent(sourceId)}/${relPath}`
       const updatedBody = injectTrackIntoVideoHtml(body, { src: contentSrc, srclang, label })

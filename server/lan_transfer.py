@@ -283,6 +283,8 @@ def import_offline_zip_to_desktop(
             total_uncompressed += max(0, int(info.file_size))
             if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
                 raise ValueError("ZIP 解压后体积超过安全上限（1 GB）")
+            if rel in safe_entries:
+                raise ValueError("ZIP 中存在重复文件")
             safe_entries[rel] = info
 
         md_paths = sorted(
@@ -326,11 +328,8 @@ def import_offline_zip_to_desktop(
         if not ordered and "README.md" in safe_entries:
             ordered.append((base_name, "README.md", 0))
 
-        created_dir = False
-        try:
-            source_dir.mkdir(parents=True, exist_ok=True)
-            created_dir = True
-
+        with tempfile.TemporaryDirectory() as tmp:
+            source_dir = Path(tmp).resolve()
             # 1. Stream-extract assets/* safely
             assets_imported = 0
             for rel, info in safe_entries.items():
@@ -342,6 +341,8 @@ def import_offline_zip_to_desktop(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info, "r") as src_f, dest.open("wb") as dst_f:
                     shutil.copyfileobj(src_f, dst_f, length=STREAM_CHUNK_BYTES)
+                if dest.stat().st_size != info.file_size:
+                    raise IOError("快传资源接收不完整")
                 assets_imported += 1
 
             # 2. Materialize chapters
@@ -402,20 +403,25 @@ def import_offline_zip_to_desktop(
                 description=readme_desc or "通过手机局域网快传同步导入",
                 kind=FILE_SOURCE_KIND,
             )
-            store.save_source(source_cfg)
+            from .file_commit import file_commit
+            files = [(p, Path(source_id) / p.relative_to(source_dir)) for p in source_dir.rglob("*") if p.is_file()]
+            with file_commit(store, root, files):
+                if store.get_source(source_id) is not None or (root / source_id).exists():
+                    raise ValueError("资料源已存在，请重试")
+                store.save_source(source_cfg)
 
-            for record, rewritten_md, rendered_html in markdown_bodies:
-                store.save_page(task_id, source_id, record)
-                body_html = markdown_wrapper(rewritten_md, rendered_html)
-                with store.lock, store.db() as conn:
-                    conn.execute(
-                        """INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,revision,sort_order)
-                           VALUES(?,?,?,?,?,0,1,?)
-                           ON CONFLICT(source_id,id) DO UPDATE SET
-                             title=excluded.title,parent_id=excluded.parent_id,body=excluded.body,
-                             deleted=0,revision=chapter_edits.revision+1,sort_order=excluded.sort_order""",
-                        (source_id, record["id"], record["title"], record["parent_id"], body_html, record["order"]),
-                    )
+                for record, rewritten_md, rendered_html in markdown_bodies:
+                    store.save_page(task_id, source_id, record)
+                    body_html = markdown_wrapper(rewritten_md, rendered_html)
+                    with store.lock, store.db() as conn:
+                        conn.execute(
+                            """INSERT INTO chapter_edits(source_id,id,title,parent_id,body,deleted,revision,sort_order)
+                               VALUES(?,?,?,?,?,0,1,?)
+                               ON CONFLICT(source_id,id) DO UPDATE SET
+                                 title=excluded.title,parent_id=excluded.parent_id,body=excluded.body,
+                                 deleted=0,revision=chapter_edits.revision+1,sort_order=excluded.sort_order""",
+                            (source_id, record["id"], record["title"], record["parent_id"], body_html, record["order"]),
+                        )
 
             store._notify_search("rebuild_source", source_id)
             return {
@@ -425,10 +431,6 @@ def import_offline_zip_to_desktop(
                 "pagesImported": len(pages),
                 "assetsImported": assets_imported,
             }
-        except Exception:
-            if created_dir and source_dir.exists():
-                shutil.rmtree(source_dir, ignore_errors=True)
-            raise
 
 
 class LanTransferManager:

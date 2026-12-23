@@ -201,18 +201,21 @@ export async function runMigrations(
   const previousVersion = rows.length ? Number(rows[rows.length - 1].version) : 0
   const appliedVersions: number[] = []
 
+  if (rows.some(row => !migrations.some(m => m.version === Number(row.version)))) {
+    throw new Error('资料库版本不兼容，请使用对应版本的应用')
+  }
   const sorted = [...migrations].sort((a, b) => a.version - b.version)
   for (const migration of sorted) {
     if (appliedSet.has(migration.version)) continue
-    await db.transaction(async () => {
+    await db.transaction(async (tx = db) => {
       for (const stmt of migration.statements) {
-        await db.execute(stmt)
+        await tx.execute(stmt)
       }
-      await db.run(
+      await tx.run(
         'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
         [migration.version, migration.name, new Date().toISOString()],
       )
-      await db.execute(`PRAGMA user_version = ${migration.version}`)
+      await tx.execute(`PRAGMA user_version = ${migration.version}`)
     })
     appliedVersions.push(migration.version)
   }

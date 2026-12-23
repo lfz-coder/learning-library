@@ -6,6 +6,7 @@ const DB_NAME = 'learning_library'
 export class CapacitorSqliteExecutor implements SqlExecutor {
   private sqlite: SQLiteConnection
   private db: SQLiteDBConnection | null = null
+  private blocked = false
   private inTransaction = false
   private txQueue: Promise<unknown> = Promise.resolve()
 
@@ -23,9 +24,11 @@ export class CapacitorSqliteExecutor implements SqlExecutor {
       this.db = await this.sqlite.createConnection(DB_NAME, false, 'no-encryption', 1, false)
     }
     await this.db.open()
+    await this.db.execute('PRAGMA synchronous=FULL', false)
   }
 
   private async ensureDb(): Promise<SQLiteDBConnection> {
+    if (this.blocked) throw new Error('数据库回滚异常，请重启应用')
     if (!this.db) await this.open()
     return this.db!
   }
@@ -66,7 +69,8 @@ export class CapacitorSqliteExecutor implements SqlExecutor {
         try {
           await db.rollbackTransaction()
         } catch {
-          // Ignore rollback failure if transaction was already aborted
+          this.blocked = true
+          throw new Error('数据库事务状态未知，请重启应用', { cause: err })
         }
         throw err
       } finally {
@@ -76,5 +80,22 @@ export class CapacitorSqliteExecutor implements SqlExecutor {
     const next = this.txQueue.then(runTx, runTx)
     this.txQueue = next.then(() => undefined, () => undefined)
     return next
+  }
+}
+
+// Only callback-scoped operations may join an open transaction. Background
+// import tasks otherwise share the same bridge connection as foreground edits.
+export function serializeSql(connection: SqlExecutor): SqlExecutor {
+  let tail = Promise.resolve()
+  function enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const next = tail.then(fn)
+    tail = next.then(() => {}, () => {})
+    return next
+  }
+  return {
+    execute: sql => enqueue(() => connection.execute(sql)),
+    run: (sql, params) => enqueue(() => connection.run(sql, params)),
+    query: <T>(sql: string, params?: unknown[]) => enqueue(() => connection.query<T>(sql, params)),
+    transaction: fn => enqueue(() => connection.transaction(() => fn(connection))),
   }
 }

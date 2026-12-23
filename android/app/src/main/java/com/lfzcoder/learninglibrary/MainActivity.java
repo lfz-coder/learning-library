@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(LibraryFilesPlugin.class);
         registerPlugin(OfflineDictionaryPlugin.class);
         registerPlugin(WebScraperPlugin.class);
         registerPlugin(LanTransferPlugin.class);

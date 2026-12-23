@@ -182,8 +182,9 @@ def save_source_asset(
 
     assets_dir.mkdir(parents=True, exist_ok=True)
     target = assets_dir / f"{checksum}{ext}"
-    if not target.exists():
-        target.write_bytes(data)
+    from .snapshot_files import publish, matches_checksum
+    if not matches_checksum(target, checksum, lambda: None):
+        publish(target, data)
 
     result: dict[str, Any] = {
         "url": f"/content/{quote(clean_source_id, safe='')}/assets/{checksum}{ext}",

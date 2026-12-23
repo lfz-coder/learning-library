@@ -42,9 +42,8 @@ document.addEventListener(
 )
 
 void initBackend()
+  .then(() => { createApp(App).mount('#app') })
   .catch(err => {
     console.error('[learning-library] backend init failed:', err)
-  })
-  .finally(() => {
-    createApp(App).mount('#app')
+    document.getElementById('app')!.textContent = '资料初始化或恢复失败。请保留应用数据，检查可用空间后重启。' + String(err)
   })

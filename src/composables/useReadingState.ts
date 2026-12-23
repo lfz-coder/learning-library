@@ -97,8 +97,9 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
     try {
       localStorage.setItem(draftKey, JSON.stringify(drafts))
     } catch {
-      /* Keep in-memory draft if storage is unavailable. */
+      return false
     }
+    return true
   }
 
   function scheduleRetry(page: ContentPage, delayMs = 2000) {
@@ -130,7 +131,9 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
       }
       delete errors.value[id]
     } catch {
-      errors.value[id] = '本地服务暂时未连接，笔记已保存在浏览器缓存中，恢复后会自动写入。'
+      errors.value[id] = persistDrafts()
+        ? '保存失败，修改已暂存在浏览器缓存中，请检查可用空间并重试。'
+        : '保存和草稿缓存均失败，请勿关闭页面，请先复制笔记并清理存储空间。'
       if (allowRetry) scheduleRetry(page, 2500)
     } finally {
       inflight.delete(id)
@@ -176,6 +179,7 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
           drafts[id] = {
             note: legacy.note,
             progress: legacy.progress,
+            plan: legacy.plan,
             bookmarked: !!legacy.bookmarked,
             review_flag: !!legacy.review_flag,
           }
@@ -192,6 +196,7 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
   async function loadSourceStates(sourceId: string | null | undefined) {
     if (!sourceId) return
     try {
+      const before = new Map(revisions)
       const { states: remote } = await api<SourceStatesResponse>(
         `/api/sources/${encodeURIComponent(sourceId)}/states`,
       )
@@ -201,7 +206,7 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
         if (!item?.pageId) continue
         remotePageIds.add(item.pageId)
         const id = keyFor(sourceId, item.pageId)
-        if (drafts[id]) continue
+        if (drafts[id] || before.get(id) !== revisions.get(id)) continue
         cacheEntry(sourceId, item.pageId, {
           note: item.note ?? '',
           progress: item.progress ?? 0,
@@ -214,7 +219,7 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
       // Clear stale local bookmark/review flags for pages that no longer exist in backend states
       const prefix = sourceId + '/'
       for (const [k, existing] of Object.entries(states.value)) {
-        if (!k.startsWith(prefix)) continue
+        if (!k.startsWith(prefix) || before.get(k) !== revisions.get(k)) continue
         const pid = k.slice(prefix.length)
         if (!remotePageIds.has(pid) && !drafts[k] && (existing.bookmarked || existing.review_flag)) {
           cacheEntry(sourceId, pid, { bookmarked: false, review_flag: false })

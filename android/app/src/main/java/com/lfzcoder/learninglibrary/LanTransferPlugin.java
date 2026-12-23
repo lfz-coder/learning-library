@@ -183,9 +183,9 @@ public class LanTransferPlugin extends Plugin {
             return;
         }
         String cleanedName = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
-        final String safeName = (cleanedName.isEmpty() || cleanedName.startsWith("."))
+        final String safeName = java.util.UUID.randomUUID() + "-" + ((cleanedName.isEmpty() || cleanedName.startsWith("."))
             ? "lan-package.zip"
-            : cleanedName;
+            : cleanedName);
 
         AtomicBoolean cancelled = new AtomicBoolean(false);
         cancelFlags.put(taskId, cancelled);
@@ -238,12 +238,10 @@ public class LanTransferPlugin extends Plugin {
                         }
                     }
                     out.flush();
+                    out.getFD().sync();
                 }
-
-                if (finalFile.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    finalFile.delete();
-                }
+                if (loaded == 0 || (total >= 0 && loaded != total) || tmpPart.length() != loaded)
+                    throw new IOException("接收文件长度不符");
                 if (!tmpPart.renameTo(finalFile)) {
                     throw new IOException("保存临时数据包失败");
                 }

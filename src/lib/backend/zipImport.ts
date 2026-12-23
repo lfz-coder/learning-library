@@ -1,3 +1,4 @@
+import { stageImport } from './fileCommit'
 import { unzipSync, strFromU8 } from 'fflate'
 import { renderMarkdownToHtml } from '../markdown'
 import { parseVttClient } from '../subtitles'
@@ -280,6 +281,33 @@ function safeId(raw: string | undefined): string | null {
 export const MAX_IMPORT_ZIP_BYTES = 512 * 1024 * 1024
 const MAX_UNZIP_TOTAL_BYTES = 768 * 1024 * 1024
 
+// fflate inflates entries without checking their central-directory CRC.
+const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
+  let value = index
+  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0)
+  return value
+})
+
+function verifyEntries(bytes: Uint8Array, names: string[], entries: Record<string, Uint8Array>) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  const u32 = (offset: number) => view.getUint32(offset, true)
+  const u16 = (offset: number) => view.getUint16(offset, true)
+  let end = bytes.length - 22
+  while (end >= 0 && u32(end) !== 0x06054b50) end--
+  let offset = u32(end + 16)
+  if (end >= 20 && u32(end - 20) === 0x07064b50) {
+    offset = Number(view.getBigUint64(Number(view.getBigUint64(end - 12, true)) + 48, true))
+  }
+  for (const name of names) {
+    const data = entries[name]
+    if (u32(offset) !== 0x02014b50 || data.length !== u32(offset + 24)) throw new Error('文件长度不符')
+    let crc = -1
+    for (let i = 0; i < data.length; i++) crc = crcTable[(crc ^ data[i]) & 255] ^ (crc >>> 8)
+    if ((~crc >>> 0) !== u32(offset + 16)) throw new Error('文件校验失败')
+    offset += 46 + u16(offset + 28) + u16(offset + 30) + u16(offset + 32)
+  }
+}
+
 export async function importOfflinePackageZip(
   zipBytes: Uint8Array,
   filename: string,
@@ -292,9 +320,11 @@ export async function importOfflinePackageZip(
   let entries: Record<string, Uint8Array>
   let totalUncompressed = 0
   let bombExceeded = false
+  const names: string[] = []
   try {
     entries = unzipSync(zipBytes, {
       filter(file) {
+        names.push(file.name)
         totalUncompressed += file.originalSize || 0
         if (totalUncompressed > MAX_UNZIP_TOTAL_BYTES) {
           bombExceeded = true
@@ -303,16 +333,27 @@ export async function importOfflinePackageZip(
         return true
       },
     })
+    if (!bombExceeded) verifyEntries(zipBytes, names, entries)
   } catch {
     throw new Error('无法解压该文件，请确认它是桌面版导出的离线知识包 ZIP')
   }
   if (bombExceeded) {
     throw new Error('压缩包解压后体积超过手机安全上限，已中止导入。请在桌面端拆分后分别导入。')
   }
+  if (new Set(names.filter(name => !name.endsWith('/'))).size !== names.filter(name => !name.endsWith('/')).length) {
+    throw new Error('压缩包包含重复文件')
+  }
   const cleanEntries = new Map<string, Uint8Array>()
   for (const [rawKey, data] of Object.entries(entries)) {
     const safe = sanitizeZipPath(rawKey)
+    if (safe && cleanEntries.has(safe)) throw new Error('压缩包包含重复路径')
     if (safe) cleanEntries.set(safe, data)
+  }
+
+  if (fs.publisher) {
+    return stageImport(db, fs, fs.publisher, (batch, files) => cleanEntries.has('backup.json')
+      ? importBackupZip(cleanEntries, batch, files)
+      : importChapters(cleanEntries, filename, batch, files))
   }
 
   // SQLite cannot roll back media and HTML. Journal each destination before
@@ -465,19 +506,19 @@ async function importChapters(
   let notesImported = 0
   let subtitlesIndexed = 0
 
-  await db.transaction(async () => {
+  await db.transaction(async (tx = db) => {
     // Keep the phone's own shelf state (group, pin, original created_at) on re-import.
-    await db.run(
+    await tx.run(
       `INSERT INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
        VALUES (?, ?, 0, NULL, NULL, 0, NULL, ?, ?)
        ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, archived = 0, archived_at = NULL, updated_at = excluded.updated_at`,
       [sourceId, JSON.stringify(sourceConfig), now, now],
     )
-    await db.run('DELETE FROM imported_pages WHERE source_id = ?', [sourceId])
-    await db.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [sourceId])
+    await tx.run('DELETE FROM imported_pages WHERE source_id = ?', [sourceId])
+    await tx.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [sourceId])
 
     for (const page of pages) {
-      await db.run(
+      await tx.run(
         `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [sourceId, page.id, page.parentId, page.title, page.slug, page.pageType, page.originalUrl, page.localPath || '', page.order, now],
@@ -487,7 +528,7 @@ async function importChapters(
         const vtt = vttTexts.get(tr.relPath)
         if (!vtt) continue
         const cues = parseVttClient(vtt)
-        await db.run(
+        await tx.run(
           `INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
           [sourceId, page.id, tr.relPath, tr.label, tr.srclang, JSON.stringify(cues), now],
@@ -498,7 +539,7 @@ async function importChapters(
 
     // Progress / notes written on the phone win over the copy inside the package.
     for (const st of pageNotesToSave) {
-      await db.run(
+      await tx.run(
         `INSERT INTO reading_states(source_id, page_id, note, progress, bookmarked, review_flag, plan_json, updated_at)
          VALUES (?, ?, ?, ?, 0, 0, '[]', ?)
          ON CONFLICT(source_id, page_id) DO NOTHING`,
@@ -511,7 +552,7 @@ async function importChapters(
       const noteId = `note-${shortHash(`${sourceId}:${sn.pageId}:${idx}:${sn.quote}`)}`
       const color: NoteColor = 'amber'
       const style: NoteStyle = 'highlight'
-      const res = await db.run(
+      const res = await tx.run(
         `INSERT INTO notes(id, source_id, page_id, page_title, quote, content, anchor_json, color, style, tags_json, cloze, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, '[]', 0, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
@@ -522,7 +563,7 @@ async function importChapters(
 
     // Rebuild the source's index from what is actually stored, so removed chapters drop out
     // and the phone's newer notes (kept above) are what search finds.
-    await reindexSource(db, fs, sourceId, now)
+    await reindexSource(tx, fs, sourceId, now)
   })
 
   return {
@@ -571,7 +612,24 @@ async function importBackupZip(
     throw new Error('备份包中的 backup.json 格式无效')
   }
   const list = <T>(value: T[] | undefined): T[] => (Array.isArray(value) ? value : [])
-  const rawSources = list(payload.sources as Array<SourceConfig & { archivedAt?: string; archived?: boolean | number; payload?: string }>)
+  if (!payload || !['sources', 'notes', 'readingStates', 'archivedSources', 'chapterEdits', 'vocabulary', 'sourceGroups'].some(k => Array.isArray(Reflect.get(payload, k)))) {
+    throw new Error('备份文件格式无效')
+  }
+  for (const key of ['sources', 'archivedSources', 'notes', 'readingStates', 'chapterEdits', 'sourceGroups',
+    'importedPages', 'chapterSubtitles', 'vocabulary', 'reviewSchedules']) {
+    if (key in payload && !Array.isArray(Reflect.get(payload, key))) throw new Error('备份数据表格式无效')
+  }
+  const inventory = cleanEntries.get('backup_meta.json')
+  if (inventory) {
+    const meta = JSON.parse(strFromU8(inventory))
+    const content = [...cleanEntries].filter(([path]) => path.startsWith('content/'))
+    if ((meta.contentFiles != null && meta.contentFiles !== content.length) ||
+        (meta.contentBytes != null && meta.contentBytes !== content.reduce((sum, [, bytes]) => sum + bytes.length, 0))) {
+      throw new Error('备份文件数量或大小不符')
+    }
+  }
+  const archived = (payload as { archivedSources?: SourceConfig[] }).archivedSources ?? []
+  const rawSources = list([...(payload.sources ?? []), ...archived.map(s => ({ ...s, archived: true }))] as Array<SourceConfig & { archivedAt?: string; archived?: boolean | number; payload?: string }>)
   const sources: Array<SourceConfig & { archivedAt?: string; archived?: boolean | number }> = []
   for (const item of rawSources) {
     let resolved: (SourceConfig & { archivedAt?: string; archived?: boolean | number }) | null = item
@@ -590,11 +648,11 @@ async function importBackupZip(
         resolved = null
       }
     }
-    if (resolved && safeId(resolved.id)) {
-      sources.push(resolved)
-    }
+    if (!resolved || !safeId(resolved.id)) throw new Error('备份中的资料源无效')
+    sources.push(resolved)
   }
   const sourceIds = new Set(sources.map(s => s.id))
+  if (sourceIds.size !== sources.length) throw new Error('备份中的资料源重复')
 
   let assetsImported = 0
   for (const [relPath, bytes] of cleanEntries.entries()) {
@@ -622,26 +680,26 @@ async function importBackupZip(
   let pagesImported = 0
   let notesImported = 0
 
-  await db.transaction(async () => {
+  await db.transaction(async (tx = db) => {
     for (const g of list(payload.sourceGroups)) {
       if (!safeId(str(g.id))) continue
-      await db.run(
+      await tx.run(
         `INSERT OR REPLACE INTO source_groups(id, name, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
         [str(g.id), str(g.name, '未命名分组'), Number(g.sortOrder ?? g.sort_order ?? 0), str(g.createdAt ?? g.created_at, now), str(g.updatedAt ?? g.updated_at, now)],
       )
     }
     for (const s of sources) {
       const archivedFlag = s.archived || Boolean(s.archivedAt) ? 1 : 0
-      await db.run(
+      await tx.run(
         `INSERT OR REPLACE INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [s.id, JSON.stringify(s), archivedFlag, archivedFlag ? (s.archivedAt ?? now) : null, s.groupId ?? null, s.pinned ? 1 : 0, s.pinnedAt ?? null, s.createdAt || now, s.updatedAt || now],
       )
-      await db.run('DELETE FROM imported_pages WHERE source_id = ?', [s.id])
+      await tx.run('DELETE FROM imported_pages WHERE source_id = ?', [s.id])
     }
 
     const insertPage = (sid: string, p: BackupRow, order: number) =>
-      db.run(
+      tx.run(
         `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
@@ -676,7 +734,7 @@ async function importBackupZip(
     for (const e of list(payload.chapterEdits)) {
       const sid = str(e.source_id)
       if (!sourceIds.has(sid) || !str(e.id)) continue
-      await db.run(
+      await tx.run(
         `INSERT OR REPLACE INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [sid, str(e.id), str(e.title, '未命名章节'), (e.parent_id ?? null) as string | null, (e.body ?? null) as string | null,
@@ -687,7 +745,7 @@ async function importBackupZip(
     for (const st of list(payload.readingStates)) {
       const sid = str(st.source_id)
       if (!sourceIds.has(sid) || !str(st.page_id)) continue
-      await db.run(
+      await tx.run(
         `INSERT OR REPLACE INTO reading_states(source_id, page_id, note, progress, bookmarked, review_flag, plan_json, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [sid, str(st.page_id), str(st.note), Number(st.progress || 0), st.bookmarked ? 1 : 0, st.review_flag ? 1 : 0, jsonText(st.plan_json, '[]'), now],
@@ -698,7 +756,7 @@ async function importBackupZip(
       const sid = str(row.source_id)
       const rel = sanitizeZipPath(str(row.rel_path))
       if (!sourceIds.has(sid) || !str(row.page_id) || !rel) continue
-      await db.run(
+      await tx.run(
         'INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [sid, str(row.page_id), rel, str(row.label, '字幕'), str(row.srclang, 'zh'), jsonText(row.cues_json, '[]'), now],
       )
@@ -707,7 +765,7 @@ async function importBackupZip(
       const sid = str(n.source_id)
       if (!sourceIds.has(sid) || !str(n.id) || !str(n.page_id)) continue
       const anchor = n.anchor ?? n.anchor_json
-      await db.run(
+      await tx.run(
         `INSERT OR REPLACE INTO notes(id, source_id, page_id, page_title, quote, content, anchor_json, color, style, tags_json, cloze, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [str(n.id), sid, str(n.page_id), str(n.page_title), str(n.quote), str(n.content),
@@ -719,7 +777,7 @@ async function importBackupZip(
 
     for (const v of list(payload.vocabulary)) {
       if (!str(v.id) || !str(v.word)) continue
-      await db.run(
+      await tx.run(
         `INSERT INTO vocabulary(id, word, word_lower, phonetic, meanings_json, tags_json, lemma, lemma_hint, source_id, page_id, page_title, context_snippet, note, lookup_count, mastered, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(word_lower) DO UPDATE SET
@@ -734,7 +792,7 @@ async function importBackupZip(
 
     for (const r of list(payload.reviewSchedules)) {
       if (!str(r.item_type) || !str(r.item_id)) continue
-      await db.run(
+      await tx.run(
         `INSERT OR REPLACE INTO review_schedules(item_type, item_id, interval_days, ease_factor, reps, lapses, due_at, last_reviewed_at, last_rating, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [str(r.item_type), str(r.item_id), Number(r.interval_days ?? 0), Number(r.ease_factor ?? 2.5), Number(r.reps ?? 0),
@@ -742,7 +800,7 @@ async function importBackupZip(
       )
     }
 
-    for (const s of sources) await reindexSource(db, fs, s.id, now)
+    for (const s of sources) await reindexSource(tx, fs, s.id, now)
   })
 
   const firstSource = sources[0]

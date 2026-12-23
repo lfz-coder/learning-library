@@ -64,6 +64,7 @@ def get_max_backup_bytes() -> int:
 def build_backup_payload(store: TaskStore) -> dict[str, Any]:
     """Export all user & library business tables (excluding FTS5, diagnostics, tasks, and mcp_token)."""
     with store.lock, store.db() as conn:
+        conn.execute("BEGIN")
         group_rows = conn.execute(
             "SELECT id, name, sort_order, created_at, updated_at FROM source_groups ORDER BY sort_order ASC, created_at ASC"
         ).fetchall()
@@ -136,7 +137,16 @@ def _select_source_folders(content_root: Path, source_ids: list[str]) -> list[st
     return folders
 
 
+def _walk_error(error):
+    raise error
+
+
 def create_backup_zip(store: TaskStore, content_root: Path) -> tuple[Path, str, dict[str, Any]]:
+    with store.lock:
+        return _create_backup_zip(store, content_root)
+
+
+def _create_backup_zip(store: TaskStore, content_root: Path) -> tuple[Path, str, dict[str, Any]]:
     """Build a streaming disk-backed ZIP64 backup archive; caller must unlink the returned Path."""
     payload = build_backup_payload(store)
     root_resolved = content_root.resolve()
@@ -161,7 +171,7 @@ def create_backup_zip(store: TaskStore, content_root: Path) -> tuple[Path, str, 
             # 1. _media/
             media_dir = root_resolved / "_media"
             if media_dir.is_dir():
-                for walk_root, _dirs, files in os.walk(media_dir, followlinks=False):
+                for walk_root, _dirs, files in os.walk(media_dir, followlinks=False, onerror=_walk_error):
                     for name in sorted(files):
                         fp = Path(walk_root) / name
                         if fp.is_symlink() or not fp.is_file():
@@ -177,7 +187,7 @@ def create_backup_zip(store: TaskStore, content_root: Path) -> tuple[Path, str, 
                 folder_dir = (root_resolved / folder).resolve()
                 if folder_dir.parent != root_resolved or not folder_dir.is_dir():
                     continue
-                for walk_root, dirs, files in os.walk(folder_dir, followlinks=False):
+                for walk_root, dirs, files in os.walk(folder_dir, followlinks=False, onerror=_walk_error):
                     rel_dir = Path(walk_root).relative_to(folder_dir)
                     # Prune top-level versions/ directory (re-crawl archive, excluded from backup)
                     if not rel_dir.parts:
@@ -218,6 +228,9 @@ def create_backup_zip(store: TaskStore, content_root: Path) -> tuple[Path, str, 
                 json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"),
                 compress_type=zipfile.ZIP_DEFLATED,
             )
+        with zipfile.ZipFile(tmp_path) as check:
+            if check.testzip() is not None:
+                raise IOError("备份校验失败")
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -232,6 +245,8 @@ def restore_backup_json(store: TaskStore, data: Any) -> dict[str, int]:
     if not isinstance(data, dict) or not any(k in data for k in RECOGNIZED_BACKUP_KEYS):
         raise ValueError("备份文件格式无效")
 
+    if any(key in data and not isinstance(data[key], list) for key in RECOGNIZED_BACKUP_KEYS):
+        raise ValueError("备份数据表格式无效")
     counts = {
         "groups": 0,
         "sources": 0,
@@ -694,6 +709,8 @@ def restore_backup_zip(
 
     with zf_ctx as zf:
         infos = zf.infolist()
+        if len({i.filename for i in infos}) != len(infos):
+            raise ValueError("备份包含重复路径")
         if len(infos) > max_files:
             raise ValueError(f"备份包文件数超过 {max_files} 上限")
 
@@ -749,27 +766,20 @@ def restore_backup_zip(
                         total_written += len(chunk)
                         if total_written > max_uncompressed_bytes:
                             raise ValueError("备份包解压总大小超过安全上限")
-                        dst_h.write(chunk)
+                        if dst_h.write(chunk) != len(chunk):
+                            raise IOError("解压文件写入不完整")
                 staged_files.append((staged_target, rel_content))
 
-            # Commit database changes atomically before publishing staged files.
-            counts = restore_backup_json(store, payload)
-
-            # Publish staged files to public/content/ safely.
-            restored_files = 0
-            for staged_target, rel_content in staged_files:
-                dest = (root_resolved / rel_content).resolve()
-                if not dest.is_relative_to(root_resolved):
-                    continue
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                tmp_dest = dest.parent / f".restore-{os.getpid()}-{restored_files}.tmp"
-                try:
-                    shutil.copy2(staged_target, tmp_dest)
-                    os.replace(tmp_dest, dest)
-                except Exception:
-                    tmp_dest.unlink(missing_ok=True)
-                    raise
-                restored_files += 1
+            if "backup_meta.json" in zf.namelist():
+                if zf.getinfo("backup_meta.json").file_size > MAX_BACKUP_JSON_BYTES:
+                    raise ValueError("备份元数据过大")
+                meta = json.loads(zf.read("backup_meta.json"))
+                if meta.get("contentFiles", len(staged_files)) != len(staged_files) or meta.get("contentBytes", total_written) != total_written:
+                    raise ValueError("备份文件数量或大小不符")
+            from .file_commit import file_commit
+            with file_commit(store, root_resolved, staged_files):
+                counts = restore_backup_json(store, payload)
+            restored_files = len(staged_files)
 
     return {
         "restored": counts,
