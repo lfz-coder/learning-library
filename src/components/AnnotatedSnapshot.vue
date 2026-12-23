@@ -307,6 +307,26 @@ function getLocated(note: SelectionNote): LocateResult | null {
   return res
 }
 
+const SCROLL_CLIP_SELECTOR = '.snapshot-table-scroll, pre, .katex-display, .math.display'
+
+function findScrollClipContainer(node: Node | undefined, root: HTMLElement | undefined): HTMLElement | null {
+  if (!node || !root) return null
+  let cur: HTMLElement | null = node instanceof HTMLElement ? node : node.parentElement
+  while (cur && cur !== root) {
+    if (cur.matches(SCROLL_CLIP_SELECTOR)) return cur
+    cur = cur.parentElement
+  }
+  return null
+}
+
+function getSharedScrollClipRect(startNode: Node | undefined, endNode: Node | undefined): DOMRect | null {
+  const c1 = findScrollClipContainer(startNode, body.value)
+  if (!c1) return null
+  const c2 = findScrollClipContainer(endNode, body.value)
+  if (c1 !== c2) return null
+  return c1.getBoundingClientRect()
+}
+
 function layout() {
   if (!index || !host.value) return
   const placedMarkers: typeof markers.value = []
@@ -323,29 +343,57 @@ function layout() {
     const start = loc.start
     const len = loc.length
     const rects = index.rects(start, len)
+    const startNode = index.nodeAt(start)
+    const endNode = index.nodeAt(start + len - 1)
+    const clipRect = getSharedScrollClipRect(startNode, endNode)
+    const clipBox = clipRect ? relativeBox(clipRect) : null
+    const visibleRects = clipRect
+      ? rects
+          .map(r => {
+            const left = Math.max(r.left, clipRect.left)
+            const right = Math.min(r.right, clipRect.right)
+            const top = Math.max(r.top, clipRect.top)
+            const bottom = Math.min(r.bottom, clipRect.bottom)
+            if (right - left <= 0.5 || bottom - top <= 0.5) return null
+            return { ...r, left, top, right, bottom, width: right - left, height: bottom - top }
+          })
+          .filter((r): r is typeof rects[number] => r !== null)
+      : rects
+
     const color = note.color || 'amber'
     const style = note.style || 'highlight'
     const hasNote = !!note.content.trim()
     const cloze = Boolean(note.cloze)
     let widestIdx = 0
     let widestWidth = -1
-    rects.forEach((r, idx) => {
+    visibleRects.forEach((r, idx) => {
       if (r.width > widestWidth) {
         widestWidth = r.width
         widestIdx = idx
       }
     })
-    rects.forEach((r, idx) => {
+    visibleRects.forEach((r, idx) => {
       const box = relativeBox(r)
       const padX = r.isObject ? 4 : 2
       const padY = r.isObject ? 4 : 1
+      let left = Math.max(0, box.left - padX)
+      let right = box.right + padX
+      let top = Math.max(0, box.top - padY)
+      let bottom = box.bottom + padY
+      if (clipBox) {
+        left = Math.max(left, clipBox.left)
+        right = Math.min(right, clipBox.right)
+        top = Math.max(top, clipBox.top)
+        bottom = Math.min(bottom, clipBox.bottom)
+        if (right - left <= 0.5 || bottom - top <= 0.5) return
+      }
       placedRects.push({
         key: `${note.id}-${idx}`,
         noteId: note.id,
-        left: Math.max(0, box.left - padX),
-        top: Math.max(0, box.top - padY),
-        width: box.width + padX * 2,
-        height: box.height + padY * 2,
+        left,
+        top,
+        width: right - left,
+        height: bottom - top,
         color,
         style,
         cloze,
@@ -356,12 +404,16 @@ function layout() {
 
     const endRect = index.endRect(start, len)
     if (!endRect || (!endRect.height && !endRect.width)) continue
+    if (clipRect && (endRect.right <= clipRect.left + 1 || endRect.left >= clipRect.right - 1)) continue
     const box = relativeBox(endRect)
+    const maxMarkerLeft = clipBox
+      ? Math.min(Math.max(0, box.hostWidth - 20), Math.max(clipBox.left, clipBox.right - 10))
+      : Math.max(0, box.hostWidth - 20)
     const pos = {
-      left: Math.min(Math.max(0, box.right + 2), Math.max(0, box.hostWidth - 20)),
+      left: Math.min(Math.max(clipBox ? clipBox.left : 0, box.right + 2), maxMarkerLeft),
       top: box.bottom,
     }
-    const endpoint = index.nodeAt(start + len - 1)
+    const endpoint = endNode
     if (endpoint instanceof Element) {
       pos.left = Math.max(0, pos.left - 19)
       pos.top += 5

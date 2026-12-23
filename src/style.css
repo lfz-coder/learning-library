@@ -1629,32 +1629,46 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 
 /* Annotated Snapshot & Non-Destructive Highlights */
 .annotated-snapshot { position: relative; display: flow-root; }
-.highlight-layer { position: absolute; inset: 0; pointer-events: none; z-index: 0; }
+.highlight-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  mix-blend-mode: multiply;
+}
 
 /* Theme-specific semantic highlight tuning for dark & eink themes */
+:root[data-theme="koma-night"] .highlight-layer,
+:root[data-theme="dark"] .highlight-layer,
+:root[data-theme="midnight"] .highlight-layer,
+:root[data-theme="forest"] .highlight-layer,
+:root[data-theme="mocha"] .highlight-layer,
+:root[data-theme="dusk"] .highlight-layer {
+  mix-blend-mode: screen;
+}
 :root[data-theme="koma-night"],
 :root[data-theme="dark"],
 :root[data-theme="midnight"],
 :root[data-theme="forest"],
 :root[data-theme="mocha"],
 :root[data-theme="dusk"] {
-  --hl-amber-bg: rgba(235, 186, 76, 0.24);
-  --hl-amber-active: rgba(235, 186, 76, 0.40);
+  --hl-amber-bg: rgba(235, 186, 76, 0.28);
+  --hl-amber-active: rgba(235, 186, 76, 0.44);
   --hl-amber-line: #e4b654;
   --hl-amber-dot: #e4b654;
 
-  --hl-sage-bg: rgba(110, 190, 142, 0.22);
-  --hl-sage-active: rgba(110, 190, 142, 0.38);
+  --hl-sage-bg: rgba(110, 190, 142, 0.26);
+  --hl-sage-active: rgba(110, 190, 142, 0.42);
   --hl-sage-line: #6ec492;
   --hl-sage-dot: #6ec492;
 
-  --hl-sky-bg: rgba(112, 180, 240, 0.23);
-  --hl-sky-active: rgba(112, 180, 240, 0.39);
+  --hl-sky-bg: rgba(112, 180, 240, 0.27);
+  --hl-sky-active: rgba(112, 180, 240, 0.43);
   --hl-sky-line: #76b8f2;
   --hl-sky-dot: #76b8f2;
 
-  --hl-rose-bg: rgba(232, 134, 152, 0.23);
-  --hl-rose-active: rgba(232, 134, 152, 0.39);
+  --hl-rose-bg: rgba(232, 134, 152, 0.27);
+  --hl-rose-active: rgba(232, 134, 152, 0.43);
   --hl-rose-line: #e28296;
   --hl-rose-dot: #e28296;
 }
@@ -1684,7 +1698,6 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .highlight-rect[data-color="sky"]   { --hl-bg: var(--hl-sky-bg);   --hl-active: var(--hl-sky-active);   --hl-line: var(--hl-sky-line); }
 .highlight-rect[data-color="rose"]  { --hl-bg: var(--hl-rose-bg);  --hl-active: var(--hl-rose-active);  --hl-line: var(--hl-rose-line); }
 
-:root:not([data-theme="koma-night"]):not([data-theme="dark"]):not([data-theme="midnight"]):not([data-theme="forest"]):not([data-theme="mocha"]):not([data-theme="dusk"]) .highlight-rect[data-style="highlight"] { mix-blend-mode: multiply; }
 .highlight-rect.active {
   background: var(--hl-active);
   box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--hl-line) 92%, transparent);
@@ -1733,7 +1746,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   --hl-line: var(--hl-amber-line);
   --hl-bg: var(--hl-amber-bg);
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   transform: translateY(-7px);
   width: 19px;
   height: 19px;
@@ -1765,7 +1778,7 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 .passage-marker-dot {
   --hl-dot: var(--hl-amber-dot);
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   transform: translate(2px, -4px);
   width: 10px;
   height: 10px;

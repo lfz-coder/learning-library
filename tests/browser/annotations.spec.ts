@@ -616,3 +616,199 @@ test('trailing newline on list item annotation still renders sticky-note marker 
     await request.delete(`/api/trash/chapters/d2l-zh/${encodeURIComponent(pageId)}`).catch(() => null)
   }
 })
+
+test('highlights render above opaque table & code block backgrounds, stay clipped on horizontal scroll, and keep markers on top', async ({ page, request }) => {
+  const title = '表格与代码块高亮层叠及横向滚动裁剪回归'
+  const created = await request.post('/api/library/d2l-zh/chapters', {
+    data: {
+      title,
+      parentId: null,
+      body: [
+        '<p>普通段落批注回归验证文字，确保正文高亮与便利贴脚标保持正常。</p>',
+        '<table>',
+        '<thead><tr><th>演进轨道</th><th>实现位置</th><th>适用场景</th><th>核心机制</th></tr></thead>',
+        '<tbody><tr>',
+        '<td>轨道一：ORM 自动按需补列</td>',
+        '<td><code>DBMapper&lt;T&gt;::alterTable()</code></td>',
+        '<td>占日常 90% 的向后兼容变更</td>',
+        '<td>用 <code>PRAGMA table_info</code> 比对旧表与 C++ 字段绑定，缺列自动拼 <code>ALTER TABLE ... ADD COLUMN</code> 补齐，无需手写升级脚本</td>',
+        '</tr></tbody>',
+        '</table>',
+        '<pre data-lang="python"><code>def migrate_schema(conn):\n    cols = conn.execute("PRAGMA table_info(notes)").fetchall()\n    return [c[1] for c in cols]\n</code></pre>',
+      ].join('\n'),
+    },
+  })
+  expect(created.ok()).toBeTruthy()
+  const createdData = await created.json()
+  const pageId = createdData.page?.id ?? createdData.id
+  expect(pageId).toBeTruthy()
+
+  const now = new Date().toISOString()
+  const ts = Date.now()
+  const seededNotes = [
+    {
+      id: `tbl-cell-note-${ts}`,
+      quote: '用 PRAGMA table_info 比对旧表与 C++ 字段绑定，缺列自动拼 ALTER TABLE ... ADD COLUMN 补齐',
+      content: '表格单元格批注：必须显示绿色高亮底色与脚标。',
+      color: 'sage',
+      style: 'highlight',
+      cloze: true,
+    },
+    {
+      id: `pre-code-note-${ts}`,
+      quote: 'cols = conn.execute("PRAGMA table_info(notes)").fetchall()',
+      content: '代码块批注：必须在代码块背景之上可见。',
+      color: 'amber',
+      style: 'highlight',
+      cloze: false,
+    },
+    {
+      id: `para-note-${ts}`,
+      quote: '普通段落批注回归验证文字',
+      content: '正文段落批注回归。',
+      color: 'sky',
+      style: 'highlight',
+      cloze: false,
+    },
+  ]
+
+  try {
+    for (const item of seededNotes) {
+      const resp = await request.post('/api/notes', {
+        data: {
+          note: {
+            id: item.id,
+            source_id: 'd2l-zh',
+            page_id: pageId,
+            page_title: title,
+            quote: item.quote,
+            content: item.content,
+            anchor: null,
+            color: item.color,
+            style: item.style,
+            tags: [],
+            cloze: item.cloze,
+            created_at: now,
+            updated_at: now,
+          },
+        },
+      })
+      expect(resp.ok()).toBeTruthy()
+    }
+
+    await page.goto('/')
+    await page.getByRole('button', { name: title, exact: true }).click()
+    await expect(page.locator('.snapshot .snapshot-table-scroll')).toBeVisible()
+    await expect(page.locator('.passage-marker')).toHaveCount(3)
+
+    // 1. Verify stacking order: .snapshot < .highlight-layer < .passage-marker, and pointer-events: none
+    const layerStats = await page.evaluate(() => {
+      const snap = document.querySelector('.snapshot') as HTMLElement
+      const hl = document.querySelector('.highlight-layer') as HTMLElement
+      const marker = document.querySelector('.passage-marker') as HTMLElement
+      const snapStyle = getComputedStyle(snap)
+      const hlStyle = getComputedStyle(hl)
+      const markerStyle = getComputedStyle(marker)
+      return {
+        snapZ: Number(snapStyle.zIndex),
+        hlZ: Number(hlStyle.zIndex),
+        markerZ: Number(markerStyle.zIndex),
+        hlPointerEvents: hlStyle.pointerEvents,
+        hlBlendLight: hlStyle.mixBlendMode,
+      }
+    })
+    expect(layerStats.hlZ).toBeGreaterThan(layerStats.snapZ)
+    expect(layerStats.markerZ).toBeGreaterThan(layerStats.hlZ)
+    expect(layerStats.hlPointerEvents).toBe('none')
+    expect(layerStats.hlBlendLight).toBe('multiply')
+
+    // Verify dark theme blend mode switches to screen
+    const darkBlend = await page.evaluate(() => {
+      const prev = document.documentElement.getAttribute('data-theme')
+      document.documentElement.setAttribute('data-theme', 'koma-night')
+      const mode = getComputedStyle(document.querySelector('.highlight-layer')!).mixBlendMode
+      if (prev) document.documentElement.setAttribute('data-theme', prev)
+      else document.documentElement.removeAttribute('data-theme')
+      return mode
+    })
+    expect(darkBlend).toBe('screen')
+
+    // 2. Verify highlights exist with visible non-zero boxes for table cell (sage), code block (amber), and paragraph (sky)
+    for (const color of ['sage', 'amber', 'sky']) {
+      const rects = page.locator(`.highlight-rect[data-color="${color}"]`)
+      const count = await rects.count()
+      expect(count).toBeGreaterThan(0)
+      const box = await rects.first().boundingBox()
+      expect(box).toBeTruthy()
+      expect(box!.width).toBeGreaterThan(10)
+      expect(box!.height).toBeGreaterThan(8)
+    }
+
+    // 3. Horizontally scroll a wide table and verify table highlights follow text and never overflow .snapshot-table-scroll
+    const scrollCheck = await page.evaluate(async () => {
+      const scroller = document.querySelector('.snapshot-table-scroll') as HTMLElement
+      const table = scroller.querySelector('table') as HTMLTableElement
+      table.style.minWidth = '1120px'
+      scroller.style.maxWidth = '520px'
+      scroller.dispatchEvent(new Event('scroll'))
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+
+      const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
+      // Scroll halfway so the 4th column partially enters the right edge
+      scroller.scrollLeft = Math.round(maxScroll * 0.65)
+      scroller.dispatchEvent(new Event('scroll'))
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+
+      const sRect = scroller.getBoundingClientRect()
+      const sageRects = Array.from(document.querySelectorAll('.highlight-rect[data-color="sage"]')).map(el => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left, right: r.right, width: r.width, height: r.height }
+      })
+      const leftBefore = sageRects[0]?.left ?? null
+
+      // Scroll further right to the end
+      scroller.scrollLeft = maxScroll
+      scroller.dispatchEvent(new Event('scroll'))
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+
+      const sageRectsAfter = Array.from(document.querySelectorAll('.highlight-rect[data-color="sage"]')).map(el => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left, right: r.right, width: r.width, height: r.height }
+      })
+      return {
+        maxScroll,
+        scrollerLeft: sRect.left,
+        scrollerRight: sRect.right,
+        sageRects,
+        sageRectsAfter,
+        leftBefore,
+        leftAfter: sageRectsAfter[0]?.left ?? null,
+      }
+    })
+    expect(scrollCheck.maxScroll).toBeGreaterThan(50)
+    expect(scrollCheck.sageRects.length).toBeGreaterThan(0)
+    for (const r of scrollCheck.sageRects) {
+      expect(r.left).toBeGreaterThanOrEqual(scrollCheck.scrollerLeft - 1.5)
+      expect(r.right).toBeLessThanOrEqual(scrollCheck.scrollerRight + 1.5)
+    }
+    expect(scrollCheck.sageRectsAfter.length).toBeGreaterThan(0)
+    for (const r of scrollCheck.sageRectsAfter) {
+      expect(r.left).toBeGreaterThanOrEqual(scrollCheck.scrollerLeft - 1.5)
+      expect(r.right).toBeLessThanOrEqual(scrollCheck.scrollerRight + 1.5)
+    }
+    if (scrollCheck.leftBefore !== null && scrollCheck.leftAfter !== null) {
+      expect(scrollCheck.leftAfter).toBeLessThan(scrollCheck.leftBefore)
+    }
+  } finally {
+    const listResp = await request.get(`/api/notes?sourceId=d2l-zh&pageId=${encodeURIComponent(pageId)}`).catch(() => null)
+    if (listResp?.ok()) {
+      const listData = await listResp.json()
+      const notes = Array.isArray(listData) ? listData : (listData.notes ?? [])
+      for (const n of notes) {
+        await request.delete(`/api/notes/${encodeURIComponent(n.id)}`).catch(() => null)
+      }
+    }
+    await request.delete(`/api/library/d2l-zh/chapters/${encodeURIComponent(pageId)}`, { data: {} }).catch(() => null)
+    await request.delete(`/api/trash/chapters/d2l-zh/${encodeURIComponent(pageId)}`).catch(() => null)
+  }
+})
