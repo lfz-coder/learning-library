@@ -503,3 +503,116 @@ test('an open reader tracks a recovered import until it completes', async ({ pag
   await page.getByRole('button', { name: '返回阅读' }).click()
   await expect(page.locator('.snapshot #chapter')).toHaveText('目标正文')
 })
+
+test('trailing newline on list item annotation still renders sticky-note marker and new capture trims trailing newline', async ({ page, request }) => {
+  const title = '列表项尾随换行便利贴脚标回归'
+  const created = await request.post('/api/library/d2l-zh/chapters', {
+    data: {
+      title,
+      parentId: null,
+      body: [
+        '<ul>',
+        '<li><strong>中途杀掉清缓存进程会影响新进程吗？</strong> 不会。清缓存属于幂等的维护任务，等下次退出时再继续清即可。</li>',
+        '<li>第二条列表项用于验证跨边界划选自动裁剪尾随换行符。</li>',
+        '</ul>',
+      ].join('\n'),
+    },
+  })
+  expect(created.ok()).toBeTruthy()
+  const createdData = await created.json()
+  const pageId = createdData.page?.id ?? createdData.id
+  expect(pageId).toBeTruthy()
+
+  const legacyNoteId = `legacy-trailing-nl-${Date.now()}`
+  const legacyQuote = '中途杀掉清缓存进程会影响新进程吗？ 不会。清缓存属于幂等的维护任务，等下次退出时再继续清即可。\n'
+  const now = new Date().toISOString()
+
+  try {
+    // Seed a historical annotation whose quote/anchor.exact ends with '\n' and has sticky-note content
+    const seedResp = await request.post('/api/notes', {
+      data: {
+        note: {
+          id: legacyNoteId,
+          source_id: 'd2l-zh',
+          page_id: pageId,
+          page_title: title,
+          quote: legacyQuote,
+          content: '历史批注：即使锚点末尾带有换行符，也必须渲染便利贴脚标。',
+          anchor: {
+            start: 0,
+            exact: legacyQuote,
+            prefix: '',
+            suffix: '第二条列表项用于验证跨边界划选自动裁剪尾随换行符。',
+          },
+          color: 'amber',
+          style: 'highlight',
+          tags: ['重点'],
+          cloze: false,
+          created_at: now,
+          updated_at: now,
+        },
+      },
+    })
+    expect(seedResp.ok()).toBeTruthy()
+
+    await page.goto('/')
+    await page.getByRole('button', { name: title, exact: true }).click()
+
+    const markers = page.locator('.passage-marker')
+    await expect(page.locator('.highlight-rect')).not.toHaveCount(0)
+    await expect(markers).toHaveCount(1)
+    await expect(markers.first()).toBeVisible()
+
+    // Clicking the restored sticky-note marker opens the historical note in reading view
+    await markers.first().click()
+    const editor = page.getByRole('region', { name: '原文便利贴' })
+    await expect(editor).toBeVisible()
+    await expect(editor).toContainText('历史批注：即使锚点末尾带有换行符，也必须渲染便利贴脚标。')
+    await editor.getByLabel('关闭便利贴').click()
+
+    // Select the second <li> across its trailing newline node and create a new sticky note
+    await page.locator('.snapshot ul').evaluate(ul => {
+      const items = ul.querySelectorAll('li')
+      const secondLi = items[1]
+      const range = document.createRange()
+      range.setStart(secondLi.firstChild!, 0)
+      if (secondLi.nextSibling && secondLi.nextSibling.nodeType === Node.TEXT_NODE) {
+        range.setEnd(secondLi.nextSibling, secondLi.nextSibling.textContent?.length ?? 0)
+      } else {
+        range.setEndAfter(secondLi)
+      }
+      const sel = getSelection()!
+      sel.removeAllRanges()
+      sel.addRange(range)
+      ul.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+    })
+    await page.getByRole('toolbar', { name: '选区操作' }).getByRole('button', { name: '写便利贴' }).click()
+    await editor.getByRole('textbox', { name: '便利贴内容' }).fill('新划选列表项便利贴')
+    await editor.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(editor).toHaveCount(0)
+    await expect(markers).toHaveCount(2)
+
+    // Verify newly persisted note has no trailing whitespace/newline in quote or anchor.exact
+    const listResp = await request.get(`/api/notes?sourceId=d2l-zh&pageId=${encodeURIComponent(pageId)}`)
+    expect(listResp.ok()).toBeTruthy()
+    const listData = await listResp.json()
+    const notes = Array.isArray(listData) ? listData : (listData.notes ?? [])
+    const newlyCreated = notes.find((n: { id: string }) => n.id !== legacyNoteId)
+    expect(newlyCreated).toBeTruthy()
+    expect(newlyCreated.quote).toBe('第二条列表项用于验证跨边界划选自动裁剪尾随换行符。')
+    expect(newlyCreated.anchor?.exact).toBe('第二条列表项用于验证跨边界划选自动裁剪尾随换行符。')
+    expect(/\s$/.test(newlyCreated.quote)).toBe(false)
+    expect(/\s$/.test(newlyCreated.anchor?.exact ?? '')).toBe(false)
+  } finally {
+    const listResp = await request.get(`/api/notes?sourceId=d2l-zh&pageId=${encodeURIComponent(pageId)}`).catch(() => null)
+    if (listResp?.ok()) {
+      const listData = await listResp.json()
+      const notes = Array.isArray(listData) ? listData : (listData.notes ?? [])
+      for (const n of notes) {
+        await request.delete(`/api/notes/${encodeURIComponent(n.id)}`).catch(() => null)
+      }
+    }
+    await request.delete(`/api/library/d2l-zh/chapters/${encodeURIComponent(pageId)}`, { data: {} }).catch(() => null)
+    await request.delete(`/api/trash/chapters/d2l-zh/${encodeURIComponent(pageId)}`).catch(() => null)
+  }
+})

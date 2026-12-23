@@ -247,8 +247,10 @@ function point(node: Node, offset: number) {
 export class PassageIndex {
   private readonly units: Unit[] = []
   private normCache?: { text: string; map: number[] }
+  readonly root: HTMLElement
   readonly text: string
-  constructor(readonly root: HTMLElement) {
+  constructor(root: HTMLElement) {
+    this.root = root
     const parts: string[] = []
     let offset = 0
     const visit = (node: Node) => {
@@ -283,8 +285,12 @@ export class PassageIndex {
 
   capture(range: Range): Passage | null {
     if (range.collapsed || !this.root.contains(range.commonAncestorContainer)) return null
-    const start = this.offset(range.startContainer, range.startOffset, false)
-    const end = this.offset(range.endContainer, range.endOffset, true)
+    let start = this.offset(range.startContainer, range.startOffset, false)
+    let end = this.offset(range.endContainer, range.endOffset, true)
+    if (end <= start) return null
+    while (start < end && /\s/.test(this.text[start])) start++
+    while (end > start && /\s/.test(this.text[end - 1])) end--
+    if (end <= start) return null
     const exact = this.text.slice(start, end)
     if (!exact.trim()) return null
     const quote = this.units.filter(u => u.end > start && u.start < end).map(u =>
@@ -587,22 +593,33 @@ export class PassageIndex {
     return this.units.find(u=>u.start<=start && u.end>start)?.node
   }
 
-  endRect(start: number, length: number) {
+  endRect(start: number, length: number): HighlightBox | DOMRect | null {
     const end = start + length
-    const unit = this.units.find(u => u.start < end && u.end >= end)
-    if (!unit) return null
-    if (!(unit.node instanceof Text)) {
-      if (unit.node instanceof Element) {
+    if (end <= start) return null
+    for (let uIdx = this.units.length - 1; uIdx >= 0; uIdx--) {
+      const unit = this.units[uIdx]
+      if (unit.start >= end) continue
+      if (unit.end <= start) break
+      if (unit.node instanceof Text) {
+        const s = Math.max(0, start - unit.start)
+        const e = Math.min(unit.node.data.length, end - unit.start)
+        for (let i = e - 1; i >= s; i--) {
+          if (/\s/.test(unit.node.data[i])) continue
+          const r = document.createRange()
+          r.setStart(unit.node, i)
+          r.setEnd(unit.node, i + 1)
+          const rects = r.getClientRects()
+          const rect = rects[rects.length - 1]
+          if (rect && (rect.width > 0 || rect.height > 0)) return rect
+        }
+      } else if (unit.node instanceof Element) {
+        if (unit.node.matches('br')) continue
         const rect = unit.node.getBoundingClientRect()
-        return rect.width > 0.5 || rect.height > 0.5 ? rect : null
+        if (rect.width > 0.5 || rect.height > 0.5) return rect
       }
-      return null
     }
-    const r = document.createRange()
-    r.setStart(unit.node, end - unit.start - 1)
-    r.setEnd(unit.node, end - unit.start)
-    const rects = r.getClientRects()
-    return rects[rects.length - 1] ?? null
+    const fallbackRects = this.rects(start, length)
+    return fallbackRects.length ? fallbackRects[fallbackRects.length - 1] : null
   }
 
   rects(start: number, length: number): HighlightBox[] {

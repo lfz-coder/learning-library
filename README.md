@@ -1,12 +1,12 @@
 # 阅格 Koma（Learning Library）
 
-> **当前版本：`v0.8.2`**（Android `versionCode 14` · `applicationId: com.lfzcoder.learninglibrary` · 公开开源仓库）
+> **当前版本：`v0.8.3`**（Android `versionCode 15` · `applicationId: com.lfzcoder.learninglibrary` · 公开开源仓库）
 
 **阅格 Koma** 是一款本地优先、双端全功能的个人离线学习资料库与深度学习工作台。桌面端与 Android 端均具备完整离线能力，覆盖网页/视频/多格式文档入库、沉浸精读、批注便利贴、挖空复习、学习计划、双模写作、离线词典与局域网跨设备快传。
 
 - **品牌焕新**：应用名称升级为 **「阅格 Koma」**（桌面浏览器标签页显示「阅格 Koma」，Android 桌面图标显示「阅格」），配备柔和漫画风自适应图标 **「柔页书签」**（支持 Android 自适应图标、单色图标与启动页）。
 - **无损覆盖升级**：Android 版保留原有包名 `com.lfzcoder.learninglibrary` 与正式签名证书，老版本用户可直接覆盖安装，本地资料、批注、笔记、复习进度与媒体资产完整保留。
-- **直接下载 Android 最新签名 APK**：前往 [GitHub Releases Latest](https://github.com/lfz-coder/learning-library/releases/latest) 下载 `learning-library-0.8.2-release.apk`。
+- **直接下载 Android 最新签名 APK**：前往 [GitHub Releases Latest](https://github.com/lfz-coder/learning-library/releases/latest) 下载 `learning-library-0.8.3-release.apk`。
 
 ---
 
