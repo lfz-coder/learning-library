@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { triggerHaptic } from '../lib/haptics'
+import { playUiSound } from '../lib/uiSound'
 import AppIcon from './AppIcon.vue'
 
 type NavTab = 'library' | 'catalog' | 'search' | 'review' | 'settings'
@@ -79,6 +80,7 @@ function measurePill(instant = false) {
 
 function triggerTab(tab: NavTab) {
   triggerHaptic('selection')
+  playUiSound('snap')
   if (tab === 'library') emit('open-library')
   else if (tab === 'catalog') emit('toggle-catalog')
   else if (tab === 'search') emit('open-search')
@@ -114,6 +116,7 @@ function onNavPointerMove(event: PointerEvent) {
   if (hit && hit !== glidingTab.value) {
     glidingTab.value = hit
     triggerHaptic('selection')
+    playUiSound('snap')
     measurePill(false)
   }
 }

@@ -29,6 +29,7 @@ const codeWrap = defineModel<boolean>('codeWrap', { required: true })
 const focusMode = defineModel<boolean>('focusMode', { required: true })
 const objectAnnotate = defineModel<ObjectAnnotateSettings>('objectAnnotate', { required: true })
 const dictionary = defineModel<DictionarySettings>('dictionary', { required: true })
+const soundEnabled = defineModel<boolean>('soundEnabled', { required: true })
 
 const emit = defineEmits<{
   'toggle-left': []
@@ -141,6 +142,7 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
         v-model:focus-mode="focusMode"
         v-model:object-annotate="objectAnnotate"
         v-model:dictionary="dictionary"
+        v-model:sound-enabled="soundEnabled"
         @reset="emit('reset-appearance')"
         @open-change="emit('settings-open-change', $event)"
       />

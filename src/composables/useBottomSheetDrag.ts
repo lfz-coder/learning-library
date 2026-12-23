@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
 import { triggerHaptic } from '../lib/haptics'
+import { playUiSound } from '../lib/uiSound'
 
 export type SheetSnapPoint = 'full' | 'half'
 
@@ -183,6 +184,7 @@ export function useBottomSheetDrag(options: BottomSheetDragOptions) {
       currentSnap.value = 'full'
       dragY.value = 0
       triggerHaptic('light')
+      playUiSound('sheet')
       finishSettle()
       return
     }
@@ -196,12 +198,14 @@ export function useBottomSheetDrag(options: BottomSheetDragOptions) {
       currentSnap.value = 'half'
       dragY.value = 0
       triggerHaptic('light')
+      playUiSound('sheet')
       finishSettle()
       return
     }
 
     if (shouldDismiss) {
       triggerHaptic('light')
+      playUiSound('sheet')
       if (prefersReducedMotion()) {
         dragY.value = 0
         dismissing.value = false

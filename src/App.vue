@@ -36,6 +36,7 @@ import { useSelectionNotes, type NoteSaveOptions } from './composables/useSelect
 import { useReadingState } from './composables/useReadingState'
 import { useTheme, DARK_THEME_MODES, THEME_BG_COLORS, type ThemeMode } from './composables/useTheme'
 import { useBottomSheetDrag } from './composables/useBottomSheetDrag'
+import { playUiSound } from './lib/uiSound'
 import { useConfirm } from './composables/useConfirm'
 import { useToast } from './composables/useToast'
 import { useStoragePaths } from './composables/useStoragePaths'
@@ -63,7 +64,7 @@ import OutlineList, { type OutlineItem } from './components/OutlineList.vue'
 const ChapterEditor = defineAsyncComponent(() => import('./components/ChapterEditor.vue'))
 const PageNoteEditor = defineAsyncComponent(() => import('./components/PageNoteEditor.vue'))
 
-const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, resetAppearance } = useTheme()
+const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, soundEnabled, resetAppearance } = useTheme()
 const { confirm } = useConfirm()
 const { showToast } = useToast()
 const { showExportSuccessToast } = useStoragePaths()
@@ -750,6 +751,7 @@ async function onChapterSaved(id: string) {
   } else {
     await library.load(activeId.value, id)
   }
+  playUiSound('chime')
 }
 
 function openChapterHistory() {
@@ -919,6 +921,7 @@ async function handleEmptyTrash() {
 
 async function choosePage(page: ContentPage) {
   if (!(await guardDirty())) return
+  const changed = selected.value?.id !== page.id
   flushReadingPosition()
   authoring.value = null
   editorInitialAnchor.value = null
@@ -928,6 +931,7 @@ async function choosePage(page: ContentPage) {
   reanchoringNote.value = null
   if (isMobile()) leftOpen.value = false
   await library.select(page)
+  if (changed) playUiSound('page')
 }
 
 async function switchSource(id: string, preferredPageId?: string): Promise<boolean> {
@@ -1272,6 +1276,7 @@ async function exportCurrentChapter(framework?: string, forceBrowser?: boolean) 
     { forceBrowser },
   )
   showExportSuccessToast(outcome)
+  playUiSound('chime')
 }
 
 async function exportActiveSource(format: 'zip' | 'md', framework?: string, forceBrowser?: boolean) {
@@ -1284,6 +1289,7 @@ async function exportActiveSource(format: 'zip' | 'md', framework?: string, forc
     { forceBrowser },
   )
   showExportSuccessToast(outcome)
+  playUiSound('chime')
 }
 
 async function handleDownloadNotes() {
@@ -1293,6 +1299,7 @@ async function handleDownloadNotes() {
       : selected.value?.title
     const outcome = await noteStore.download(filteredScopedNotes.value, title)
     showExportSuccessToast(outcome)
+    playUiSound('chime')
   } catch (e) {
     showToast(e instanceof Error ? e.message : '导出笔记失败', 'error')
   }
@@ -1387,6 +1394,7 @@ async function onChapterFilesPicked(event: Event) {
         showToast(`已导入 ${imported.length} 篇章节，${errors.length} 篇失败（${errors[0]}）`, 'error')
       } else {
         showToast(`已导入 ${imported.length} 篇章节`, 'success')
+        playUiSound('chime')
       }
     } else if (errors.length) {
       showToast(errors[0], 'error')
@@ -1401,6 +1409,7 @@ async function onUploaded(sourceId: string) {
   await refreshSources()
   if (sourceId) activeId.value = sourceId
   showToast('已上传文件，正在生成章节…', 'success')
+  playUiSound('chime')
 }
 
 async function onUploadPicked(event: Event) {
@@ -1563,6 +1572,7 @@ async function onBackupRestored() {
   await library.load(activeId.value, selected.value?.id)
   void noteStore.loadRemote(selected.value)
   void loadSourceStates(activeId.value)
+  playUiSound('chime')
   void refreshReviewDueCount()
   retryState()
 }
@@ -2059,6 +2069,7 @@ watch(tasks, (next, previous) => {
       v-model:focus-mode="focusReading"
       v-model:object-annotate="objectAnnotate"
       v-model:dictionary="dictionary"
+      v-model:sound-enabled="soundEnabled"
       :source-name="activeSource?.name || ''"
       :chapter-title="selected?.title || ''"
       :can-edit="!!selected && !loading && !reading && !error"
@@ -2333,7 +2344,7 @@ watch(tasks, (next, previous) => {
               @toggle-bookmark="toggleBookmark"
               @toggle-review="toggleReviewFlag"
               @open-history="openChapterHistory"
-              @mark-done="updateState({ progress: 100 }); showToast('已标记为完成学习', 'success')"
+              @mark-done="updateState({ progress: 100 }); playUiSound('chime'); showToast('已标记为完成学习', 'success')"
               @new-chapter="openCreateChapter()"
               @import-chapter="triggerChapterImport()"
               @start-import="activeId && runImport(activeId)"

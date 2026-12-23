@@ -26,6 +26,7 @@ import { useToast } from '../composables/useToast'
 import { useStoragePaths } from '../composables/useStoragePaths'
 import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import { useMagneticIndicator } from '../composables/useMagneticIndicator'
+import { playUiSound } from '../lib/uiSound'
 import AppIcon from './AppIcon.vue'
 import NoteBody from './NoteBody.vue'
 import QuoteText from './QuoteText.vue'
@@ -287,6 +288,7 @@ async function rateCurrent(rating: ReviewRating) {
       // Gently push to the end of the current session so the user reinforces it once more
       todayQueue.value = [...rest, card]
     } else {
+      playUiSound('chime')
       todayQueue.value = rest
       sessionDone.value = Math.min(sessionTotal.value, sessionDone.value + 1)
       summary.value = {
@@ -353,6 +355,7 @@ async function toggleVocabMastered(item: VocabItem) {
   try {
     const next = !item.mastered
     await updateVocabulary(item.id, { mastered: next })
+    if (next) playUiSound('chime')
     showToast(next ? `已将「${item.word}」标为掌握` : `已将「${item.word}」恢复到复习队列`, next ? 'success' : 'info')
     emit('review-changed', { sourceId: item.sourceId, pageId: item.pageId, kind: 'vocab' })
     await loadVocab()

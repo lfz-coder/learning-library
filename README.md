@@ -1,12 +1,12 @@
 # 阅格 Koma（Learning Library）
 
-> **当前版本：`v0.7.0`**（Android `versionCode 10` · `applicationId: com.lfzcoder.learninglibrary` · 公开开源仓库）
+> **当前版本：`v0.7.1`**（Android `versionCode 11` · `applicationId: com.lfzcoder.learninglibrary` · 公开开源仓库）
 
 **阅格 Koma** 是一款本地优先、双端全功能的个人离线学习资料库与深度学习工作台。桌面端与 Android 端均具备完整离线能力，覆盖网页/视频/多格式文档入库、沉浸精读、批注便利贴、挖空复习、学习计划、双模写作、离线词典与局域网跨设备快传。
 
 - **品牌焕新**：应用名称升级为 **「阅格 Koma」**（桌面浏览器标签页显示「阅格 Koma」，Android 桌面图标显示「阅格」），配备柔和漫画风自适应图标 **「柔页书签」**（支持 Android 自适应图标、单色图标与启动页）。
 - **无损覆盖升级**：Android 版保留原有包名 `com.lfzcoder.learninglibrary` 与正式签名证书，老版本用户可直接覆盖安装，本地资料、批注、笔记、复习进度与媒体资产完整保留。
-- **直接下载 Android 最新签名 APK**：前往 [GitHub Releases Latest](https://github.com/lfz-coder/learning-library/releases/latest) 下载 `app-release.apk`。
+- **直接下载 Android 最新签名 APK**：前往 [GitHub Releases Latest](https://github.com/lfz-coder/learning-library/releases/latest) 下载 `learning-library-0.7.1-release.apk`。
 
 ---
 
@@ -28,7 +28,8 @@
 - **漫格杂志**（`koma-grid`）：现代漫格杂志风，温润漫纸白与俐落漫格层次。
 - **午夜轻漫**（`koma-night`）：暖墨暗色适配，夜间长时间阅读舒适护眼。
 
-移动端交互全面重构为单手友好布局，并在 `v0.7.0` 升级全端磁吸弹性手感与界面降噪：
+移动端交互全面重构为单手友好布局，并在 `v0.7.0` / `v0.7.1` 升级全端磁吸弹性手感、界面降噪与柔和轻漫交互音效：
+- **柔和轻漫交互音效（`v0.7.1` 全端新增）**：基于纯本地 Web Audio API 实时合成（零外部音频文件、零网络请求），涵盖轻点（tap）、磁吸切页/主题切换（snap）、开关升降调（toggle）、抽屉/切章轻柔纸感（sheet/page）与完成/记住/保存轻叮（chime）；内置 35ms 节流防重、视频/音频播放期间自动静默、尊重 `prefers-reduced-motion`，可在「阅读设置 → 交互音效」一键开关。
 - **自动收起沉浸顶栏**：下滑阅读自动隐藏顶栏，扩大正文视野。
 - **单手悬浮胶囊底栏 + 磁吸滑块**：GPU 加速弹簧滑动指示器，支持点击磁吸滑移与手指横滑跟手切页，配合 Android 原生轻微触觉反馈。
 - **全站统一弹性 Bottom Sheet**：目录、阅读设置、伴读面板、复习与管理弹层支持多档位磁吸、橡皮筋阻尼、遮罩渐隐联动与顶部下滑无缝接管。

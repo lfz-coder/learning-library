@@ -19,6 +19,7 @@ import { clearDictionaryLookupCache } from '../lib/dictionary'
 import { useConfirm } from '../composables/useConfirm'
 import { useStoragePaths } from '../composables/useStoragePaths'
 import { useToast } from '../composables/useToast'
+import { playUiSound } from '../lib/uiSound'
 import AppIcon from './AppIcon.vue'
 import AppUpdateCard from './AppUpdateCard.vue'
 import LanTransferCard from './LanTransferCard.vue'
@@ -163,6 +164,7 @@ async function handleEnableDesktopLan() {
   desktopLanError.value = ''
   try {
     desktopLan.value = await enableDesktopLanTransfer()
+    playUiSound('toggleOn')
     showToast('手机局域网快传已开启', 'success')
   } catch (err) {
     desktopLanError.value = err instanceof Error ? err.message : '开启局域网快传失败'
@@ -178,6 +180,7 @@ async function handleDisableDesktopLan() {
   desktopLanError.value = ''
   try {
     desktopLan.value = await disableDesktopLanTransfer()
+    playUiSound('toggleOff')
     showToast('手机局域网快传已关闭，端口已立即释放', 'info')
   } catch (err) {
     desktopLanError.value = err instanceof Error ? err.message : '关闭局域网快传失败'

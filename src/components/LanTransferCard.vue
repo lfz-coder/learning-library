@@ -18,6 +18,7 @@ import {
 } from '../lib/lanTransfer'
 import { clearDictionaryLookupCache } from '../lib/dictionary'
 import { useToast } from '../composables/useToast'
+import { playUiSound } from '../lib/uiSound'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
@@ -152,6 +153,7 @@ async function handlePullSource(src: LanDesktopSource) {
       'success',
     )
     showToast(`已拉取「${summary.sourceName}」`, 'success')
+    playUiSound('chime')
   } catch (err) {
     const msg = err instanceof Error ? err.message : '拉取资料失败'
     setFeedback(msg, 'error')
@@ -192,6 +194,7 @@ async function handlePushSource() {
       'success',
     )
     showToast(`已上传「${summary.sourceName}」到电脑`, 'success')
+    playUiSound('chime')
   } catch (err) {
     const msg = err instanceof Error ? err.message : '上传资料到电脑失败'
     setFeedback(msg, 'error')
@@ -225,6 +228,7 @@ async function handleSyncDictionary() {
       'success',
     )
     showToast('离线词典同步成功', 'success')
+    playUiSound('chime')
   } catch (err) {
     const msg = err instanceof Error ? err.message : '同步离线词典失败'
     if (!/取消/.test(msg)) {

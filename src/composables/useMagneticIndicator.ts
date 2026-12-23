@@ -1,5 +1,6 @@
 import { nextTick, onBeforeUnmount, onMounted, watch, type Ref } from 'vue'
 import { triggerHaptic } from '../lib/haptics'
+import { playUiSound } from '../lib/uiSound'
 
 export interface MagneticIndicatorOptions {
   /** Selector for the active item inside the container. Defaults to '.active, [aria-selected="true"], [aria-pressed="true"]'. */
@@ -74,6 +75,7 @@ export function useMagneticIndicator(
 
     if (changed && options.haptic !== false) {
       triggerHaptic('selection')
+      playUiSound('snap')
     }
 
     if (useInstant) {

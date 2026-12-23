@@ -13,9 +13,11 @@ import 'lxgw-wenkai-lite-webfont/lxgwwenkailite-bold.css'
 import App from './App.vue'
 import './style.css'
 import { initMagneticInteractions } from './lib/magnetic'
+import { initUiSoundInteractions } from './lib/uiSound'
 import { initBackend } from './lib/backend'
 
 initMagneticInteractions()
+initUiSoundInteractions()
 
 // Global auto-hide scrollbar activity tracker (zero layout thrash, works on every scroll container)
 const scrollTimers = new WeakMap<Element, number>()

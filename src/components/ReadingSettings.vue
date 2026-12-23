@@ -12,6 +12,7 @@ import { useToast } from '../composables/useToast'
 import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import { useMagneticIndicator } from '../composables/useMagneticIndicator'
 import { triggerHaptic } from '../lib/haptics'
+import { playUiSound, setSoundEnabled } from '../lib/uiSound'
 import type {
   CodeFontMode,
   DictionaryAccent,
@@ -35,6 +36,7 @@ const codeWrap = defineModel<boolean>('codeWrap', { required: true })
 const focusMode = defineModel<boolean>('focusMode', { required: true })
 const objectAnnotate = defineModel<ObjectAnnotateSettings>('objectAnnotate', { required: true })
 const dictionary = defineModel<DictionarySettings>('dictionary', { required: true })
+const soundEnabled = defineModel<boolean>('soundEnabled', { required: true })
 
 const emit = defineEmits<{ reset: []; 'open-change': [open: boolean] }>()
 
@@ -74,6 +76,14 @@ const hiddenClassicCount = computed(() => Math.max(0, themes.length - visibleCla
 function selectTheme(next: ThemeMode) {
   theme.value = next
   triggerHaptic('selection')
+  playUiSound('snap')
+}
+
+function toggleSoundEnabled(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  soundEnabled.value = checked
+  setSoundEnabled(checked)
+  playUiSound(checked ? 'toggleOn' : 'toggleOff', { bypassThrottle: true, force: true })
 }
 
 function openPanel() { open.value = true }
@@ -496,6 +506,18 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
       <div class="settings-divider" aria-hidden="true" />
 
       <div class="settings-switches">
+        <label class="settings-switch-row">
+          <span class="settings-label">交互音效</span>
+          <input
+            :checked="soundEnabled"
+            type="checkbox"
+            class="settings-switch"
+            role="switch"
+            aria-label="交互音效"
+            data-sound="none"
+            @change="toggleSoundEnabled"
+          />
+        </label>
         <label class="settings-switch-row">
           <span class="settings-label">长代码自动换行</span>
           <input v-model="codeWrap" type="checkbox" class="settings-switch" role="switch" aria-label="长代码自动换行" />

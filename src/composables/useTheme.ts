@@ -1,5 +1,6 @@
 import { ref, watch } from 'vue'
 import { Capacitor } from '@capacitor/core'
+import { readSoundEnabled, setSoundEnabled } from '../lib/uiSound'
 
 export type ThemeMode =
   | 'koma-paper'
@@ -192,6 +193,7 @@ export function useTheme() {
   const codeWrap = ref(localStorage.getItem(CODE_WRAP_KEY) === '1')
   const objectAnnotate = ref<ObjectAnnotateSettings>(readObjectAnnotate())
   const dictionary = ref<DictionarySettings>(readDictionarySettings())
+  const soundEnabled = ref<boolean>(readSoundEnabled())
 
   watch(
     theme,
@@ -226,6 +228,7 @@ export function useTheme() {
     },
     { deep: true },
   )
+  watch(soundEnabled, value => setSoundEnabled(value), { immediate: true })
 
   function resetAppearance() {
     theme.value = getDefaultTheme()
@@ -237,7 +240,8 @@ export function useTheme() {
     codeWrap.value = false
     objectAnnotate.value = { ...DEFAULT_OBJECT_ANNOTATE }
     dictionary.value = { ...DEFAULT_DICTIONARY_SETTINGS }
+    soundEnabled.value = true
   }
 
-  return { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, resetAppearance }
+  return { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, soundEnabled, resetAppearance }
 }

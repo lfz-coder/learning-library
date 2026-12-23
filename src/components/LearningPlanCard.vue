@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { playUiSound } from '../lib/uiSound'
 import type {
   LearningPlanEvidence,
   LearningPlanItem,
@@ -192,15 +193,18 @@ function addItem() {
 
 function toggleItem(id: string) {
   const nowIso = new Date().toISOString()
+  let completedNow = false
   const next = items.value.map(item => {
     if (item.id !== id) return item
     const nextDone = !item.done
+    if (nextDone) completedNow = true
     return {
       ...item,
       done: nextDone,
       completedAt: nextDone ? nowIso : null,
     }
   })
+  playUiSound(completedNow ? 'chime' : 'tap')
   emit('plan', next)
 }
 
@@ -611,6 +615,7 @@ function closeLightbox() {
                 type="button"
                 role="checkbox"
                 class="plan-check"
+                data-sound="none"
                 :aria-checked="item.done"
                 :aria-label="`${item.done ? '取消完成' : '标记完成'}：${item.title}`"
                 @click="toggleItem(item.id)"
