@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# NewPipeExtractor & Rhino JS engine rules
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-keep class org.schabi.newpipe.extractor.** { *; }
+-dontwarn org.mozilla.javascript.tools.**
+-dontwarn org.mozilla.javascript.xml.**
+-dontwarn org.schabi.newpipe.extractor.**

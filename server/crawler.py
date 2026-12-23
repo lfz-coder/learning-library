@@ -63,7 +63,12 @@ class Crawler:
     identifier = staticmethod(identifier)
 
     def run(self, adapter: SiteAdapter) -> dict:
-        from .media_inspect import GenericMediaImporter, is_generic_direct_media_url
+        from .media_inspect import (
+            GenericMediaImporter,
+            has_yt_dlp,
+            is_generic_direct_media_url,
+            is_public_platform_media_url,
+        )
         from .video_import import BilibiliVideoImporter, is_bilibili_video_url
 
         if is_bilibili_video_url(self.source.homepage):
@@ -81,8 +86,10 @@ class Crawler:
             return importer.run()
         if (
             is_generic_direct_media_url(self.source.homepage)
+            or (is_public_platform_media_url(self.source.homepage) and has_yt_dlp())
             or self.source.adapter == "media"
             or bool((self.source.videoQuality or "").strip())
+            or bool((getattr(self.source, "selectedStreamUrl", "") or "").strip())
         ):
             importer = GenericMediaImporter(
                 self.source,

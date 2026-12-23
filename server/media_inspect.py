@@ -85,6 +85,38 @@ _MAX_IFRAME_FETCHES = 6
 
 PROTECTED_MEDIA_REASON = "该视频受站点保护，暂无法离线保存；将按网页导入并保留原视频外链卡片"
 
+PUBLIC_PLATFORM_LABELS: dict[str, str] = {
+    "youtube": "YouTube",
+    "soundcloud": "SoundCloud",
+    "bandcamp": "Bandcamp",
+    "peertube": "PeerTube",
+    "mediaccc": "media.ccc.de",
+}
+
+
+def detect_public_platform(url: str) -> str | None:
+    """Identify public platforms shared with Android NewPipeExtractor."""
+    parsed = urllib.parse.urlsplit((url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    host = parsed.hostname.strip().lower().strip("[]")
+    path = (parsed.path or "").lower()
+    if host in ("youtu.be", "youtube.com", "youtube-nocookie.com") or host.endswith((".youtube.com", ".youtube-nocookie.com")):
+        return "youtube"
+    if host == "soundcloud.com" or host.endswith(".soundcloud.com"):
+        return "soundcloud"
+    if host == "bandcamp.com" or host.endswith(".bandcamp.com"):
+        return "bandcamp"
+    if host == "media.ccc.de":
+        return "mediaccc"
+    if path.startswith(("/videos/watch/", "/w/")):
+        return "peertube"
+    return None
+
+
+def is_public_platform_media_url(url: str) -> bool:
+    return detect_public_platform(url) is not None
+
 
 def _is_loopback_host(host: str) -> bool:
     h = (host or "").strip().lower().strip("[]")
@@ -384,7 +416,7 @@ def _probe_with_yt_dlp(
                 "_score": score,
             }
 
-    if not by_height and info.get("url"):
+    if not by_height and info.get("url") and str(info.get("vcodec") or "none") != "none":
         by_height[int(info.get("height") or 0)] = {
             "format_id": str(info.get("format_id") or "best"),
             "height": int(info.get("height") or 0),
@@ -398,8 +430,81 @@ def _probe_with_yt_dlp(
             "_score": (1, 1, 0.0),
         }
 
+    detected_plat = detect_public_platform(str(info.get("webpage_url") or url))
+    plat_key = detected_plat or "ytdlp"
+    plat_label = PUBLIC_PLATFORM_LABELS.get(detected_plat or "", "yt-dlp")
+
+    # Audio-only public platforms (e.g., SoundCloud, Bandcamp) or audio-only entries
     if not by_height:
-        return None
+        audio_fmts: list[dict[str, Any]] = []
+        for fmt in formats:
+            acodec = str(fmt.get("acodec") or "none")
+            vcodec = str(fmt.get("vcodec") or "none")
+            if vcodec != "none" or acodec == "none":
+                continue
+            ext = str(fmt.get("ext") or "m4a").lower()
+            dot_ext = f".{ext.lstrip('.')}"
+            abr = int(round(float(fmt.get("abr") or fmt.get("tbr") or 0)))
+            pref = 3 if ext in ("m4a", "mp4") else 2 if ext == "mp3" else 1 if ext in ("ogg", "opus", "webm") else 0
+            rule = ASSET_RULES.get(dot_ext)
+            audio_fmts.append({
+                "format_id": str(fmt.get("format_id") or "bestaudio"),
+                "ext": dot_ext,
+                "mime": rule[1] if rule else "audio/mp4",
+                "abr": abr,
+                "score": (pref, abr),
+            })
+        if not audio_fmts and info.get("url"):
+            ext = str(info.get("ext") or "mp3").lower()
+            dot_ext = f".{ext.lstrip('.')}"
+            if dot_ext in DIRECT_AUDIO_EXTS or detected_plat in ("soundcloud", "bandcamp"):
+                rule = ASSET_RULES.get(dot_ext)
+                audio_fmts.append({
+                    "format_id": str(info.get("format_id") or "bestaudio"),
+                    "ext": dot_ext if dot_ext in DIRECT_AUDIO_EXTS else ".mp3",
+                    "mime": rule[1] if rule else "audio/mpeg",
+                    "abr": int(round(float(info.get("abr") or info.get("tbr") or 0))),
+                    "score": (2, 0),
+                })
+        if not audio_fmts:
+            return None
+        audio_fmts.sort(key=lambda x: x["score"], reverse=True)
+        audio_cands: list[dict[str, Any]] = []
+        seen_fmt_ids: set[str] = set()
+        for idx, af in enumerate(audio_fmts, 1):
+            fid = af["format_id"]
+            if fid in seen_fmt_ids:
+                continue
+            seen_fmt_ids.add(fid)
+            ext_tag = af["ext"].lstrip(".").upper()
+            label = f"{ext_tag} 音频 ({af['abr']} kbps)" if af["abr"] > 0 else f"{ext_tag} 音频"
+            audio_cands.append({
+                "kind": "audio",
+                "url": url,
+                "mime": af["mime"],
+                "ext": af["ext"],
+                "label": label,
+                "streamType": "ytdlp",
+                "formatId": fid,
+                "qn": af["abr"] or idx,
+                "referer": str(info.get("webpage_url") or url),
+                "sourceHint": plat_label,
+            })
+            if len(audio_cands) >= 4:
+                break
+        title = str(info.get("title") or url).strip()
+        return {
+            "url": url,
+            "finalUrl": str(info.get("webpage_url") or url),
+            "kind": "audio",
+            "title": title,
+            "platform": plat_key,
+            "mime": audio_cands[0]["mime"],
+            "candidates": audio_cands,
+            "videoProbe": None,
+            "canHostLocally": True,
+            "reason": f"通过 {plat_label} 识别到 {len(audio_cands)} 条公开音频流",
+        }
 
     sorted_fmts = sorted(by_height.values(), key=lambda x: x["height"], reverse=True)
     qualities: list[dict[str, Any]] = []
@@ -448,7 +553,7 @@ def _probe_with_yt_dlp(
     rec_qn = qualities[0]["qn"]
     probe = {
         "supported": True,
-        "platform": "ytdlp",
+        "platform": plat_key,
         "url": url,
         "title": title,
         "description": str(info.get("description") or "")[:300],
@@ -470,12 +575,12 @@ def _probe_with_yt_dlp(
         "finalUrl": str(info.get("webpage_url") or url),
         "kind": "video",
         "title": title,
-        "platform": "ytdlp",
+        "platform": plat_key,
         "mime": "video/mp4",
         "candidates": candidates,
         "videoProbe": probe,
         "canHostLocally": True,
-        "reason": f"通过 yt-dlp 识别到 {len(qualities)} 个可用清晰度",
+        "reason": f"通过 {plat_label} 识别到 {len(qualities)} 个可用清晰度",
     }
 
 
@@ -484,6 +589,7 @@ def _download_with_yt_dlp(
     dest: Path,
     *,
     format_id: str = "",
+    audio_only: bool = False,
     proxy: str = "",
     timeout: int = 300,
 ) -> None:
@@ -495,7 +601,9 @@ def _download_with_yt_dlp(
         cmd = [*base_cmd, "--no-playlist", "--no-warnings", "--no-part", "-o", out_tmpl]
         if format_id:
             cmd.extend(["-f", format_id])
-        if has_ffmpeg():
+        elif audio_only:
+            cmd.extend(["-f", "bestaudio/best"])
+        if not audio_only and has_ffmpeg():
             cmd.extend(["--merge-output-format", "mp4"])
         if proxy:
             cmd.extend(["--proxy", proxy])
@@ -509,7 +617,7 @@ def _download_with_yt_dlp(
             reverse=True,
         )
         if not files:
-            raise AssetUploadError("yt-dlp 未产出有效的视频文件", status=502)
+            raise AssetUploadError("yt-dlp 未产出有效的媒体文件", status=502)
         shutil.copy2(files[0], dest)
 
 
@@ -1352,7 +1460,7 @@ def inspect_media_url(
                 }
 
     # Tier 4: Optional yt-dlp universal fallback (PC only, gracefully skipped when unavailable)
-    if allow_ytdlp and (has_media_signals or any_protected or plain_len < 300) and has_yt_dlp():
+    if allow_ytdlp and (is_public_platform_media_url(final_url) or has_media_signals or any_protected or plain_len < 300) and has_yt_dlp():
         ytdlp_res = _probe_with_yt_dlp(final_url, proxy=proxy, timeout=min(timeout, 20.0))
         if ytdlp_res is not None:
             return ytdlp_res
@@ -1459,11 +1567,13 @@ def fetch_remote_media(
     with tempfile.TemporaryDirectory(prefix="ll-fetch-media-") as tmpdir:
         tmp_path = Path(tmpdir)
         if stream_type == "ytdlp":
-            out_file = tmp_path / "ytdlp.mp4"
-            _download_with_yt_dlp(media_url, out_file, format_id=str(chosen.get("formatId") or ""), proxy=proxy)
+            audio_only = kind == "audio"
+            ext = str(chosen.get("ext") or (".m4a" if audio_only else ".mp4"))
+            out_file = tmp_path / f"ytdlp{ext}"
+            _download_with_yt_dlp(media_url, out_file, format_id=str(chosen.get("formatId") or ""), audio_only=audio_only, proxy=proxy)
             data = out_file.read_bytes()
-            filename = f"{Path(title).stem or 'video'}.mp4"
-            mime = "video/mp4"
+            filename = f"{Path(title).stem or ('audio' if audio_only else 'video')}{ext}"
+            mime = str(chosen.get("mime") or ("audio/mp4" if audio_only else "video/mp4"))
         elif stream_type == "hls":
             out_file = tmp_path / "stream.mp4"
             _download_hls_to_mp4(media_url, out_file, referer=eff_referer, extra_headers=cand_headers, proxy=proxy)
@@ -1623,7 +1733,7 @@ class GenericMediaImporter:
         self._set_status("running", f"正在下载{'视频' if kind == 'video' else '音频' if kind == 'audio' else '图片'}到本地…", 35)
 
         ext = str(chosen.get("ext") or Path(urllib.parse.urlsplit(media_url).path).suffix.lower() or "")
-        if stream_type in ("hls", "ytdlp") or not ext:
+        if stream_type == "hls" or (stream_type == "ytdlp" and kind == "video") or not ext:
             ext = ".mp4" if kind == "video" else ".mp3" if kind == "audio" else ".png"
 
         assets_dir = self.folder / "assets"
@@ -1640,6 +1750,7 @@ class GenericMediaImporter:
                     media_url,
                     tmp_file,
                     format_id=str(chosen.get("formatId") or ""),
+                    audio_only=(kind == "audio"),
                     proxy=self.source.proxy,
                 )
             elif stream_type == "hls":

@@ -19,7 +19,9 @@ import {
   isDirectAudioUrl,
   isDirectImageUrl,
   isHlsUrl,
+  isPublicPlatformMediaUrl,
   normalizeMediaCandidateUrl,
+  normalizeSubtitleTextToVtt,
   PROTECTED_MEDIA_REASON,
 } from './mobileMediaInspect'
 import { indexChapter } from './searchIndex'
@@ -376,6 +378,7 @@ export class MobileImportQueue {
       if (isBilibiliVideoUrl(url)) {
         await this.runBilibiliImport(taskId, ctrl, writtenFiles, committedPageIds)
       } else if (
+        isPublicPlatformMediaUrl(url) ||
         isDirectVideoUrl(url) ||
         isHlsUrl(url) ||
         isDashUrl(url) ||
@@ -762,10 +765,14 @@ export class MobileImportQueue {
       throw new Error(inspected.reason || PROTECTED_MEDIA_REASON)
     }
     const wantedStream = (source.selectedStreamUrl || '').trim()
+    const wantedQn = (source.videoQuality || '').trim()
     let chosenCand = inspected.candidates[0]
     if (wantedStream && inspected.candidates.length) {
       const normWanted = normalizeMediaCandidateUrl(wantedStream)
       const matched = inspected.candidates.find(c => normalizeMediaCandidateUrl(c.url) === normWanted)
+      if (matched) chosenCand = matched
+    } else if (wantedQn && inspected.candidates.length) {
+      const matched = inspected.candidates.find(c => String(c.qn || '') === wantedQn)
       if (matched) chosenCand = matched
     }
     const chosenKind = chosenCand?.kind || (inspected.kind === 'audio' ? 'audio' : 'video')
@@ -776,7 +783,8 @@ export class MobileImportQueue {
       const title = source.name || inspected.title || '在线音频'
       const pathPart = audioUrl.split('?')[0].split('#')[0]
       const dot = pathPart.lastIndexOf('.')
-      const ext = dot >= 0 ? pathPart.slice(dot).toLowerCase() : (chosenCand?.ext || '.mp3')
+      const urlExt = dot >= 0 && pathPart.slice(dot).length <= 6 ? pathPart.slice(dot).toLowerCase() : ''
+      const ext = chosenCand?.ext || urlExt || '.mp3'
       const assetRel = `assets/media-${taskId}-${shortHash(audioUrl)}${ext}`
       const destRelPath = `${source.id}/${assetRel}`
       writtenFiles.push(destRelPath)
@@ -796,17 +804,33 @@ export class MobileImportQueue {
       this.assertNotCancelled(ctrl)
       this.metricsCounters.assets++
       const publicUrl = `/content/${encodeURIComponent(source.id)}/${assetRel}`
+      const pageId = `audio-${shortHash(url)}`
+      const attachedSub = await this.fetchAndSavePublicSubtitle({
+        sourceId: source.id,
+        pageId,
+        taskId,
+        subtitles: inspected.subtitles ?? [],
+        referer,
+        writtenFiles,
+      })
       const html = [
         `<h1>${escapeHtml(title)}</h1>`,
         `<audio controls preload="metadata" src="${escapeAttr(publicUrl)}"></audio>`,
         `<p class="import-meta">来源：<a href="${escapeAttr(url)}">${escapeHtml(url)}</a></p>`,
       ].join('\n')
-      const pageId = `audio-${shortHash(url)}`
       const localPath = `pages/${pageId}-${taskId}.html`
       await this.fs.writeText(`${source.id}/${localPath}`, html)
       writtenFiles.push(`${source.id}/${localPath}`)
       const now = utcNow()
       await this.db.transaction(async (tx = this.db) => {
+        if (attachedSub) {
+          await tx.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [source.id, pageId])
+          await tx.run(
+            `INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [source.id, pageId, attachedSub.subRel, attachedSub.label, attachedSub.srclang, JSON.stringify(attachedSub.cues), now],
+          )
+        }
         await tx.run(
           `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
            VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
@@ -829,15 +853,16 @@ export class MobileImportQueue {
     }
 
     const probe = inspected.videoProbe ?? (await probeHtml5Video(url, this.scraper, taskId))
-    const chosen = probe.qualities[0]
+    const chosen = probe.qualities.find(q => String(q.qn) === wantedQn) ?? probe.qualities[0]
     const videoUrl = chosenCand?.url || chosen?.src || url
+    const audioUrl = chosenCand?.audioUrl || undefined
     const isHls = chosenCand?.streamType === 'hls' || isHlsUrl(videoUrl)
     const isDash = chosenCand?.streamType === 'dash' || isDashUrl(videoUrl)
     const referer = chosenCand?.referer || inspected.finalUrl || url
     const headers = chosenCand?.headers
     const title = source.name || inspected.title || probe.title || '在线视频'
     const pageId = `vid-${shortHash(url)}`
-    const videoRel = `assets/vid-${taskId}-${shortHash(videoUrl)}.mp4`
+    const videoRel = `assets/vid-${taskId}-${shortHash(`${videoUrl}:${audioUrl || ''}`)}.mp4`
     const destRelPath = `${source.id}/${videoRel}`
 
     writtenFiles.push(destRelPath)
@@ -869,6 +894,7 @@ export class MobileImportQueue {
       await this.scraper.downloadAndMuxMedia({
         taskId,
         videoUrl,
+        audioUrl,
         destRelPath,
         headers,
         referer,
@@ -883,14 +909,25 @@ export class MobileImportQueue {
       sourceId: source.id,
       videoRel,
       remotePosterUrl: String(probe.poster || '').trim(),
-      referer: url,
+      referer,
       taskId,
       writtenFiles,
     })
+    const attachedSub = await this.fetchAndSavePublicSubtitle({
+      sourceId: source.id,
+      pageId,
+      taskId,
+      subtitles: inspected.subtitles ?? [],
+      referer,
+      writtenFiles,
+    })
     const posterAttr = publicPosterUrl ? ` poster="${escapeAttr(publicPosterUrl)}"` : ''
+    const trackTag = attachedSub
+      ? `<track kind="subtitles" src="${escapeAttr(attachedSub.publicSubUrl)}" srclang="${escapeAttr(attachedSub.srclang)}" label="${escapeAttr(attachedSub.label)}" default />`
+      : ''
     const html = [
       `<h1>${escapeHtml(title)}</h1>`,
-      `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicVideoUrl)}"${posterAttr}><source src="${escapeAttr(publicVideoUrl)}" type="video/mp4" /></video>`,
+      `<video controls muted playsinline preload="metadata" src="${escapeAttr(publicVideoUrl)}"${posterAttr}><source src="${escapeAttr(publicVideoUrl)}" type="video/mp4" />${trackTag}</video>`,
     ].join('\n')
 
     const localPath = `pages/${pageId}-${taskId}.html`
@@ -899,6 +936,14 @@ export class MobileImportQueue {
 
     const now = utcNow()
     await this.db.transaction(async (tx = this.db) => {
+      if (attachedSub) {
+        await tx.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [source.id, pageId])
+        await tx.run(
+          `INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [source.id, pageId, attachedSub.subRel, attachedSub.label, attachedSub.srclang, JSON.stringify(attachedSub.cues), now],
+        )
+      }
       await tx.run(
         `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
          VALUES (?, ?, NULL, ?, ?, 'article', ?, ?, 1, ?)`,
@@ -917,6 +962,53 @@ export class MobileImportQueue {
     writtenFiles.length = 0
     committedPageIds.push(pageId)
     this.metricsCounters.pages++
+  }
+
+  private async fetchAndSavePublicSubtitle(params: {
+    sourceId: string
+    pageId: string
+    taskId: string
+    subtitles: Array<{ url: string; srclang: string; label: string; ext?: string }>
+    referer: string
+    writtenFiles: string[]
+  }): Promise<{
+    subRel: string
+    publicSubUrl: string
+    srclang: string
+    label: string
+    cues: Array<{ start: number; end: number; text: string }>
+  } | null> {
+    const list = (params.subtitles || []).filter(s => Boolean(s?.url))
+    if (!list.length) return null
+    for (const sub of list.slice(0, 3)) {
+      try {
+        const res = await this.scraper.httpGet({
+          url: sub.url,
+          referer: params.referer,
+          timeoutMs: 12000,
+          maxBytes: 2 * 1024 * 1024,
+          taskId: params.taskId,
+        })
+        if (res.status >= 400 || !res.body) continue
+        const normalized = normalizeSubtitleTextToVtt(res.body)
+        if (!normalized || !normalized.cues.length) continue
+        const subRel = `assets/sub-${params.taskId}-${shortHash(`${params.pageId}:${sub.srclang}`)}.vtt`
+        const subFullRel = `${params.sourceId}/${subRel}`
+        await this.fs.writeText(subFullRel, normalized.vtt)
+        params.writtenFiles.push(subFullRel)
+        this.metricsCounters.assets++
+        return {
+          subRel,
+          publicSubUrl: `/content/${encodeURIComponent(params.sourceId)}/${subRel}`,
+          srclang: sub.srclang || 'zh',
+          label: sub.label || '字幕',
+          cues: normalized.cues,
+        }
+      } catch {
+        // Isolated: subtitle failure never affects main media import
+      }
+    }
+    return null
   }
 
   private async resolveVideoPosterUrl(params: {

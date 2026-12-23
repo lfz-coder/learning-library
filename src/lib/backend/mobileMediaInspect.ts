@@ -6,12 +6,14 @@ import type {
   VideoQualityOption,
 } from '../../types/library'
 import {
+  formatDuration,
   isBilibiliVideoUrl,
   isDirectVideoUrl,
   probeBilibiliVideo,
 } from './mobileVideoImport'
+import { parseVttClient, type SubtitleCue } from '../subtitles'
 import type { FileStore, SqlExecutor } from './types'
-import type { WebScraperBridge } from './webScraper'
+import type { PublicPlatformInspectResult, WebScraperBridge } from './webScraper'
 
 const DIRECT_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif'])
 const DIRECT_AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac'])
@@ -35,6 +37,268 @@ const MAX_IFRAME_FETCHES = 6
 
 export const PROTECTED_MEDIA_REASON =
   '该视频受站点保护，暂无法离线保存；将按网页导入并保留原视频外链卡片'
+
+export type PublicPlatformKey = 'youtube' | 'soundcloud' | 'bandcamp' | 'peertube' | 'mediaccc'
+
+const PUBLIC_PLATFORM_LABELS: Record<PublicPlatformKey, string> = {
+  youtube: 'YouTube',
+  soundcloud: 'SoundCloud',
+  bandcamp: 'Bandcamp',
+  peertube: 'PeerTube',
+  mediaccc: 'media.ccc.de',
+}
+
+export function detectPublicPlatform(rawUrl: string): PublicPlatformKey | null {
+  try {
+    const parsed = new URL((rawUrl || '').trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    const host = parsed.hostname.toLowerCase()
+    const path = (parsed.pathname || '').toLowerCase()
+    if (
+      host === 'youtu.be' ||
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host === 'youtube-nocookie.com' ||
+      host.endsWith('.youtube-nocookie.com')
+    ) {
+      return 'youtube'
+    }
+    if (host === 'soundcloud.com' || host.endsWith('.soundcloud.com')) {
+      return 'soundcloud'
+    }
+    if (host === 'bandcamp.com' || host.endsWith('.bandcamp.com')) {
+      return 'bandcamp'
+    }
+    if (host === 'media.ccc.de') {
+      return 'mediaccc'
+    }
+    if (path.startsWith('/videos/watch/') || path.startsWith('/w/')) {
+      return 'peertube'
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function isPublicPlatformMediaUrl(rawUrl: string): boolean {
+  return detectPublicPlatform(rawUrl) !== null
+}
+
+function formatVttTime(seconds: number): string {
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0)
+  const totalMs = Math.round(safe * 1000)
+  const ms = totalMs % 1000
+  const totalSec = Math.floor(totalMs / 1000)
+  const s = totalSec % 60
+  const m = Math.floor(totalSec / 60) % 60
+  const h = Math.floor(totalSec / 3600)
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  return `${p2(h)}:${p2(m)}:${p2(s)}.${String(ms).padStart(3, '0')}`
+}
+
+function parseTtmlTimestamp(raw: string): number | null {
+  const s = (raw || '').trim()
+  if (!s) return null
+  if (/^\d+(?:\.\d+)?s$/i.test(s)) return parseFloat(s.slice(0, -1))
+  const m = s.match(/^(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?$/)
+  if (!m) return null
+  const h = m[1] ? Number(m[1]) : 0
+  const min = Number(m[2])
+  const sec = Number(m[3])
+  const ms = Number((m[4] || '0').padEnd(3, '0').slice(0, 3))
+  return h * 3600 + min * 60 + sec + ms / 1000
+}
+
+/**
+ * Convert raw VTT, SRT, or basic TTML subtitle text into normalized WEBVTT + parsed cues.
+ */
+export function normalizeSubtitleTextToVtt(rawText: string): { vtt: string; cues: SubtitleCue[] } | null {
+  const text = (rawText || '').replace(/^\uFEFF/, '').trim()
+  if (!text) return null
+
+  let cues: SubtitleCue[] = []
+  if (/<tt\b|<p\b[^>]*\bbegin=/i.test(text)) {
+    const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi
+    let m: RegExpExecArray | null
+    while ((m = pRe.exec(text)) !== null) {
+      const attrs = m[1] || ''
+      const beginM = attrs.match(/\bbegin\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
+      const endM = attrs.match(/\bend\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
+      const start = parseTtmlTimestamp(beginM?.[1] || beginM?.[2] || '')
+      const end = parseTtmlTimestamp(endM?.[1] || endM?.[2] || '')
+      const body = (m[2] || '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .trim()
+      if (start !== null && body) {
+        cues.push({ start, end: end !== null && end > start ? end : start + 2, text: body })
+      }
+    }
+  } else {
+    cues = parseVttClient(text)
+  }
+
+  if (!cues.length) return null
+  const lines = ['WEBVTT', '']
+  for (const cue of cues) {
+    lines.push(`${formatVttTime(cue.start)} --> ${formatVttTime(cue.end)}`)
+    lines.push(cue.text)
+    lines.push('')
+  }
+  return { vtt: lines.join('\n'), cues }
+}
+
+function buildNewPipeInspectResult(
+  requestedUrl: string,
+  np: PublicPlatformInspectResult,
+): MediaInspectResult | null {
+  const platKey = (np.platform || detectPublicPlatform(requestedUrl) || 'youtube') as PublicPlatformKey
+  const platLabel = PUBLIC_PLATFORM_LABELS[platKey] || platKey
+  const finalUrl = np.url || requestedUrl
+  const title = (np.title || '').trim() || requestedUrl
+  const subtitles = (np.subtitles ?? []).filter(s => Boolean(s?.url))
+
+  if (np.protectedMedia) {
+    return {
+      url: requestedUrl,
+      finalUrl,
+      kind: 'article',
+      title,
+      platform: platKey,
+      mime: 'text/html',
+      candidates: [],
+      videoProbe: null,
+      subtitles: [],
+      canHostLocally: false,
+      protectedMedia: true,
+      embedUrl: requestedUrl,
+      reason: np.reason || PROTECTED_MEDIA_REASON,
+    }
+  }
+
+  if (!np.supported) {
+    return null
+  }
+
+  if (np.mediaType === 'audio') {
+    const audioStreams = (np.audioStreams ?? []).filter(a => Boolean(a?.url))
+    if (!audioStreams.length) return null
+    const candidates: DetectedMediaCandidate[] = audioStreams.map((a, idx) => ({
+      kind: 'audio',
+      url: a.url,
+      mime: a.mime || 'audio/mp4',
+      ext: a.ext || '.m4a',
+      label: a.label || `${platLabel} 音频 #${idx + 1}`,
+      streamType: 'newpipe',
+      referer: finalUrl,
+      qn: a.bitrate || idx + 1,
+      sourceHint: platLabel,
+      confidence: 96,
+    }))
+    return {
+      url: requestedUrl,
+      finalUrl,
+      kind: 'audio',
+      title,
+      platform: platKey,
+      mime: candidates[0].mime || 'audio/mp4',
+      candidates,
+      videoProbe: null,
+      subtitles,
+      canHostLocally: true,
+      reason: np.reason || `已通过 ${platLabel} 识别到 ${candidates.length} 条公开音频流`,
+    }
+  }
+
+  const videoStreams = (np.videoStreams ?? []).filter(v => Boolean(v?.url))
+  if (!videoStreams.length) return null
+
+  const usedQns = new Set<number>()
+  const qualities: VideoQualityOption[] = []
+  const candidates: DetectedMediaCandidate[] = []
+
+  videoStreams.forEach((v, idx) => {
+    let qn = v.height && v.height > 0 ? v.height : (idx + 1)
+    while (usedQns.has(qn)) qn++
+    usedQns.add(qn)
+    const ext = (v.ext || '.mp4').startsWith('.') ? v.ext : `.${v.ext}`
+    const extTag = ext.replace(/^\./, '').toUpperCase()
+    const shortLabel = v.shortLabel || (v.height ? `${v.height}P` : extTag)
+    const label = v.label || (v.height ? `${v.height}P (${extTag})` : `默认画质 (${extTag})`)
+    const hasAudio = Boolean(v.hasAudio || !v.videoOnly || v.audioUrl)
+    qualities.push({
+      qn,
+      label,
+      shortLabel,
+      width: v.width || 0,
+      height: v.height || 0,
+      fps: v.fps && v.fps > 0 ? v.fps : null,
+      codec: v.codec || extTag,
+      estimatedBytes: null,
+      estimatedSizeText: '',
+      access: 'available',
+      accessLabel: '可直接获取',
+      hasAudio,
+      recommended: idx === 0,
+      src: v.url,
+    })
+    candidates.push({
+      kind: 'video',
+      url: v.url,
+      audioUrl: v.videoOnly && v.audioUrl ? v.audioUrl : undefined,
+      mime: v.mime || 'video/mp4',
+      ext,
+      label,
+      streamType: 'newpipe',
+      referer: finalUrl,
+      qn,
+      sourceHint: platLabel,
+      confidence: 96,
+    })
+  })
+
+  const duration = Math.max(0, Number(np.duration || 0))
+  const recQn = qualities[0]?.qn ?? 0
+  const probe: VideoProbeResult = {
+    supported: true,
+    platform: platKey,
+    url: finalUrl,
+    title,
+    description: np.description || '',
+    author: np.author || '',
+    duration,
+    durationText: formatDuration(duration),
+    poster: np.poster || '',
+    loggedIn: false,
+    isVip: false,
+    username: '',
+    ffmpegAvailable: true,
+    maxAvailableQn: recQn,
+    maxLoginUnlockableQn: recQn,
+    recommendedQn: recQn,
+    qualities,
+  }
+
+  return {
+    url: requestedUrl,
+    finalUrl,
+    kind: 'video',
+    title,
+    platform: platKey,
+    mime: candidates[0].mime || 'video/mp4',
+    candidates,
+    videoProbe: probe,
+    subtitles,
+    canHostLocally: true,
+    reason: np.reason || `已通过 ${platLabel} 识别到 ${qualities.length} 个可用清晰度`,
+  }
+}
 
 function isLoopbackHost(host: string): boolean {
   const h = (host || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
@@ -495,6 +759,22 @@ export async function inspectMobileMediaUrl(
       videoProbe: probe,
       canHostLocally: true,
       reason: '已识别为 B 站视频（支持清晰度选择、分集与字幕）',
+    }
+  }
+
+  // Tier 0.5: Native NewPipeExtractor for public platforms (YouTube, SoundCloud, Bandcamp, PeerTube, media.ccc.de)
+  if (isPublicPlatformMediaUrl(cleaned) && typeof scraper.inspectPublicPlatformMedia === 'function') {
+    try {
+      const npRes = await scraper.inspectPublicPlatformMedia({
+        url: cleaned,
+        taskId: options.taskId,
+      })
+      const mapped = buildNewPipeInspectResult(cleaned, npRes)
+      if (mapped) {
+        return mapped
+      }
+    } catch {
+      // Gracefully fall back to generic inspection
     }
   }
 
@@ -1069,6 +1349,7 @@ export async function fetchMobileRemoteMedia(params: {
       const dl = await params.scraper.downloadAndMuxMedia({
         taskId,
         videoUrl: mediaUrl,
+        audioUrl: chosen.audioUrl || undefined,
         destRelPath,
         headers: effHeaders,
         referer: effReferer,

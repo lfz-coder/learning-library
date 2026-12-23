@@ -75,6 +75,8 @@ const isLikelyVideoUrl = computed(() => {
   if (!/^https?:\/\//i.test(url)) return false
   return (
     /bilibili\.com\/video\/(BV[0-9A-Za-z]+|av\d+)/i.test(url) ||
+    /(?:youtube\.com|youtu\.be|soundcloud\.com|bandcamp\.com|media\.ccc\.de)/i.test(url) ||
+    /\/(?:videos\/watch|w)\//i.test(url) ||
     /\.(mp4|webm|mov|ogg|m4v|m3u8|mpd|mp3|wav|m4a|aac|flac|png|jpe?g|webp|gif|svg)(\?|$)/i.test(url)
   )
 })
@@ -86,6 +88,7 @@ const distinctStreamCandidates = computed<DetectedMediaCandidate[]>(() => {
   const out: DetectedMediaCandidate[] = []
   for (const cand of list) {
     if (!cand?.url || cand.streamType === 'bilibili' || cand.streamType === 'ytdlp') continue
+    if (cand.streamType === 'newpipe' && cand.kind === 'video') continue
     if (seen.has(cand.url)) continue
     seen.add(cand.url)
     out.push(cand)
@@ -110,11 +113,27 @@ function formatStreamUrlHint(rawUrl: string): string {
   }
 }
 
+const PLATFORM_LABELS: Record<string, string> = {
+  bilibili: 'B 站视频',
+  youtube: 'YouTube',
+  soundcloud: 'SoundCloud',
+  bandcamp: 'Bandcamp',
+  peertube: 'PeerTube',
+  mediaccc: 'media.ccc.de',
+  ytdlp: '通用视频',
+  hls: 'HLS 视频流',
+  dash: 'DASH 视频流',
+}
+
 const inspectKindLabel = computed(() => {
-  if (inspectResult.value?.protectedMedia) return '受保护视频'
+  if (inspectResult.value?.protectedMedia) {
+    const plat = inspectResult.value?.platform || ''
+    return (plat === 'soundcloud' || plat === 'bandcamp') ? '受保护音频' : '受保护视频'
+  }
   const kind = inspectResult.value?.kind
-  if (kind === 'video') return inspectResult.value?.platform === 'bilibili' ? 'B 站视频' : '在线视频'
-  if (kind === 'audio') return '在线音频'
+  const plat = inspectResult.value?.platform || ''
+  if (kind === 'video') return PLATFORM_LABELS[plat] || '在线视频'
+  if (kind === 'audio') return PLATFORM_LABELS[plat] ? `${PLATFORM_LABELS[plat]} 音频` : '在线音频'
   if (kind === 'image') return '在线图片'
   if (kind === 'article') return '网页文章'
   return ''
@@ -489,8 +508,7 @@ async function submit() {
         <div class="video-quality-meta">
           <strong class="video-quality-title">{{ probeResult.title }}</strong>
           <span class="video-quality-sub">
-            <template v-if="probeResult.platform === 'bilibili'">B 站视频</template>
-            <template v-else-if="probeResult.platform === 'ytdlp'">通用视频</template>
+            <template v-if="PLATFORM_LABELS[probeResult.platform]">{{ PLATFORM_LABELS[probeResult.platform] }}</template>
             <template v-else>HTML5 视频</template>
             <template v-if="probeResult.durationText"> · {{ probeResult.durationText }}</template>
             <template v-if="probeResult.author"> · {{ probeResult.author }}</template>

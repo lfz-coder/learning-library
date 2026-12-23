@@ -11,8 +11,8 @@ if (!hasReleaseSigning) {
     logger.warn("[learning-library] Release signing config not found at ${signingPropsFile}; assembleRelease will produce an UNSIGNED APK that cannot upgrade existing installs.")
 }
 
-def resolvedVersionCode = (project.findProperty('androidVersionCode') ?: 22) as Integer
-def resolvedVersionName = (project.findProperty('androidVersionName') ?: '0.9.0') as String
+def resolvedVersionCode = (project.findProperty('androidVersionCode') ?: 23) as Integer
+def resolvedVersionName = (project.findProperty('androidVersionName') ?: '0.9.1') as String
 
 android {
     namespace = "com.lfzcoder.learninglibrary"
@@ -29,6 +29,11 @@ android {
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
+    }
+    compileOptions {
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
     signingConfigs {
         if (hasReleaseSigning) {
@@ -77,6 +82,8 @@ dependencies {
     implementation "androidx.media3:media3-effect:$media3Version"
     implementation "androidx.media3:media3-exoplayer-hls:$media3Version"
     implementation "androidx.media3:media3-exoplayer-dash:$media3Version"
+    implementation "com.github.teamnewpipe:NewPipeExtractor:$newPipeExtractorVersion"
+    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs_nio:$desugarJdkLibsVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

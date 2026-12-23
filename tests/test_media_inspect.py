@@ -495,6 +495,44 @@ class MediaInspectTests(unittest.TestCase):
             self.assertIn("<audio", page_html)
             self.assertIn(".m4a", page_html)
 
+    def test_public_platform_detection_and_ytdlp_audio_only_platform(self) -> None:
+        from unittest import mock
+        from server.media_inspect import detect_public_platform, _probe_with_yt_dlp
+
+        self.assertEqual(detect_public_platform("https://www.youtube.com/watch?v=abc"), "youtube")
+        self.assertEqual(detect_public_platform("https://youtu.be/abc"), "youtube")
+        self.assertEqual(detect_public_platform("https://soundcloud.com/user/track"), "soundcloud")
+        self.assertEqual(detect_public_platform("https://artist.bandcamp.com/track/demo"), "bandcamp")
+        self.assertEqual(detect_public_platform("https://framatube.org/w/xyz"), "peertube")
+        self.assertEqual(detect_public_platform("https://media.ccc.de/v/38c3"), "mediaccc")
+        self.assertIsNone(detect_public_platform("https://example.com/blog/post"))
+
+        fake_sc_json = """{
+            "title": "SoundCloud 公开音频",
+            "webpage_url": "https://soundcloud.com/user/track",
+            "formats": [
+                {"format_id": "opus_64", "vcodec": "none", "acodec": "opus", "ext": "opus", "abr": 64},
+                {"format_id": "mp3_128", "vcodec": "none", "acodec": "mp3", "ext": "mp3", "abr": 128},
+                {"format_id": "m4a_128", "vcodec": "none", "acodec": "aac", "ext": "m4a", "abr": 128}
+            ]
+        }"""
+
+        class _Proc:
+            returncode = 0
+            stdout = fake_sc_json
+            stderr = ""
+
+        with mock.patch("server.media_inspect._yt_dlp_command", return_value=["yt-dlp"]), \
+             mock.patch("server.media_inspect.subprocess.run", return_value=_Proc()):
+            res = _probe_with_yt_dlp("https://soundcloud.com/user/track")
+
+        self.assertIsNotNone(res)
+        self.assertEqual(res["kind"], "audio")
+        self.assertEqual(res["platform"], "soundcloud")
+        self.assertEqual(res["candidates"][0]["ext"], ".m4a")
+        self.assertEqual(res["candidates"][0]["formatId"], "m4a_128")
+        self.assertIn("SoundCloud", res["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()
