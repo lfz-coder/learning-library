@@ -669,7 +669,7 @@ defineExpose({ open, close, isOpen })
                 <div v-if="revealed" class="review-card-note">
                   <div class="review-card-note-label">章节学习笔记</div>
                   <NoteBody v-if="currentCard.note?.trim()" :content="currentCard.note" />
-                  <p v-else class="review-muted-hint">本章暂无个人笔记，可点击右上角「跳转精读」回看正文。</p>
+                  <p v-else class="review-muted-hint">本章暂无笔记</p>
                 </div>
               </div>
 
@@ -776,28 +776,22 @@ defineExpose({ open, close, isOpen })
               <AppIcon :name="hasAnyLearningItems ? 'check' : 'book-open'" :size="24" />
             </div>
             <template v-if="hasAnyLearningItems">
-              <h3>{{ todayFilter === 'all' ? '今日复习已全部完成' : '当前分类暂无到期项目' }}</h3>
-              <p class="review-empty-sub">节奏舒缓，记忆正在沉淀。可以切到「待复习总览」或「生词本」随时回顾，也可以安心继续阅读。</p>
+              <h3>{{ todayFilter === 'all' ? '今日复习已完成' : '当前分类已清零' }}</h3>
               <div class="review-empty-actions">
                 <button v-if="todayFilter !== 'all'" type="button" class="btn-sm" @click="selectTodayFilter('all')">
-                  查看全部分类
+                  查看全部
                 </button>
                 <button type="button" class="btn-ghost btn-sm" @click="selectTab('overview')">
-                  浏览待复习总览
+                  待复习总览
                 </button>
                 <button type="button" class="btn-ghost btn-sm" @click="selectTab('vocab')">
-                  打开生词本
+                  生词本
                 </button>
               </div>
             </template>
             <template v-else>
-              <h3>复习中心尚未收录内容</h3>
-              <p class="review-empty-sub">在日常阅读中随手积累，系统会按轻量间隔复习节奏为你安排每日回顾：</p>
-              <ul class="review-empty-guide">
-                <li><strong>挖空自测</strong>：划选正文关键结论或公式，点击「挖空」按钮。</li>
-                <li><strong>章节复习</strong>：在章节顶部点击「标记复习」，加入跨书复习清单。</li>
-                <li><strong>生词本</strong>：划选英文单词查词时，点击浮卡底部「生词本」即可收录。</li>
-              </ul>
+              <h3>暂无复习内容</h3>
+              <p class="review-empty-sub">划词挖空、标记章节或收录生词后显示在此</p>
             </template>
           </div>
         </section>

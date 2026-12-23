@@ -320,12 +320,7 @@ async function handleResetToBrowser() {
 <template>
   <section class="trash-section storage-paths-section" aria-label="存储与路径">
     <div v-if="!localMode" class="storage-paths-head">
-      <div>
-        <h3>存储与路径</h3>
-        <p class="storage-paths-subtitle">
-          本地数据目录与默认导出位置
-        </p>
-      </div>
+      <h3>存储与路径</h3>
       <button
         type="button"
         class="btn-sm"
@@ -487,14 +482,6 @@ async function handleResetToBrowser() {
           </div>
         </div>
       </div>
-
-      <p class="storage-readonly-note">
-        {{
-          localMode
-            ? '全部资料、视频、字幕、批注与复习进度均保存在 App 私有目录中，覆盖升级版本时自动保留。'
-            : '数据目录在服务启动时通过环境变量确定，此处只读展示以确保数据安全。'
-        }}
-      </p>
     </div>
 
     <!-- 2A. Android Mobile On-Demand Offline Dictionary, LAN Transfer & App Update -->
@@ -506,9 +493,6 @@ async function handleResetToBrowser() {
             {{ dictStatus?.available ? `${dictStatus.entries.toLocaleString()} 词` : '未挂载' }}
           </span>
         </div>
-        <p class="storage-export-desc">
-          按需挂载本地 ecdict.db，离线秒查释义
-        </p>
         <div class="storage-export-footer">
           <div class="storage-export-secondary-actions">
             <button
@@ -571,10 +555,6 @@ async function handleResetToBrowser() {
           {{ isDirectoryMode ? '保存到本地目录' : '浏览器默认下载' }}
         </span>
       </div>
-
-      <p class="storage-export-desc">
-        配置后，导出章节/整本 Markdown、离线 ZIP、整库备份、转换文件、学习笔记与生词本将直接落盘到该目录（同名文件自动编号防覆盖）。
-      </p>
 
       <div class="storage-export-form">
         <input
@@ -666,13 +646,9 @@ async function handleResetToBrowser() {
           :data-mode="desktopLan?.enabled ? 'directory' : 'browser'"
           data-testid="desktop-lan-status-pill"
         >
-          {{ desktopLan?.enabled ? `已开启 · 端口 ${desktopLan.port}` : '已关闭（默认）' }}
+          {{ desktopLan?.enabled ? `已开启 · 端口 ${desktopLan.port}` : '已关闭' }}
         </span>
       </div>
-
-      <p class="storage-export-desc">
-        默认关闭以确保安全。开启后会临时启动独立的局域网传输端口并生成 6 位随机配对码，供安卓手机在同一 Wi-Fi 下高速互传资料、一键同步离线词典及检测本地新版本 APK；关闭后端口立即释放。
-      </p>
 
       <div v-if="desktopLan?.enabled" class="lan-desktop-active">
         <div class="lan-desktop-credential">

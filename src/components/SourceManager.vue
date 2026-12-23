@@ -648,8 +648,7 @@ async function archive(source: SourceConfig) {
 const backupMenuItems = computed<ActionMenuItem[]>(() => [
   {
     id: 'export-zip',
-    label: backingUp.value ? '正在打包备份…' : '导出完整备份 (ZIP · 含图片与快照)',
-    description: '包含全库数据、编辑历史、离线 HTML 快照与本地图片，适合整机迁移',
+    label: backingUp.value ? '正在打包备份…' : '导出完整备份 (ZIP)',
     icon: 'folder',
     disabled: backingUp.value || restoring.value,
     onSelect: () => void downloadBackup('zip'),
@@ -657,7 +656,7 @@ const backupMenuItems = computed<ActionMenuItem[]>(() => [
   {
     id: 'export-json',
     label: '导出轻量元数据 (JSON)',
-    description: '仅含资料源配置、书架分组、自建章节、进度与便利贴，体积小巧',
+    description: '仅含资料源配置、书架分组、自建章节、进度与便利贴',
     icon: 'download',
     disabled: backingUp.value || restoring.value,
     onSelect: () => void downloadBackup('json'),
@@ -665,7 +664,7 @@ const backupMenuItems = computed<ActionMenuItem[]>(() => [
   {
     id: 'restore-backup',
     label: isLocalBackend() ? '从 ZIP 备份恢复' : '从备份恢复 (ZIP / JSON)',
-    description: isLocalBackend() ? '支持电脑或手机导出的 .zip 备份' : '自动识别完整 .zip 备份或轻量 .json 备份文件',
+    description: isLocalBackend() ? '支持 .zip 备份' : '自动识别完整 .zip 备份或轻量 .json 备份文件',
     icon: 'rotate-ccw',
     dividerBefore: true,
     disabled: restoring.value || backingUp.value,
@@ -677,14 +676,13 @@ const addMenuItems = computed<ActionMenuItem[]>(() => [
   {
     id: 'new-source',
     label: '新建在线 / 空白资料源',
-    description: '输入在线网址抓取，或创建本地空白资料源',
     icon: 'book',
     onSelect: () => { void openSourceForm({ mode: 'new' }) },
   },
   {
     id: 'upload-local',
     label: uploading.value ? '上传中…' : '上传本地文档',
-    description: '将文档导入为独立新资料源（支持 PDF / DOCX / EPUB / MD / HTML）',
+    description: 'PDF / DOCX / EPUB / MD / HTML',
     icon: 'upload',
     disabled: uploading.value,
     onSelect: () => uploadInput.value?.click(),
@@ -696,7 +694,6 @@ function exportMenuItems(s: SourceConfig): ActionMenuItem[] {
     {
       id: 'zip',
       label: exportingKey.value === `${s.id}:zip` ? '正在打包 ZIP…' : '导出离线知识包 (ZIP)',
-      description: '保留目录层级、本地图片与全部笔记',
       icon: 'folder',
       disabled: !!exportingKey.value,
       onSelect: () => void exportSource(s, 'zip'),
@@ -704,7 +701,6 @@ function exportMenuItems(s: SourceConfig): ActionMenuItem[] {
     {
       id: 'md',
       label: exportingKey.value === `${s.id}:md` ? '正在生成 MD…' : '导出单文件合集 (MD)',
-      description: '整本合并为单份 Markdown，适合打印或给 AI',
       icon: 'file-text',
       disabled: !!exportingKey.value,
       onSelect: () => void exportSource(s, 'md'),
@@ -717,7 +713,6 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
     {
       id: 'edit',
       label: '编辑资料源',
-      description: isImported(s) ? '修改名称、类型与简介' : '修改名称、地址与抓取参数',
       icon: 'edit',
       onSelect: () => { void openSourceForm({ mode: 'edit', source: s }) },
     },
@@ -726,7 +721,6 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
     items.push({
       id: 'clone',
       label: '另存为新副本',
-      description: '基于原配置新建独立副本，不覆盖当前笔记',
       icon: 'copy',
       onSelect: () => { void openSourceForm({ mode: 'clone', source: s }) },
     })
@@ -734,7 +728,6 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
     items.push({
       id: 'restart',
       label: '重新导入',
-      description: '创建新任务，从头抓取章节',
       icon: 'rotate-ccw',
       onSelect: () => emit('import', s.id),
     })
@@ -742,7 +735,6 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
     items.push({
       id: 'reupload',
       label: '重新上传文件',
-      description: '上传新文件并生成新的资料源',
       icon: 'upload',
       onSelect: () => uploadInput.value?.click(),
     })
@@ -790,7 +782,6 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
   items.push({
     id: 'delete',
     label: '删除资料源',
-    description: '移入回收站，可随时恢复',
     icon: 'trash',
     danger: true,
     dividerBefore: true,
@@ -1186,7 +1177,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
                     title="已存为本地副本"
                   >
                     <span class="status-pill-dot" aria-hidden="true" />
-                    <span class="status-pill-text">{{ localMode ? '离线' : '✓ 本地副本' }}</span>
+                    <span class="status-pill-text">{{ localMode ? '离线' : '本地副本' }}</span>
                   </span>
                   <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
                 </div>

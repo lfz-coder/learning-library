@@ -403,7 +403,7 @@ defineExpose({ open, close, isOpen: dialogOpen })
               <span>仅显示当前资料源</span>
             </label>
           </div>
-          <p v-if="!visibleTasks.length" class="companion-empty">暂无导入任务记录。</p>
+          <p v-if="!visibleTasks.length" class="companion-empty">暂无导入任务记录</p>
           <div v-for="task in visibleTasks" :key="task.id" class="task-card task">
             <div class="task-card-top">
               <div class="manage-actions">
@@ -530,7 +530,7 @@ defineExpose({ open, close, isOpen: dialogOpen })
 
           <div class="trash-section">
             <h3>资料源回收站（{{ sourceTrash.length }}）</h3>
-            <p v-if="!sourceTrash.length" class="trash-empty-hint">暂无已删除的资料源。</p>
+            <p v-if="!sourceTrash.length" class="trash-empty-hint">暂无已删除资料</p>
             <div v-for="s in sourceTrash" :key="s.id" class="trash-row">
               <div class="trash-row-info">
                 <strong>{{ s.name }}</strong>
@@ -560,7 +560,7 @@ defineExpose({ open, close, isOpen: dialogOpen })
 
           <div class="trash-section">
             <h3>章节回收站（{{ chapterTrash.length }}）</h3>
-            <p v-if="!chapterTrash.length" class="trash-empty-hint">当前资料源暂无已删除章节。</p>
+            <p v-if="!chapterTrash.length" class="trash-empty-hint">暂无已删除章节</p>
             <div v-for="p in chapterTrash" :key="p.id" class="trash-row">
               <div class="trash-row-info">
                 <strong>{{ p.title }}</strong>
@@ -588,12 +588,7 @@ defineExpose({ open, close, isOpen: dialogOpen })
 
           <div class="trash-section orphan-media-section">
             <div class="orphan-media-head">
-              <div>
-                <h3>孤立媒体清理</h3>
-                <p class="orphan-media-subtitle">
-                  扫描未引用的本地图片与媒体
-                </p>
-              </div>
+              <h3>孤立媒体清理</h3>
               <div class="trash-row-actions">
                 <button
                   type="button"

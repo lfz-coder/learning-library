@@ -262,10 +262,6 @@ onBeforeUnmount(() => {
       </span>
     </div>
 
-    <p class="storage-export-desc">
-      同 Wi-Fi 免流量互传资料与词典
-    </p>
-
     <div class="lan-connect-form">
       <div class="lan-connect-inputs">
         <input
@@ -336,12 +332,9 @@ onBeforeUnmount(() => {
       <!-- One-click offline dictionary sync -->
       <div v-if="pingInfo?.hasDictionary" class="lan-subpanel">
         <div class="lan-subpanel-head">
-          <strong>一键同步离线词典</strong>
+          <strong>离线词典</strong>
           <span class="storage-size">{{ formatBytes(pingInfo.dictionaryBytes) }}</span>
         </div>
-        <p class="storage-readonly-note">
-          检测到电脑端已配置 <code>ecdict.db</code>，点击即可原生流式下载并自动挂载（不占用内存）。
-        </p>
         <button
           type="button"
           class="btn-sm"
@@ -369,7 +362,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <p v-if="!desktopSources.length" class="storage-readonly-note">电脑端暂无可同步的活跃资料源。</p>
+        <p v-if="!desktopSources.length" class="storage-readonly-note">暂无可同步资料</p>
         <div v-else class="lan-source-list" data-testid="lan-desktop-source-list">
           <div
             v-for="src in desktopSources"
@@ -425,7 +418,7 @@ onBeforeUnmount(() => {
             <span>上传到电脑</span>
           </button>
         </div>
-        <p v-else class="storage-readonly-note">手机本地暂无可上传的资料源。</p>
+        <p v-else class="storage-readonly-note">暂无可上传资料</p>
       </div>
     </template>
 

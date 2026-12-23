@@ -52,8 +52,8 @@ onMounted(async () => {
   } catch {
     appInfo.value = {
       applicationId: 'com.lfzcoder.learninglibrary',
-      versionName: '0.4.0',
-      versionCode: 4,
+      versionName: '0.8.0',
+      versionCode: 12,
       canRequestPackageInstalls: false,
     }
   }
@@ -183,13 +183,9 @@ async function handleCleanupCache() {
     <div class="storage-card-header">
       <span class="storage-card-title">版本与更新</span>
       <span class="storage-mode-pill" data-mode="directory" data-testid="app-version-pill">
-        v{{ appInfo?.versionName || '0.4.0' }} ({{ appInfo?.versionCode || 4 }})
+        v{{ appInfo?.versionName || '0.8.0' }} ({{ appInfo?.versionCode || 12 }})
       </span>
     </div>
-
-    <p class="storage-export-desc">
-      局域网或 GitHub 覆盖升级，保留全部数据
-    </p>
 
     <div class="storage-export-secondary-actions app-update-actions">
       <button
@@ -227,7 +223,7 @@ async function handleCleanupCache() {
     <!-- Optional GitHub Token & Cache Cleanup (collapsed by default) -->
     <div v-if="showTokenBox" class="lan-subpanel">
       <p class="storage-readonly-note">
-        如遇 GitHub API 限流，可选填写只读 Token（仅存本机）。
+        可选只读 GitHub Token（仅存本机）
       </p>
       <div class="lan-connect-form">
         <div class="lan-connect-inputs">

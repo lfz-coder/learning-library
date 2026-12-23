@@ -4,6 +4,7 @@ import { api } from '../lib/request'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import AppIcon from './AppIcon.vue'
+import KomaSwitch from './KomaSwitch.vue'
 
 interface McpToolDescriptor {
   name: string
@@ -277,24 +278,15 @@ onBeforeUnmount(() => {
                 <span>{{ config.enabled ? '运行中' : '已停用' }}</span>
               </span>
             </div>
-            <p class="mcp-card-sub">
-              允许 Claude、Cursor、Orca、Antigravity 等 AI 客户端通过标准 MCP 协议读写本地知识库。
-            </p>
           </div>
 
           <div class="mcp-switch-wrap">
-            <button
-              type="button"
-              role="switch"
-              class="mcp-switch"
-              :class="{ 'is-on': config.enabled }"
-              :aria-checked="config.enabled"
+            <KomaSwitch
+              :model-value="config.enabled"
               aria-label="启用 MCP 服务"
               :disabled="saving"
-              @click="toggleEnabled"
-            >
-              <span class="mcp-switch-thumb" aria-hidden="true" />
-            </button>
+              @update:model-value="toggleEnabled"
+            />
           </div>
         </div>
 
@@ -339,9 +331,6 @@ onBeforeUnmount(() => {
         <div class="mcp-card-head">
           <div class="mcp-card-title-group">
             <h3>访问密钥（Bearer Token）</h3>
-            <p class="mcp-card-sub">
-              所有 <code>/mcp</code> 请求均需携带此密钥（支持 <code>Authorization: Bearer</code> 或 <code>X-API-Key</code>）。
-            </p>
           </div>
         </div>
 
@@ -385,10 +374,7 @@ onBeforeUnmount(() => {
       <article class="mcp-card">
         <div class="mcp-card-head mcp-snippet-head">
           <div class="mcp-card-title-group">
-            <h3>一键接入客户端配置</h3>
-            <p class="mcp-card-sub">
-              粘贴到 Claude Desktop、Cursor、Orca 或 Antigravity 的 MCP 配置文件即可连通。
-            </p>
+            <h3>客户端配置</h3>
           </div>
 
           <div class="segmented mcp-segmented" role="tablist" aria-label="接入方式">
@@ -435,12 +421,9 @@ onBeforeUnmount(() => {
         <div class="mcp-card-head">
           <div class="mcp-card-title-group">
             <div class="mcp-title-row">
-              <h3>可用 MCP 工具目录</h3>
+              <h3>可用 MCP 工具</h3>
               <span class="dialog-tab-badge">{{ config.tools.length }}</span>
             </div>
-            <p class="mcp-card-sub">
-              实时同步自本地 MCP 服务端工具注册表，后续新增能力将自动在此展示。
-            </p>
           </div>
 
           <button type="button" class="btn-ghost btn-sm" @click="toggleAllGroups">

@@ -196,7 +196,7 @@ async function clearNote() {
 
     <div ref="bodyEl" class="companion-body" @pointerdown="onBodyPointerDown">
       <template v-if="!page">
-        <p class="companion-empty">选择章节后，可在此查看文内大纲、记录学习笔记和管理标注。</p>
+        <p class="companion-empty">选择章节开始阅读</p>
       </template>
 
       <!-- Tab 1: TOC -->
@@ -204,7 +204,7 @@ async function clearNote() {
         <OutlineList
           :items="toc"
           :active-id="activeHeadingId"
-          empty-text="当前章节没有二级或三级小节标题。"
+          empty-text="本章暂无小节"
           @select="emit('jump-heading', $event.id)"
         />
       </template>
@@ -243,7 +243,7 @@ async function clearNote() {
                 :model-value="state?.note || ''"
                 enable-markdown-shortcuts
                 aria-label="我的学习笔记"
-                placeholder="记录自己的理解、疑问和行动（输入 $ 自动配对公式、公式内输入 \ 补全符号）"
+                placeholder="记录自己的理解、疑问和行动"
                 @update:model-value="emit('note', $event)"
               />
             </label>
@@ -421,17 +421,17 @@ async function clearNote() {
         </div>
 
         <p v-if="!notes.length" class="companion-empty">
-          划选正文即可高亮或写便利贴
+          划选正文即可标注
         </p>
         <p v-else-if="notes.length && !filteredNotes.length" class="companion-empty">
           <template v-if="!hasActiveFilters && annotationKind === 'sticky' && highlightCount">
-            当前暂无手写便利贴，已有 {{ highlightCount }} 条纯高亮/下划线可在「纯标记」中查看。
+            暂无便利贴（纯标记 {{ highlightCount }} 条）
           </template>
           <template v-else-if="!hasActiveFilters && annotationKind === 'highlight' && stickyCount">
-            当前暂无纯标记，已有 {{ stickyCount }} 条手写内容可在「便利贴」中查看。
+            暂无纯标记（便利贴 {{ stickyCount }} 条）
           </template>
           <template v-else>
-            {{ filterCurrentVariant ? `当前「${activeVariant}」版本下暂无匹配的标注` : '没有匹配的标注或便利贴' }}
+            {{ filterCurrentVariant ? `「${activeVariant}」暂无匹配` : '暂无匹配标注' }}
           </template>
         </p>
 
