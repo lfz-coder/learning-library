@@ -1,30 +1,47 @@
 <script setup lang="ts">
-import { useToast, type ToastItem } from '../composables/useToast'
-import AppIcon from './AppIcon.vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { Toaster } from 'vue-sonner'
+import 'vue-sonner/style.css'
+import { DARK_THEME_MODES, useTheme } from '../composables/useTheme'
 
-const { items, dismissToast } = useToast()
+const { theme } = useTheme()
+const isDark = computed(() => DARK_THEME_MODES.has(theme.value))
+const isMobile = ref(typeof window !== 'undefined' ? window.innerWidth <= 768 : false)
 
-function triggerAction(toast: ToastItem) {
-  toast.action?.onClick()
-  dismissToast(toast.id)
+function syncMobile() {
+  if (typeof window !== 'undefined') {
+    isMobile.value = window.innerWidth <= 768
+  }
 }
+
+onMounted(() => {
+  syncMobile()
+  window.addEventListener('resize', syncMobile)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncMobile)
+})
 </script>
 <template>
-  <div class="toast-stack" aria-live="polite" aria-atomic="false">
-    <div v-for="toast in items" :key="toast.id" class="toast-item" :data-tone="toast.tone">
-      <AppIcon :name="toast.tone === 'error' ? 'alert' : toast.tone === 'success' ? 'check' : 'book'" :size="15" />
-      <span>{{ toast.message }}</span>
-      <button
-        v-if="toast.action"
-        type="button"
-        class="toast-action"
-        @click="triggerAction(toast)"
-      >
-        {{ toast.action.label }}
-      </button>
-      <button type="button" class="toast-close" aria-label="关闭提示" @click="dismissToast(toast.id)">
-        <AppIcon name="close" :size="13" />
-      </button>
-    </div>
-  </div>
+  <Toaster
+    class="koma-toaster toast-stack"
+    :position="isMobile ? 'top-center' : 'bottom-right'"
+    :theme="isDark ? 'dark' : 'light'"
+    :visible-toasts="4"
+    :gap="8"
+    :close-button="true"
+    :toast-options="{
+      classes: {
+        toast: 'koma-toast toast-item',
+        title: 'koma-toast-title',
+        description: 'koma-toast-desc',
+        actionButton: 'koma-toast-action toast-action',
+        closeButton: 'koma-toast-close toast-close',
+        success: 'koma-toast-success',
+        error: 'koma-toast-error',
+        info: 'koma-toast-info',
+      },
+    }"
+  />
 </template>

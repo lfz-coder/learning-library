@@ -74,7 +74,7 @@ test('trash supports single purge, countdown badges, and empty trash on isolated
   alertDlg = page.getByRole('alertdialog')
   await alertDlg.getByRole('button', { name: '彻底删除' }).click()
   await expect(ch1Row).toHaveCount(0)
-  await expect(page.locator('.toast-item').last()).toContainText('已彻底删除章节')
+  await expect(page.locator('.toast-item').first()).toContainText('已彻底删除章节')
 
   // Single source purge with confirm
   const srcARow = dialog.locator('.trash-row').filter({ hasText: `待彻底删除源A-${suffix}` })
@@ -84,7 +84,7 @@ test('trash supports single purge, countdown badges, and empty trash on isolated
   await expect(alertDlg).toContainText('彻底删除资料源')
   await alertDlg.getByRole('button', { name: '彻底删除' }).click()
   await expect(srcARow).toHaveCount(0)
-  await expect(page.locator('.toast-item').last()).toContainText('已彻底删除资料源')
+  await expect(page.locator('.toast-item').first()).toContainText('已彻底删除资料源')
 
   // Other specs may also have archived sources in this shared fixture.
   const sourceCount = await dialog.locator('.trash-row').count() - 1
@@ -98,7 +98,7 @@ test('trash supports single purge, countdown badges, and empty trash on isolated
 
   await expect(dialog.locator('.trash-toolbar')).toContainText('回收站为空')
   await expect(dialog.getByRole('button', { name: '清空回收站' })).toHaveCount(0)
-  await expect(page.locator('.toast-item').last()).toContainText('已清空回收站')
+  await expect(page.locator('.toast-item').first()).toContainText('已清空回收站')
 
   // Reload to verify permanent deletion persisted
   await page.reload()

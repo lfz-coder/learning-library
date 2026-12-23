@@ -25,6 +25,8 @@ import type {
 } from '../composables/useTheme'
 import AppIcon from './AppIcon.vue'
 import AppSelect from './AppSelect.vue'
+import KomaSwitch from './KomaSwitch.vue'
+import KomaBottomDrawer from './KomaBottomDrawer.vue'
 
 const theme = defineModel<ThemeMode>('theme', { required: true })
 const size = defineModel<string>('size', { required: true })
@@ -79,11 +81,9 @@ function selectTheme(next: ThemeMode) {
   playUiSound('snap')
 }
 
-function toggleSoundEnabled(event: Event) {
-  const checked = (event.target as HTMLInputElement).checked
+function toggleSoundEnabled(checked: boolean) {
   soundEnabled.value = checked
   setSoundEnabled(checked)
-  playUiSound(checked ? 'toggleOn' : 'toggleOff', { bypassThrottle: true, force: true })
 }
 
 function openPanel() { open.value = true }
@@ -261,8 +261,7 @@ const objectAnnotateOptions: Array<{ key: ObjectAnnotateType; label: string; hin
   { key: 'media', label: '音视频', hint: '音频与视频对象' },
 ]
 
-function toggleObjectAnnotateEnabled(event: Event) {
-  const checked = (event.target as HTMLInputElement).checked
+function toggleObjectAnnotateEnabled(checked: boolean) {
   objectAnnotate.value = { ...objectAnnotate.value, enabled: checked }
 }
 
@@ -276,8 +275,7 @@ const accentOptions: Array<{ value: DictionaryAccent; label: string; hint: strin
   { value: 'uk', label: '英音 UK', hint: '优先使用英式发音' },
 ]
 
-function toggleDictionaryEnabled(event: Event) {
-  const checked = (event.target as HTMLInputElement).checked
+function toggleDictionaryEnabled(checked: boolean) {
   dictionary.value = { ...dictionary.value, enabled: checked }
 }
 
@@ -291,10 +289,10 @@ const sizeOptions = ['小', '标准', '大'].map(s => ({ value: s, label: s }))
 const measureOptions = ['紧凑', '标准', '宽'].map(m => ({ value: m, label: m }))
 
 function onOutside(event: MouseEvent) {
-  if (!open.value) return
+  if (!open.value || isMobileViewport.value) return
   const target = event.target as Element | null
   if (target && root.value?.contains(target)) return
-  if (target && typeof target.closest === 'function' && target.closest('.settings-panel')) return
+  if (target && typeof target.closest === 'function' && (target.closest('.settings-panel') || target.closest('.app-select-popover'))) return
   open.value = false
 }
 onMounted(() => document.addEventListener('pointerdown', onOutside))
@@ -314,23 +312,249 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
       <span class="top-btn-label">阅读设置</span>
     </button>
 
-    <Teleport to="body" :disabled="!isMobileViewport">
-      <div v-if="open" class="mobile-sheet-backdrop" :style="backdropStyle" @click="open = false" />
+    <KomaBottomDrawer
+      v-if="isMobileViewport"
+      v-model:open="open"
+      aria-label="阅读外观设置"
+      :snap-points="[0.72, 1]"
+      :initial-snap="1"
+      content-class="settings-panel is-vaul-drawer"
+    >
+      <div class="settings-panel-inner">
+        <div class="settings-head">
+          <span class="settings-title">阅读外观</span>
+          <span class="settings-badge">{{ currentTheme.label }} · {{ currentTheme.tagline }}</span>
+        </div>
 
-      <div
-        v-if="open"
-        ref="panelRef"
-        class="settings-panel"
-        :style="sheetDragStyle"
-        role="dialog"
-        aria-label="阅读外观设置"
-        @pointerdown="onBodyPointerDown"
-        @keydown.esc.stop="open = false"
-      >
-      <div class="mobile-sheet-grabber-wrap" @pointerdown="onHandlePointerDown">
-        <span class="mobile-sheet-grabber" aria-hidden="true" />
+        <div class="settings-group">
+          <span class="settings-label">阅格漫画风格</span>
+          <div class="koma-theme-grid" role="group" aria-label="阅格漫画风格">
+            <button
+              v-for="t in komaThemes"
+              :key="t.value"
+              type="button"
+              class="koma-theme-card"
+              :class="{ active: theme === t.value, 'is-dark': t.isDark }"
+              :aria-label="t.label"
+              :aria-pressed="theme === t.value"
+              :title="`${t.label} · ${t.tagline}`"
+              @click="selectTheme(t.value)"
+            >
+              <span
+                class="koma-theme-preview"
+                :style="{ background: t.bg, borderColor: t.border, color: t.ink }"
+                aria-hidden="true"
+              >
+                <span class="koma-preview-top">
+                  <span class="koma-preview-badge" :style="{ background: t.accent, color: t.isDark ? '#1c1917' : '#ffffff' }">{{ t.badge }}</span>
+                  <span class="koma-preview-dots">
+                    <i :style="{ background: t.accent }" />
+                    <i :style="{ background: t.secondary }" />
+                  </span>
+                </span>
+                <span class="koma-preview-lines">
+                  <i :style="{ background: t.ink, opacity: 0.72, width: '68%' }" />
+                  <i :style="{ background: t.accent, opacity: 0.85, width: '48%' }" />
+                </span>
+              </span>
+              <span class="koma-theme-meta">
+                <span class="koma-theme-name">{{ t.label }}</span>
+                <span class="koma-theme-sub">{{ t.tagline }}</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <div class="settings-group-head">
+            <span class="settings-label">经典主题</span>
+            <button
+              v-if="hiddenClassicCount > 0 || moreThemesExpanded"
+              type="button"
+              class="settings-more-toggle"
+              @click="moreThemesExpanded = !moreThemesExpanded"
+            >
+              {{ hiddenClassicCount > 0 ? `更多主题 (${hiddenClassicCount})` : '收起' }}
+            </button>
+          </div>
+          <div class="theme-grid" role="group" aria-label="阅读主题">
+            <button
+              v-for="t in visibleClassicThemes"
+              :key="t.value"
+              type="button"
+              class="theme-card"
+              :class="{ active: theme === t.value }"
+              :aria-label="t.label"
+              :aria-pressed="theme === t.value"
+              :title="`${t.label} · ${t.tagline}`"
+              @click="selectTheme(t.value)"
+            >
+              <span
+                class="theme-swatch"
+                :style="{ background: t.bg, color: t.ink, borderColor: t.border }"
+                aria-hidden="true"
+              >
+                <span class="theme-swatch-aa">Aa</span>
+                <span class="theme-swatch-dot" :style="{ background: t.accent }" />
+              </span>
+              <span class="theme-card-name">{{ t.label }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-controls">
+          <div class="settings-row">
+            <span class="settings-label">正文字体</span>
+            <AppSelect v-model="fontFamily" aria-label="正文字体" size="sm" :options="fontOptions" />
+          </div>
+          <div class="settings-row">
+            <span class="settings-label">代码字体</span>
+            <AppSelect v-model="codeFont" aria-label="代码字体" size="sm" :options="codeFontOptions" />
+          </div>
+          <div class="settings-row">
+            <span class="settings-label">行距</span>
+            <div ref="leadingSegRef" class="segmented settings-leading-seg" role="group" aria-label="行距松紧">
+              <button
+                v-for="opt in leadingOptions"
+                :key="opt.value"
+                type="button"
+                :class="{ active: lineHeight === opt.value }"
+                :aria-pressed="lineHeight === opt.value"
+                @click="lineHeight = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <span class="settings-label">正文字号</span>
+            <AppSelect v-model="size" aria-label="正文字号" size="sm" :options="sizeOptions" />
+          </div>
+          <div class="settings-row">
+            <span class="settings-label">正文宽度</span>
+            <AppSelect v-model="measure" aria-label="正文宽度" size="sm" :options="measureOptions" />
+          </div>
+        </div>
+
+        <div class="settings-switches">
+          <div class="settings-switch-row">
+            <span class="settings-label">交互音效</span>
+            <KomaSwitch :model-value="soundEnabled" aria-label="交互音效" force-sound @update:model-value="toggleSoundEnabled" />
+          </div>
+          <div class="settings-switch-row">
+            <span class="settings-label">长代码自动换行</span>
+            <KomaSwitch v-model="codeWrap" aria-label="长代码自动换行" />
+          </div>
+          <div class="settings-switch-row">
+            <span class="settings-label">专注阅读模式</span>
+            <KomaSwitch v-model="focusMode" aria-label="专注阅读模式" />
+          </div>
+        </div>
+
+        <div class="settings-group settings-object-annotate" role="group" aria-label="对象批注">
+          <div class="settings-switch-row">
+            <span class="settings-label">对象批注</span>
+            <KomaSwitch :model-value="objectAnnotate.enabled" aria-label="启用对象批注" @update:model-value="toggleObjectAnnotateEnabled" />
+          </div>
+          <div
+            class="settings-pill-row"
+            :class="{ disabled: !objectAnnotate.enabled }"
+            role="group"
+            aria-label="对象批注类型"
+          >
+            <button
+              v-for="opt in objectAnnotateOptions"
+              :key="opt.key"
+              type="button"
+              class="settings-pill"
+              :class="{ active: objectAnnotate.enabled && objectAnnotate[opt.key] }"
+              :aria-pressed="objectAnnotate[opt.key]"
+              :disabled="!objectAnnotate.enabled"
+              :title="opt.hint"
+              @click="toggleObjectAnnotateType(opt.key)"
+            >
+              <AppIcon v-if="objectAnnotate[opt.key]" name="check" :size="11" />
+              <span>{{ opt.label }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-group settings-dictionary" role="group" aria-label="英文查词">
+          <div class="settings-switch-row">
+            <span class="settings-label">英文查词</span>
+            <KomaSwitch :model-value="dictionary.enabled" aria-label="启用英文查词" @update:model-value="toggleDictionaryEnabled" />
+          </div>
+          <div
+            class="settings-pill-row"
+            :class="{ disabled: !dictionary.enabled }"
+            role="group"
+            aria-label="偏好口音"
+          >
+            <button
+              v-for="opt in accentOptions"
+              :key="opt.value"
+              type="button"
+              class="settings-pill"
+              :class="{ active: dictionary.enabled && dictionary.accent === opt.value }"
+              :aria-pressed="dictionary.accent === opt.value"
+              :disabled="!dictionary.enabled"
+              :title="opt.hint"
+              @click="selectDictionaryAccent(opt.value)"
+            >
+              <AppIcon v-if="dictionary.accent === opt.value" name="check" :size="11" />
+              <span>{{ opt.label }}</span>
+            </button>
+          </div>
+          <div v-if="localMode" class="settings-pill-row" style="margin-top: 8px; flex-wrap: wrap">
+            <button
+              type="button"
+              class="settings-pill"
+              :class="{ active: offlineDictStatus?.available }"
+              :disabled="offlineDictBusy"
+              @click="handleImportOfflineDict"
+            >
+              <AppIcon name="upload" :size="11" />
+              <span>
+                {{
+                  offlineDictBusy
+                    ? '处理中…'
+                    : offlineDictStatus?.available
+                      ? `离线词典 (${offlineDictStatus.entries.toLocaleString()} 词)`
+                      : '导入离线词典'
+                }}
+              </span>
+            </button>
+            <button
+              v-if="offlineDictStatus?.available"
+              type="button"
+              class="settings-pill"
+              :disabled="offlineDictBusy"
+              @click="handleRemoveOfflineDict"
+            >
+              <AppIcon name="trash" :size="11" />
+              <span>移除词典</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-foot">
+          <button type="button" class="btn-ghost btn-sm" @click="emit('reset')">
+            <AppIcon name="rotate-ccw" :size="12" />
+            <span>恢复默认设置</span>
+          </button>
+        </div>
       </div>
-      <div class="settings-head" @pointerdown="onHandlePointerDown">
+    </KomaBottomDrawer>
+
+    <div
+      v-else-if="open"
+      ref="panelRef"
+      class="settings-panel"
+      role="dialog"
+      aria-label="阅读外观设置"
+      @keydown.esc.stop="open = false"
+    >
+      <div class="settings-head">
         <span class="settings-title">阅读外观</span>
         <span class="settings-badge">{{ currentTheme.label }} · {{ currentTheme.tagline }}</span>
       </div>
@@ -506,42 +730,25 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
       <div class="settings-divider" aria-hidden="true" />
 
       <div class="settings-switches">
-        <label class="settings-switch-row">
+        <div class="settings-switch-row">
           <span class="settings-label">交互音效</span>
-          <input
-            :checked="soundEnabled"
-            type="checkbox"
-            class="settings-switch"
-            role="switch"
-            aria-label="交互音效"
-            data-sound="none"
-            @change="toggleSoundEnabled"
-          />
-        </label>
-        <label class="settings-switch-row">
+          <KomaSwitch :model-value="soundEnabled" aria-label="交互音效" force-sound @update:model-value="toggleSoundEnabled" />
+        </div>
+        <div class="settings-switch-row">
           <span class="settings-label">长代码自动换行</span>
-          <input v-model="codeWrap" type="checkbox" class="settings-switch" role="switch" aria-label="长代码自动换行" />
-        </label>
-        <label class="settings-switch-row">
+          <KomaSwitch v-model="codeWrap" aria-label="长代码自动换行" />
+        </div>
+        <div class="settings-switch-row">
           <span class="settings-label">专注阅读模式</span>
-          <input v-model="focusMode" type="checkbox" class="settings-switch" role="switch" aria-label="专注阅读模式" />
-        </label>
+          <KomaSwitch v-model="focusMode" aria-label="专注阅读模式" />
+        </div>
       </div>
 
-      <div class="settings-divider" aria-hidden="true" />
-
       <div class="settings-group settings-object-annotate" role="group" aria-label="对象批注">
-        <label class="settings-switch-row">
+        <div class="settings-switch-row">
           <span class="settings-label">对象批注</span>
-          <input
-            :checked="objectAnnotate.enabled"
-            type="checkbox"
-            class="settings-switch"
-            role="switch"
-            aria-label="启用对象批注"
-            @change="toggleObjectAnnotateEnabled"
-          />
-        </label>
+          <KomaSwitch :model-value="objectAnnotate.enabled" aria-label="启用对象批注" @update:model-value="toggleObjectAnnotateEnabled" />
+        </div>
         <div
           class="settings-pill-row"
           :class="{ disabled: !objectAnnotate.enabled }"
@@ -565,20 +772,11 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
         </div>
       </div>
 
-      <div class="settings-divider" aria-hidden="true" />
-
       <div class="settings-group settings-dictionary" role="group" aria-label="英文查词">
-        <label class="settings-switch-row">
+        <div class="settings-switch-row">
           <span class="settings-label">英文查词</span>
-          <input
-            :checked="dictionary.enabled"
-            type="checkbox"
-            class="settings-switch"
-            role="switch"
-            aria-label="启用英文查词"
-            @change="toggleDictionaryEnabled"
-          />
-        </label>
+          <KomaSwitch :model-value="dictionary.enabled" aria-label="启用英文查词" @update:model-value="toggleDictionaryEnabled" />
+        </div>
         <div
           class="settings-pill-row"
           :class="{ disabled: !dictionary.enabled }"
@@ -638,7 +836,6 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
           <span>恢复默认设置</span>
         </button>
       </div>
-      </div>
-    </Teleport>
+    </div>
   </div>
 </template>

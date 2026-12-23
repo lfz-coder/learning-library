@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { toast } from 'vue-sonner'
 
 export type ToastTone = 'info' | 'success' | 'error'
 
@@ -7,26 +7,25 @@ export interface ToastAction {
   onClick: () => void
 }
 
-export interface ToastItem {
-  id: number
-  message: string
-  tone: ToastTone
-  action?: ToastAction
-}
-
-const items = ref<ToastItem[]>([])
-let seq = 0
-
 export function useToast() {
-  function dismissToast(id: number) {
-    items.value = items.value.filter(t => t.id !== id)
+  function dismissToast(id?: string | number) {
+    toast.dismiss(id)
   }
 
   function showToast(message: string, tone: ToastTone = 'info', action?: ToastAction) {
-    const id = ++seq
-    items.value = [...items.value.slice(-3), { id, message, tone, action }]
-    window.setTimeout(() => dismissToast(id), action ? 6000 : 2800)
+    const options = {
+      duration: action ? 6000 : 2800,
+      action: action
+        ? {
+            label: action.label,
+            onClick: () => action.onClick(),
+          }
+        : undefined,
+    }
+    if (tone === 'success') return toast.success(message, options)
+    if (tone === 'error') return toast.error(message, options)
+    return toast.info(message, options)
   }
 
-  return { items, showToast, dismissToast }
+  return { showToast, dismissToast }
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts" generic="T extends string | number | boolean | null | undefined">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
+import { computed, nextTick, ref, useSlots, watch } from 'vue'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import AppIcon from './AppIcon.vue'
 
 export interface SelectOption<V = string> {
@@ -36,61 +37,30 @@ const emit = defineEmits<{
 const slots = useSlots()
 const rootRef = ref<HTMLElement>()
 const triggerRef = ref<HTMLButtonElement>()
-const menuRef = ref<HTMLElement>()
 const listRef = ref<HTMLElement>()
 const open = ref(false)
 const activeIndex = ref(0)
 const hoveredIndex = ref(-1)
-const placement = ref<'below' | 'above'>('below')
-const menuStyle = ref<Record<string, string>>({})
-const popoverStyle = ref<Record<string, string>>({})
 const magnet = ref({ top: 0, height: 0, visible: false, instant: true })
+const triggerWidth = ref(136)
+const portalTarget = ref<HTMLElement | string>('body')
 
 const selectedIndex = computed(() => props.options.findIndex(o => o.value === props.modelValue))
 const selectedOption = computed(() => (selectedIndex.value >= 0 ? props.options[selectedIndex.value] : null))
 const hoveredOption = computed(() => (hoveredIndex.value >= 0 ? (props.options[hoveredIndex.value] ?? null) : null))
 const hasPreviewSlot = computed(() => !!slots.preview)
 
-function updateMenuPosition() {
-  const trigger = triggerRef.value
-  if (!trigger) return
-  const rect = trigger.getBoundingClientRect()
-  const margin = 8
-  const gap = 6
-  const spaceBelow = window.innerHeight - rect.bottom - margin - gap
-  const spaceAbove = rect.top - margin - gap
-  const estimatedH = Math.min(290, props.options.length * 42 + 12)
-  const openAbove = spaceBelow < Math.min(estimatedH, 160) && spaceAbove > spaceBelow
+const menuStyle = computed<Record<string, string>>(() => ({
+  minWidth: `${Math.round(Math.max(triggerWidth.value, 136))}px`,
+  maxWidth: 'min(360px, calc(100vw - 20px))',
+}))
 
-  placement.value = openAbove ? 'above' : 'below'
-  const maxHeight = Math.max(120, Math.min(300, openAbove ? spaceAbove : spaceBelow))
-  const width = Math.max(rect.width, 136)
-
-  menuStyle.value = {
-    minWidth: `${Math.round(width)}px`,
-    maxWidth: `min(360px, calc(100vw - ${margin * 2}px))`,
-    maxHeight: `${Math.round(maxHeight)}px`,
-  }
-
-  const pStyle: Record<string, string> = {}
-  if (hasPreviewSlot.value) {
-    // Anchor right edge to trigger's right edge so the comparison card opens leftward into wide space
-    const rightOffset = Math.max(margin, window.innerWidth - rect.right)
-    pStyle.right = `${Math.round(rightOffset)}px`
-    pStyle.left = 'auto'
-  } else {
-    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin))
-    pStyle.left = `${Math.round(left)}px`
-    pStyle.right = 'auto'
-  }
-  if (openAbove) {
-    pStyle.bottom = `${Math.round(window.innerHeight - rect.top + gap)}px`
-    pStyle.top = 'auto'
-  } else {
-    pStyle.top = `${Math.round(rect.bottom + gap)}px`
-    pStyle.bottom = 'auto'
-  }
-  popoverStyle.value = pStyle
+function syncTriggerMetrics() {
+  const el = triggerRef.value
+  if (!el) return
+  triggerWidth.value = el.getBoundingClientRect().width
+  const parentDialog = el.closest('dialog')
+  portalTarget.value = parentDialog || 'body'
 }
 
 function moveMagnet(index: number, instant = false) {
@@ -114,57 +84,33 @@ function scrollOptionIntoView(index: number) {
   el?.scrollIntoView({ block: 'nearest' })
 }
 
-async function openMenu() {
-  if (props.disabled || open.value) return
-  activeIndex.value = selectedIndex.value >= 0 ? selectedIndex.value : 0
-  hoveredIndex.value = activeIndex.value
-  emit('hover-option', props.options[activeIndex.value] ?? null)
-  updateMenuPosition()
-  open.value = true
-  await nextTick()
-  const menu = menuRef.value as (HTMLElement & { showPopover?: () => void }) | undefined
-  if (menu) {
-    try {
-      menu.showPopover?.()
-    } catch {
-      // Already open or popover API unavailable
-    }
+async function onOpenChange(next: boolean) {
+  if (props.disabled && next) return
+  open.value = next
+  if (next) {
+    syncTriggerMetrics()
+    activeIndex.value = selectedIndex.value >= 0 ? selectedIndex.value : 0
+    hoveredIndex.value = activeIndex.value
+    emit('hover-option', props.options[activeIndex.value] ?? null)
+    await nextTick()
+    scrollOptionIntoView(activeIndex.value)
+    moveMagnet(activeIndex.value, true)
+    requestAnimationFrame(() => {
+      magnet.value = { ...magnet.value, instant: false }
+    })
+  } else {
+    hoveredIndex.value = -1
+    emit('hover-option', null)
+    magnet.value = { ...magnet.value, visible: false, instant: true }
   }
-  updateMenuPosition()
-  scrollOptionIntoView(activeIndex.value)
-  moveMagnet(activeIndex.value, true)
-  requestAnimationFrame(() => {
-    magnet.value = { ...magnet.value, instant: false }
-  })
-}
-
-function closeMenu(restoreFocus = false) {
-  if (!open.value) return
-  const menu = menuRef.value as (HTMLElement & { hidePopover?: () => void }) | undefined
-  if (menu) {
-    try {
-      menu.hidePopover?.()
-    } catch {
-      // Ignore if already hidden
-    }
-  }
-  open.value = false
-  hoveredIndex.value = -1
-  emit('hover-option', null)
-  magnet.value = { ...magnet.value, visible: false, instant: true }
-  if (restoreFocus) triggerRef.value?.focus()
-}
-
-function toggleMenu() {
-  if (open.value) closeMenu(true)
-  else void openMenu()
 }
 
 function selectOption(opt: SelectOption<T>) {
   if (opt.disabled) return
   emit('update:modelValue', opt.value)
   emit('change', opt.value)
-  closeMenu(true)
+  void onOpenChange(false)
+  triggerRef.value?.focus()
 }
 
 function onOptionEnter(index: number) {
@@ -203,14 +149,15 @@ function onKeydown(event: KeyboardEvent) {
   if (!open.value) {
     if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
       event.preventDefault()
-      void openMenu()
+      void onOpenChange(true)
     }
     return
   }
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
-    closeMenu(true)
+    void onOpenChange(false)
+    triggerRef.value?.focus()
   } else if (event.key === 'ArrowDown') {
     event.preventDefault()
     moveStep(1)
@@ -237,124 +184,103 @@ function onKeydown(event: KeyboardEvent) {
     const opt = props.options[activeIndex.value]
     if (opt) selectOption(opt)
   } else if (event.key === 'Tab') {
-    closeMenu(false)
+    void onOpenChange(false)
   }
-}
-
-function onOutsidePointerDown(event: PointerEvent) {
-  if (!open.value) return
-  const target = event.target as Node | null
-  if (target && rootRef.value?.contains(target)) return
-  closeMenu(false)
-}
-
-function onWindowReposition() {
-  if (open.value) updateMenuPosition()
 }
 
 watch(
   () => props.options,
   () => {
     if (open.value) {
-      void nextTick(() => {
-        updateMenuPosition()
-        moveMagnet(activeIndex.value, true)
-      })
+      void nextTick(() => moveMagnet(activeIndex.value, true))
     }
   },
 )
-
-onMounted(() => {
-  document.addEventListener('pointerdown', onOutsidePointerDown, true)
-  window.addEventListener('resize', onWindowReposition)
-  window.addEventListener('scroll', onWindowReposition, true)
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('pointerdown', onOutsidePointerDown, true)
-  window.removeEventListener('resize', onWindowReposition)
-  window.removeEventListener('scroll', onWindowReposition, true)
-})
 </script>
 <template>
   <div ref="rootRef" class="app-select" :class="{ open, 'is-sm': size === 'sm', 'is-disabled': disabled }">
-    <button
-      ref="triggerRef"
-      type="button"
-      role="combobox"
-      class="app-select-trigger"
-      :aria-label="ariaLabel"
-      :aria-expanded="open"
-      aria-haspopup="listbox"
-      :disabled="disabled"
-      @click="toggleMenu"
-      @keydown="onKeydown"
-    >
-      <span class="app-select-value" :class="{ placeholder: !selectedOption }">
-        {{ selectedOption ? selectedOption.label : placeholder }}
-      </span>
-      <AppIcon name="chevron-down" :size="14" class="app-select-chevron" />
-    </button>
+    <PopoverRoot :open="open" @update:open="onOpenChange">
+      <PopoverTrigger as-child>
+        <button
+          ref="triggerRef"
+          type="button"
+          role="combobox"
+          class="app-select-trigger"
+          :aria-label="ariaLabel"
+          :aria-expanded="open"
+          aria-haspopup="listbox"
+          :disabled="disabled"
+          @keydown="onKeydown"
+        >
+          <span class="app-select-value" :class="{ placeholder: !selectedOption }">
+            {{ selectedOption ? selectedOption.label : placeholder }}
+          </span>
+          <AppIcon name="chevron-down" :size="14" class="app-select-chevron" />
+        </button>
+      </PopoverTrigger>
 
-    <div
-      ref="menuRef"
-      popover="manual"
-      class="app-select-popover"
-      :class="{ visible: open }"
-      :data-placement="placement"
-      :style="popoverStyle"
-      @keydown="onKeydown"
-    >
-      <div v-if="open && hasPreviewSlot && hoveredOption" class="app-select-preview-dock" aria-live="polite">
-        <slot name="preview" :hovered="hoveredOption" :selected="selectedOption" />
-      </div>
+      <PopoverPortal :to="portalTarget">
+        <PopoverContent
+          class="app-select-popover visible"
+          :side="'bottom'"
+          :align="hasPreviewSlot ? 'end' : 'start'"
+          :side-offset="6"
+          :collision-padding="10"
+          :avoid-collisions="true"
+          @open-auto-focus.prevent
+          @escape-key-down="(ev) => { ev.stopPropagation(); ev.preventDefault(); void onOpenChange(false); triggerRef?.focus() }"
+          @keydown="onKeydown"
+        >
+          <div v-if="hasPreviewSlot && hoveredOption" class="app-select-preview-dock" aria-live="polite">
+            <slot name="preview" :hovered="hoveredOption" :selected="selectedOption" />
+          </div>
 
-      <div
-        role="listbox"
-        class="app-select-menu"
-        :class="{ visible: open }"
-        :data-placement="placement"
-        :aria-label="ariaLabel"
-        :style="menuStyle"
-      >
-        <div v-if="open" ref="listRef" class="app-select-list" @mouseleave="onListLeave">
           <div
-            class="app-select-magnet"
-            :class="{ instant: magnet.instant }"
-            aria-hidden="true"
-            :style="{
-              transform: `translate3d(0, ${magnet.top}px, 0)`,
-              height: `${magnet.height}px`,
-              opacity: magnet.visible ? 1 : 0,
-            }"
-          />
-          <button
-            v-for="(opt, idx) in options"
-            :key="String(opt.value) + '-' + idx"
-            type="button"
-            role="option"
-            class="app-select-option"
-            :data-index="idx"
-            :class="{ selected: opt.value === modelValue, active: idx === activeIndex }"
-            :aria-selected="opt.value === modelValue"
-            :disabled="opt.disabled"
-            :style="opt.depth ? { paddingLeft: `${10 + opt.depth * 14}px` } : undefined"
-            @mouseenter="onOptionEnter(idx)"
-            @click="selectOption(opt)"
+            role="listbox"
+            class="app-select-menu visible"
+            :aria-label="ariaLabel"
+            :style="menuStyle"
           >
-            <span class="app-select-option-body">
-              <span
-                class="app-select-option-label"
-                :style="opt.previewFont ? { fontFamily: opt.previewFont } : undefined"
+            <div ref="listRef" class="app-select-list" @mouseleave="onListLeave">
+              <div
+                class="app-select-magnet"
+                :class="{ instant: magnet.instant }"
+                aria-hidden="true"
+                :style="{
+                  transform: `translate3d(0, ${magnet.top}px, 0)`,
+                  height: `${magnet.height}px`,
+                  opacity: magnet.visible ? 1 : 0,
+                }"
+              />
+              <button
+                v-for="(opt, idx) in options"
+                :key="String(opt.value) + '-' + idx"
+                type="button"
+                role="option"
+                class="app-select-option"
+                :data-index="idx"
+                :class="{ selected: opt.value === modelValue, active: idx === activeIndex }"
+                :aria-selected="opt.value === modelValue"
+                :disabled="opt.disabled"
+                :style="opt.depth ? { paddingLeft: `${10 + opt.depth * 14}px` } : undefined"
+                @mouseenter="onOptionEnter(idx)"
+                @click="selectOption(opt)"
               >
-                {{ opt.label }}
-              </span>
-              <span v-if="opt.description" class="app-select-option-desc">{{ opt.description }}</span>
-            </span>
-            <AppIcon v-if="opt.value === modelValue" name="check" :size="14" class="app-select-check" />
-          </button>
-        </div>
-      </div>
-    </div>
+                <span class="app-select-option-body">
+                  <span
+                    class="app-select-option-label"
+                    :style="opt.previewFont ? { fontFamily: opt.previewFont } : undefined"
+                  >
+                    {{ opt.label }}
+                  </span>
+                  <span v-if="opt.description" class="app-select-option-desc">{{ opt.description }}</span>
+                </span>
+                <AppIcon v-if="opt.value === modelValue" name="check" :size="14" class="app-select-check" />
+              </button>
+            </div>
+          </div>
+        </PopoverContent>
+      </PopoverPortal>
+    </PopoverRoot>
   </div>
 </template>

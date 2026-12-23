@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import AppIcon from './AppIcon.vue'
 import {
   clearVideoProgress,
   formatVideoTime,
@@ -1548,9 +1549,7 @@ onBeforeUnmount(() => {
         aria-label="播放视频"
         @click.stop="togglePlay"
       >
-        <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true">
-          <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14z" />
-        </svg>
+        <AppIcon name="play" :size="24" />
       </button>
 
       <!-- Custom Subtitle Overlay (above control bar, smoothly adjusts on hide) -->
@@ -1635,13 +1634,7 @@ onBeforeUnmount(() => {
               :title="playing ? '暂停 (Space)' : '播放 (Space)'"
               @click="togglePlay"
             >
-              <svg v-if="playing" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
-                <rect x="6" y="5" width="4" height="14" rx="1" />
-                <rect x="14" y="5" width="4" height="14" rx="1" />
-              </svg>
-              <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
-                <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14z" />
-              </svg>
+              <AppIcon :name="playing ? 'pause' : 'play'" :size="16" />
             </button>
 
             <button
@@ -1651,10 +1644,7 @@ onBeforeUnmount(() => {
               title="快退 10 秒 (←)"
               @click="seekBy(-10)"
             >
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                <path d="M3 3v5h5" />
-              </svg>
+              <AppIcon name="rotate-ccw" :size="15" />
               <span class="ll-vp-skip-num">10</span>
             </button>
 
@@ -1665,10 +1655,7 @@ onBeforeUnmount(() => {
               title="快进 10 秒 (→)"
               @click="seekBy(10)"
             >
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
-                <path d="M21 3v5h-5" />
-              </svg>
+              <AppIcon name="rotate-cw" :size="15" />
               <span class="ll-vp-skip-num">10</span>
             </button>
 
@@ -1689,16 +1676,7 @@ onBeforeUnmount(() => {
                 @pointerdown="onVolumeButtonPointerDown"
                 @click="onVolumeButtonClick"
               >
-                <svg v-if="effectiveNoAudio || muted || volume === 0" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M11 5 6 9H2v6h4l5 4V5z" />
-                  <line x1="22" y1="9" x2="16" y2="15" />
-                  <line x1="16" y1="9" x2="22" y2="15" />
-                </svg>
-                <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M11 5 6 9H2v6h4l5 4V5z" />
-                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                  <path v-if="volume > 0.5" d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-                </svg>
+                <AppIcon :name="effectiveNoAudio || muted || volume === 0 ? 'volume-x' : 'volume'" :size="16" />
               </button>
               <div v-if="!effectiveNoAudio && (volumeOpen || volumeDragging)" class="ll-vp-volume-popover">
                 <button
@@ -1768,10 +1746,7 @@ onBeforeUnmount(() => {
                 title="清除 A-B 循环"
                 @click="handleClearAbLoop"
               >
-                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
+                <AppIcon name="close" :size="12" />
               </button>
             </div>
 
@@ -1787,10 +1762,7 @@ onBeforeUnmount(() => {
                 title="记笔记 / 插入时间戳"
                 @click="notePopoverOpen ? closeNotePopover() : void openNotePopover(false)"
               >
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 20h9" />
-                  <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                </svg>
+                <AppIcon name="edit" :size="15" />
               </button>
 
               <button
@@ -1802,10 +1774,7 @@ onBeforeUnmount(() => {
                 title="截取当前帧插入笔记"
                 @click="void openNotePopover(true)"
               >
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                  <circle cx="12" cy="13" r="4" />
-                </svg>
+                <AppIcon name="camera" :size="15" />
               </button>
 
               <Teleport :to="isFullscreen && playerEl ? playerEl : 'body'" :disabled="!isMobileViewport">
@@ -1840,10 +1809,7 @@ onBeforeUnmount(() => {
                     title="关闭 (Esc)"
                     @click="closeNotePopover"
                   >
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
+                    <AppIcon name="close" :size="13" />
                   </button>
                 </div>
 
@@ -1890,10 +1856,7 @@ onBeforeUnmount(() => {
                     :disabled="capturingFrame || noteSaving"
                     @click="void captureCurrentFrameForNote()"
                   >
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                      <circle cx="12" cy="13" r="4" />
-                    </svg>
+                    <AppIcon name="camera" :size="13" />
                     <span>{{ capturingFrame ? '正在截取当前帧…' : '附带当前帧截图' }}</span>
                   </button>
                 </div>
@@ -2047,10 +2010,7 @@ onBeforeUnmount(() => {
                       title="关闭 (Esc)"
                       @click="settingsOpen = false"
                     >
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                        <line x1="18" y1="6" x2="6" y2="18" />
-                        <line x1="6" y1="6" x2="18" y2="18" />
-                      </svg>
+                      <AppIcon name="close" :size="13" />
                     </button>
                   </div>
                 </div>
@@ -2329,10 +2289,7 @@ onBeforeUnmount(() => {
               title="画中画"
               @click="togglePip"
             >
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="4" width="18" height="14" rx="2" />
-                <rect x="12" y="10" width="7" height="6" rx="1" fill="currentColor" stroke="none" />
-              </svg>
+              <AppIcon name="pip" :size="15" />
             </button>
 
             <button
@@ -2342,18 +2299,7 @@ onBeforeUnmount(() => {
               :title="isFullscreen ? '退出全屏 (F)' : '全屏 (F)'"
               @click="toggleFullscreen"
             >
-              <svg v-if="isFullscreen" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 3v3a2 2 0 0 1-2 2H3" />
-                <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
-                <path d="M3 16h3a2 2 0 0 1 2 2v3" />
-                <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
-              </svg>
-              <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-                <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
-                <path d="M3 16v3a2 2 0 0 0 2 2h3" />
-                <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-              </svg>
+              <AppIcon :name="isFullscreen ? 'minimize' : 'maximize'" :size="15" />
             </button>
           </div>
         </div>
@@ -2377,10 +2323,7 @@ onBeforeUnmount(() => {
         data-testid="video-mobile-note-btn"
         @click="notePopoverOpen ? closeNotePopover() : void openNotePopover(false)"
       >
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 20h9" />
-          <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-        </svg>
+        <AppIcon name="edit" :size="14" />
         <span>记笔记</span>
       </button>
 
@@ -2392,10 +2335,7 @@ onBeforeUnmount(() => {
         data-testid="video-mobile-capture-btn"
         @click="void openNotePopover(true)"
       >
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-          <circle cx="12" cy="13" r="4" />
-        </svg>
+        <AppIcon name="camera" :size="14" />
         <span>截帧</span>
       </button>
 

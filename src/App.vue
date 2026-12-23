@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { TooltipProvider } from 'reka-ui'
 import type { ContentPage, ImportTask, NoteColor, NoteStyle, SelectionNote } from './types/library'
 import type { AnchorStatus, Passage } from './lib/selectionAnchor'
 import {
@@ -2047,6 +2048,7 @@ watch(tasks, (next, previous) => {
 })
 </script>
 <template>
+  <TooltipProvider :delay-duration="360">
   <div
     class="reading-app"
     :data-theme="theme"
@@ -2560,4 +2562,5 @@ watch(tasks, (next, previous) => {
     <ImageLightbox />
     <ToastStack />
   </div>
+  </TooltipProvider>
 </template>

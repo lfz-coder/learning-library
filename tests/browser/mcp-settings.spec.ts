@@ -90,7 +90,7 @@ test('MCP settings panel: status toggle, token visibility & rotation, client sni
   await switchBtn.click()
   await expect(switchBtn).toHaveAttribute('aria-checked', 'false')
   await expect(panel.locator('.mcp-status-badge')).toHaveText('已停用')
-  await expect(page.locator('.toast-item').last()).toContainText('已停用 MCP 服务')
+  await expect(page.locator('.toast-item').first()).toContainText('已停用 MCP 服务')
 
   const disabledResp = await mcpRpc(request, initialToken, 'ping')
   expect(disabledResp.status()).toBe(403)
@@ -110,7 +110,7 @@ test('MCP settings panel: status toggle, token visibility & rotation, client sni
 
   await panel.getByRole('button', { name: '重新生成密钥' }).click()
   await confirmDialog(page, true)
-  await expect(page.locator('.toast-item').last()).toContainText('已重新生成访问密钥')
+  await expect(page.locator('.toast-item').first()).toContainText('已重新生成访问密钥')
 
   const rotatedToken = (await tokenBox.textContent())?.trim() || ''
   expect(rotatedToken).toMatch(/^ll_mcp_[A-Za-z0-9_-]{20,}$/)
