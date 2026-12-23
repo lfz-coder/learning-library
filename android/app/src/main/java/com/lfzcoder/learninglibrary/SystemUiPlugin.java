@@ -3,6 +3,7 @@ package com.lfzcoder.learninglibrary;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -50,6 +51,39 @@ public class SystemUiPlugin extends Plugin {
                 }
             } catch (Exception ignored) {
                 // Keep UI resilient on exotic Android skins
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void haptic(PluginCall call) {
+        final String style = call.getString("style", "light");
+        if (getActivity() == null) {
+            call.resolve();
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            try {
+                Window window = getActivity().getWindow();
+                View view = window != null ? window.getDecorView() : null;
+                if (view != null) {
+                    int feedback;
+                    if ("medium".equals(style)) {
+                        feedback = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                            ? HapticFeedbackConstants.CONTEXT_CLICK
+                            : HapticFeedbackConstants.VIRTUAL_KEY;
+                    } else if ("selection".equals(style)) {
+                        feedback = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1
+                            ? HapticFeedbackConstants.TEXT_HANDLE_MOVE
+                            : HapticFeedbackConstants.CLOCK_TICK;
+                    } else {
+                        feedback = HapticFeedbackConstants.CLOCK_TICK;
+                    }
+                    view.performHapticFeedback(feedback);
+                }
+            } catch (Exception ignored) {
+                // Keep UI resilient on unsupported devices
             }
             call.resolve();
         });

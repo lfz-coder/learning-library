@@ -2393,7 +2393,9 @@ watch(tasks, (next, previous) => {
     </div>
 
     <MobileBottomNav
+      :library-open="Boolean(managerRef?.isOpen)"
       :catalog-open="leftOpen"
+      :review-open="Boolean(reviewDialogRef?.isOpen)"
       :review-due-count="reviewDueCount"
       :has-running-import="hasRunningImport"
       :settings-open="settingsSheetOpen"

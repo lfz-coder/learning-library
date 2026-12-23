@@ -51,9 +51,15 @@ const emit = defineEmits<{
 
 const bodyEl = ref<HTMLElement>()
 
-const { sheetDragStyle, onHandlePointerDown: onSheetDragDown } = useBottomSheetDrag({
+const {
+  sheetDragStyle,
+  backdropStyle: sheetBackdropStyle,
+  onHandlePointerDown: onSheetDragDown,
+  onBodyPointerDown: onSheetBodyDragDown,
+} = useBottomSheetDrag({
   onClose: () => emit('close'),
   disabled: () => props.closeDisabled,
+  scrollEl: bodyEl,
 })
 
 const {
@@ -147,6 +153,7 @@ defineExpose({
       <div
         v-if="isMobile"
         class="floating-sheet-mobile-backdrop"
+        :style="sheetBackdropStyle"
         @click="!closeDisabled && emit('close')"
       />
       <div class="floating-sheet-card" :style="mergedCardStyle">
@@ -180,6 +187,7 @@ defineExpose({
           ref="bodyEl"
           class="floating-sheet-body"
           :class="[bodyClass, { 'no-scroll': noBodyScroll }]"
+          @pointerdown="isMobile ? onSheetBodyDragDown($event) : undefined"
         >
           <slot :width="effectiveWidth" :is-mobile="isMobile" :is-maximized="isMaximized" />
         </div>
