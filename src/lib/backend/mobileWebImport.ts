@@ -12,6 +12,77 @@ export interface ExtractedArticle {
 }
 
 const CSDN_HOST_RE = /(?:^|\.)csdn\.net$/i
+const IGNORED_IFRAME_RE =
+  /(?:googlesyndication|doubleclick|google-analytics|googletagmanager|adservice|adsense|challenges\.cloudflare\.com|recaptcha|hcaptcha|turnstile|disqus\.com|facebook\.com\/plugins|platform\.twitter\.com)/i
+
+function escapeHtmlAttr(s: string): string {
+  return s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function buildVideoLinkCardHtml(iframeUrl: string, title: string, pageUrl: string): string {
+  let host = ''
+  let pageHost = ''
+  try {
+    host = new URL(iframeUrl).host
+  } catch {
+    host = ''
+  }
+  try {
+    const p = new URL(pageUrl)
+    if (p.protocol === 'http:' || p.protocol === 'https:') {
+      pageHost = p.host
+    }
+  } catch {
+    pageHost = ''
+  }
+  const displayTitle = title.trim() || (host ? `来自 ${host} 的嵌入视频` : '原视频外链')
+  const metaHtml = pageHost || host
+    ? `<span class="koma-video-link-card__host">${escapeHtmlAttr(pageHost || host)}</span>`
+    : ''
+  const originLinkHtml =
+    pageHost && pageUrl !== iframeUrl
+      ? `<a class="koma-video-link-card__origin" href="${escapeHtmlAttr(pageUrl)}" target="_blank" rel="noopener noreferrer">原页观看</a>`
+      : ''
+  return (
+    `<div class="koma-video-link-card" data-video-card="true" role="region" aria-label="原视频外链">` +
+    `<div class="koma-video-link-card__body">` +
+    `<span class="koma-video-link-card__badge">原视频外链</span>` +
+    `<strong class="koma-video-link-card__title">${escapeHtmlAttr(displayTitle)}</strong>` +
+    metaHtml +
+    `</div>` +
+    `<div class="koma-video-link-card__actions">` +
+    `<a class="koma-video-link-card__action" href="${escapeHtmlAttr(iframeUrl)}" target="_blank" rel="noopener noreferrer">打开原视频 ↗</a>` +
+    originLinkHtml +
+    `</div>` +
+    `</div>`
+  )
+}
+
+function replaceIframesWithCards(rawHtml: string, pageUrl: string, pageTitle: string): string {
+  return rawHtml.replace(/<iframe\b([^>]*)>[\s\S]*?<\/iframe>|<iframe\b([^>]*)\/?>/gi, (_full, a1?: string, a2?: string) => {
+    const attrs = a1 ?? a2 ?? ''
+    const srcM = attrs.match(/\b(?:src|data-src)\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
+    const rawSrc = (srcM?.[1] || srcM?.[2] || '').trim()
+    if (!rawSrc || /^(?:about:|javascript:|data:)/i.test(rawSrc)) return ''
+    let absUrl = ''
+    try {
+      const parsed = new URL(rawSrc, pageUrl)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
+      absUrl = parsed.toString()
+    } catch {
+      return ''
+    }
+    if (IGNORED_IFRAME_RE.test(absUrl)) return ''
+    const titleM = attrs.match(/\btitle\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+    const iframeTitle = decodeHtmlEntities((titleM?.[1] || titleM?.[2] || '').trim())
+    return buildVideoLinkCardHtml(absUrl, iframeTitle || pageTitle, pageUrl)
+  })
+}
 
 function shortHash(input: string): string {
   let h = 2166136261
@@ -100,8 +171,11 @@ export function extractArticleFromHtml(rawHtml: string, pageUrl: string): Extrac
       .trim(),
   ) || pageUrl
 
-  // Remove non-content blocks first
-  const cleaned = html
+  // Convert valid video/embed iframes into minimalist external video link cards before stripping non-content blocks
+  const withVideoCards = replaceIframesWithCards(html, pageUrl, title)
+
+  // Remove non-content blocks
+  const cleaned = withVideoCards
     .replace(/<(script|style|noscript|iframe|svg|nav|footer|aside|form)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '')
 

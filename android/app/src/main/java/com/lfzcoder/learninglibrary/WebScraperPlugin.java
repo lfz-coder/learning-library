@@ -247,6 +247,8 @@ public class WebScraperPlugin extends Plugin {
         }
         JSObject headersObj = call.getObject("headers");
         String referer = call.getString("referer", "");
+        String method = call.getString("method", "GET");
+        String resolvedMethod = "HEAD".equalsIgnoreCase(method) ? "HEAD" : "GET";
         int timeoutMs = Math.max(3000, Math.min(120000, call.getInt("timeoutMs", 20000)));
         String responseType = call.getString("responseType", "text");
         String destRelPath = call.getString("destRelPath", "");
@@ -262,10 +264,20 @@ public class WebScraperPlugin extends Plugin {
                 if (cancelled.get()) {
                     throw new MediaMuxerHelper.CancelledException();
                 }
-                conn = openConnectionWithRedirects(urlStr.trim(), headersObj, referer, timeoutMs, -1L, taskId, cancelled);
+                conn = openConnectionWithRedirects(urlStr.trim(), headersObj, referer, timeoutMs, -1L, taskId, cancelled, resolvedMethod);
                 int status = conn.getResponseCode();
                 String finalUrl = conn.getURL().toString();
                 String contentType = conn.getContentType() != null ? conn.getContentType() : "";
+                if ("HEAD".equals(resolvedMethod)) {
+                    JSObject res = new JSObject();
+                    res.put("status", status);
+                    res.put("finalUrl", finalUrl);
+                    res.put("contentType", contentType);
+                    res.put("body", "");
+                    res.put("bytes", 0);
+                    call.resolve(res);
+                    return;
+                }
                 long contentLen = conn.getContentLengthLong();
                 if (contentLen > maxBytes) {
                     throw new IOException("响应体超过大小限制");
@@ -392,7 +404,8 @@ public class WebScraperPlugin extends Plugin {
             return;
         }
         int timeoutMs = Math.max(4000, Math.min(45000, call.getInt("timeoutMs", 15000)));
-        int waitMs = Math.max(200, Math.min(5000, call.getInt("waitMs", 1200)));
+        boolean sniffMode = Boolean.TRUE.equals(call.getBoolean("sniffMode", false));
+        int waitMs = Math.max(200, Math.min(6000, call.getInt("waitMs", sniffMode ? 2200 : 1200)));
         String userAgent = call.getString("userAgent", DESKTOP_UA);
         String taskId = call.getString("taskId", "");
 
@@ -489,7 +502,8 @@ public class WebScraperPlugin extends Plugin {
             WebSettings settings = hiddenWv.getSettings();
             settings.setJavaScriptEnabled(true);
             settings.setDomStorageEnabled(true);
-            settings.setMediaPlaybackRequiresUserGesture(true);
+            // In sniffMode keep MUTE_SCRIPT active while allowing muted autoplay to trigger lazy streams.
+            settings.setMediaPlaybackRequiresUserGesture(!sniffMode);
             settings.setBlockNetworkImage(true);
             settings.setLoadsImagesAutomatically(false);
             if (userAgent != null && !userAgent.isEmpty()) {
@@ -511,15 +525,27 @@ public class WebScraperPlugin extends Plugin {
                             String reqUrl = request.getUrl().toString();
                             String lower = reqUrl.toLowerCase();
                             String pathOnly = lower.split("[?#]", 2)[0];
+                            Map<String, String> reqHeaders = request.getRequestHeaders();
+                            String acceptHdr = getHeaderIgnoreCase(reqHeaders, "Accept").toLowerCase();
+                            String fetchDest = getHeaderIgnoreCase(reqHeaders, "Sec-Fetch-Dest").toLowerCase();
+                            String rangeHdr = getHeaderIgnoreCase(reqHeaders, "Range");
                             String detectedKind = null;
                             String streamType = "direct";
-                            if (pathOnly.endsWith(".m3u8")) {
+                            if (pathOnly.endsWith(".m3u8") || acceptHdr.contains("mpegurl")) {
                                 detectedKind = "video";
                                 streamType = "hls";
                             } else if (pathOnly.endsWith(".mp4") || pathOnly.endsWith(".webm") || pathOnly.endsWith(".mov") || pathOnly.endsWith(".m4v")) {
                                 detectedKind = "video";
                             } else if (pathOnly.endsWith(".mp3") || pathOnly.endsWith(".m4a") || pathOnly.endsWith(".wav") || pathOnly.endsWith(".ogg") || pathOnly.endsWith(".aac")) {
                                 detectedKind = "audio";
+                            } else if ("video".equals(fetchDest) || acceptHdr.contains("video/")) {
+                                detectedKind = "video";
+                            } else if ("audio".equals(fetchDest) || acceptHdr.contains("audio/")) {
+                                detectedKind = "audio";
+                            } else if (!rangeHdr.isEmpty() && !pathOnly.endsWith(".js") && !pathOnly.endsWith(".css")
+                                && !pathOnly.endsWith(".png") && !pathOnly.endsWith(".jpg") && !pathOnly.endsWith(".jpeg")
+                                && !pathOnly.endsWith(".webp") && !pathOnly.endsWith(".woff2") && !pathOnly.endsWith(".svg")) {
+                                detectedKind = "video";
                             }
                             if (detectedKind != null && !reqUrl.startsWith("blob:") && !reqUrl.startsWith("data:")) {
                                 synchronized (sniffedMediaMap) {
@@ -528,9 +554,12 @@ public class WebScraperPlugin extends Plugin {
                                         item.put("url", reqUrl);
                                         item.put("kind", detectedKind);
                                         item.put("streamType", streamType);
-                                        Map<String, String> reqHeaders = request.getRequestHeaders();
-                                        String ref = reqHeaders != null ? reqHeaders.get("Referer") : null;
-                                        item.put("referer", ref != null ? ref : url);
+                                        String ref = getHeaderIgnoreCase(reqHeaders, "Referer");
+                                        item.put("referer", !ref.isEmpty() ? ref : url);
+                                        String reqUa = getHeaderIgnoreCase(reqHeaders, "User-Agent");
+                                        if (!reqUa.isEmpty()) {
+                                            item.put("userAgent", reqUa);
+                                        }
                                         sniffedMediaMap.put(reqUrl, item);
                                     }
                                 }
@@ -551,6 +580,14 @@ public class WebScraperPlugin extends Plugin {
                 public void onPageFinished(WebView view, String pageUrl) {
                     super.onPageFinished(view, pageUrl);
                     view.evaluateJavascript(MutedLoginDialog.MUTE_SCRIPT, null);
+                    if (sniffMode) {
+                        String mutedPlayJs = "(function(){try{"
+                            + "document.querySelectorAll('video,audio').forEach(function(v){try{v.muted=true;v.volume=0;if(v.play)v.play().catch(function(){});}catch(e){}});"
+                            + "var sels=['.vjs-big-play-button','.dplayer-play-icon','.art-icon-play','.plyr__control--overlaid'];"
+                            + "for(var i=0;i<sels.length;i++){var b=document.querySelector(sels[i]);if(b&&b.click){try{b.click();break;}catch(e){}}}"
+                            + "}catch(e){}})();";
+                        view.evaluateJavascript(mutedPlayJs, null);
+                    }
                     if (!finished.get()) {
                         mainHandler.postDelayed(extractAndResolve, waitMs);
                     }
@@ -667,6 +704,103 @@ public class WebScraperPlugin extends Plugin {
             } finally {
                 deleteQuietly(videoTmp);
                 deleteQuietly(audioTmp);
+                deleteQuietly(muxedTmp);
+                unregisterTaskFlag(taskId, cancelled);
+                if (taskCancelFlags.isEmpty()) {
+                    ImportForegroundService.stop(getContext());
+                }
+            }
+        });
+    }
+
+    // ==================== 4a. Public Non-Encrypted HLS (.m3u8) -> Local .mp4 ====================
+
+    @PluginMethod
+    public void downloadHlsToMp4(PluginCall call) {
+        String taskId = call.getString("taskId", "hls-" + System.currentTimeMillis());
+        String playlistUrl = call.getString("playlistUrl", "");
+        String destRelPath = call.getString("destRelPath", "");
+        JSObject headersObj = call.getObject("headers");
+        String referer = call.getString("referer", "");
+        String title = call.getString("title", "正在下载 HLS 视频");
+
+        if (playlistUrl == null || playlistUrl.trim().isEmpty()) {
+            call.reject("缺少 HLS 播放列表 URL");
+            return;
+        }
+        if (destRelPath == null || destRelPath.trim().isEmpty()) {
+            call.reject("缺少目标路径");
+            return;
+        }
+
+        AtomicBoolean cancelled = registerTaskFlag(taskId);
+        ioPool.execute(() -> {
+            File tmpDir = getImportTempDir();
+            String safePrefix = taskId.replaceAll("[^a-zA-Z0-9_-]", "_");
+            File concatTmp = new File(tmpDir, safePrefix + "_hls_concat.ts");
+            File muxedTmp = new File(tmpDir, safePrefix + "_hls_muxed.mp4");
+            try {
+                File destFile = resolveContentDestFile(destRelPath);
+                ImportForegroundService.startOrUpdate(getContext(), title, "正在解析 HLS 播放列表…", 5);
+
+                String currentUrl = playlistUrl.trim();
+                HlsPlaylistParser.ParsedPlaylist parsed = null;
+                for (int hop = 0; hop < 3; hop++) {
+                    if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
+                    String text = fetchTextSync(currentUrl, headersObj, referer, 20000, taskId, cancelled);
+                    parsed = HlsPlaylistParser.parse(text, currentUrl);
+                    if (parsed.encrypted) {
+                        throw new IOException("该视频流已加密（受站点保护），暂无法离线保存");
+                    }
+                    if (parsed.isMaster && !parsed.bestVariantUrl.isEmpty()) {
+                        currentUrl = parsed.bestVariantUrl;
+                        continue;
+                    }
+                    break;
+                }
+                if (parsed == null || parsed.segmentUrls.isEmpty()) {
+                    throw new IOException("未在 HLS 播放列表中找到可下载的媒体分片");
+                }
+                if (parsed.segmentUrls.size() > 2000) {
+                    throw new IOException("HLS 分片数量过多，暂不支持单次离线封装");
+                }
+
+                long totalBytesWritten = 0L;
+                final long maxTotalBytes = 512L * 1024L * 1024L;
+                int totalSegs = parsed.segmentUrls.size();
+                try (FileOutputStream fos = new FileOutputStream(concatTmp)) {
+                    if (!parsed.initMapUrl.isEmpty()) {
+                        totalBytesWritten += appendUrlBytes(parsed.initMapUrl, fos, headersObj, referer, taskId, cancelled, maxTotalBytes - totalBytesWritten);
+                    }
+                    for (int i = 0; i < totalSegs; i++) {
+                        if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
+                        totalBytesWritten += appendUrlBytes(parsed.segmentUrls.get(i), fos, headersObj, referer, taskId, cancelled, maxTotalBytes - totalBytesWritten);
+                        int pct = Math.min(88, 10 + ((i + 1) * 78) / totalSegs);
+                        if (i == totalSegs - 1 || i % 3 == 0) {
+                            emitProgress(taskId, "downloading_video", totalBytesWritten, 0, pct);
+                            ImportForegroundService.startOrUpdate(getContext(), title, "正在下载分片 " + (i + 1) + "/" + totalSegs, pct);
+                        }
+                    }
+                    fos.flush();
+                }
+
+                if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
+                emitProgress(taskId, "muxing", totalBytesWritten, totalBytesWritten, 92);
+                ImportForegroundService.startOrUpdate(getContext(), title, "正在封装 HLS 视频为 MP4…", 92);
+                MediaMuxerHelper.remuxMediaFile(concatTmp, muxedTmp, cancelled);
+                MediaMuxerHelper.copyOrMoveAtomically(muxedTmp, destFile, cancelled);
+
+                long finalBytes = destFile.length();
+                emitProgress(taskId, "done", finalBytes, finalBytes, 100);
+                JSObject res = new JSObject();
+                res.put("relPath", destRelPath);
+                res.put("bytes", finalBytes);
+                res.put("muxed", true);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "HLS 视频下载封装失败");
+            } finally {
+                deleteQuietly(concatTmp);
                 deleteQuietly(muxedTmp);
                 unregisterTaskFlag(taskId, cancelled);
                 if (taskCancelFlags.isEmpty()) {
@@ -896,7 +1030,7 @@ public class WebScraperPlugin extends Plugin {
             }
             HttpURLConnection conn = null;
             try {
-                conn = openConnectionWithRedirects(urlStr, headersObj, referer, 30000, downloaded > 0 ? downloaded : -1L, taskId, cancelled);
+                conn = openConnectionWithRedirects(urlStr, headersObj, referer, 30000, downloaded > 0 ? downloaded : -1L, taskId, cancelled, "GET");
                 int status = conn.getResponseCode();
                 if (status != 200 && status != 206) {
                     throw new IOException("下载流失败 (HTTP " + status + ")");
@@ -967,9 +1101,11 @@ public class WebScraperPlugin extends Plugin {
         int timeoutMs,
         long rangeStart,
         String taskId,
-        AtomicBoolean cancelled
+        AtomicBoolean cancelled,
+        String method
     ) throws IOException {
         String currentUrl = startUrl;
+        String resolvedMethod = (method != null && !method.isEmpty()) ? method : "GET";
         for (int redirect = 0; redirect < 6; redirect++) {
             if (cancelled.get()) {
                 throw new MediaMuxerHelper.CancelledException();
@@ -979,10 +1115,20 @@ public class WebScraperPlugin extends Plugin {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
-            conn.setRequestMethod("GET");
+            conn.setRequestMethod(resolvedMethod);
             conn.setRequestProperty("User-Agent", DESKTOP_UA);
             conn.setRequestProperty("Accept", "*/*");
-            conn.setRequestProperty("Accept-Encoding", rangeStart >= 0 ? "identity" : "gzip, deflate");
+            boolean hasRangeHeader = rangeStart >= 0;
+            if (!hasRangeHeader && headersObj != null) {
+                Iterator<String> rk = headersObj.keys();
+                while (rk.hasNext()) {
+                    if ("range".equalsIgnoreCase(rk.next())) {
+                        hasRangeHeader = true;
+                        break;
+                    }
+                }
+            }
+            conn.setRequestProperty("Accept-Encoding", hasRangeHeader ? "identity" : "gzip, deflate");
 
             if (referer != null && !referer.isEmpty()) {
                 conn.setRequestProperty("Referer", referer);
@@ -1061,6 +1207,103 @@ public class WebScraperPlugin extends Plugin {
         } catch (JSONException e) {
             return raw;
         }
+    }
+
+    private String fetchTextSync(
+        String urlStr,
+        JSObject headersObj,
+        String referer,
+        int timeoutMs,
+        String taskId,
+        AtomicBoolean cancelled
+    ) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            conn = openConnectionWithRedirects(urlStr, headersObj, referer, timeoutMs, -1L, taskId, cancelled, "GET");
+            int status = conn.getResponseCode();
+            if (status >= 400) {
+                throw new IOException("获取播放列表失败 (HTTP " + status + ")");
+            }
+            InputStream rawIn = conn.getInputStream();
+            if (rawIn == null) return "";
+            try (InputStream in = wrapContentEncoding(rawIn, conn.getContentEncoding())) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[16 * 1024];
+                int n;
+                long total = 0;
+                while ((n = in.read(buf)) >= 0) {
+                    if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
+                    if (n > 0) {
+                        total += n;
+                        if (total > 2 * 1024 * 1024) throw new IOException("HLS 播放列表过大");
+                        baos.write(buf, 0, n);
+                    }
+                }
+                return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            }
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private long appendUrlBytes(
+        String urlStr,
+        FileOutputStream fos,
+        JSObject headersObj,
+        String referer,
+        String taskId,
+        AtomicBoolean cancelled,
+        long remainingBudget
+    ) throws IOException {
+        if (remainingBudget <= 0) {
+            throw new IOException("HLS 视频总大小超过 512MB 限制");
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = openConnectionWithRedirects(urlStr, headersObj, referer, 25000, -1L, taskId, cancelled, "GET");
+            int status = conn.getResponseCode();
+            if (status >= 400) {
+                throw new IOException("下载 HLS 分片失败 (HTTP " + status + ")");
+            }
+            long written = 0;
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buf = new byte[32 * 1024];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    if (cancelled.get()) throw new MediaMuxerHelper.CancelledException();
+                    if (n > 0) {
+                        written += n;
+                        if (written > remainingBudget) {
+                            throw new IOException("HLS 视频总大小超过 512MB 限制");
+                        }
+                        fos.write(buf, 0, n);
+                    }
+                }
+            }
+            return written;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static String getHeaderIgnoreCase(Map<String, String> headers, String key) {
+        if (headers == null || key == null) return "";
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(key) && entry.getValue() != null) {
+                return entry.getValue();
+            }
+        }
+        return "";
     }
 
     private static void deleteQuietly(File file) {

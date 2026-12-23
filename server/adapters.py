@@ -94,6 +94,78 @@ def infer_nested_parents(pages: list[DiscoveredPage]) -> list[DiscoveredPage]:
     ]
 
 
+_IGNORED_IFRAME_HOST_RE = re.compile(
+    r"(?:googlesyndication|doubleclick|google-analytics|googletagmanager|adservice|adsense|"
+    r"challenges\.cloudflare\.com|recaptcha|hcaptcha|turnstile|disqus\.com|facebook\.com/plugins|platform\.twitter\.com)",
+    re.IGNORECASE,
+)
+
+
+def _is_ignored_iframe_url(url: str) -> bool:
+    return bool(_IGNORED_IFRAME_HOST_RE.search(url or ""))
+
+
+def _build_video_link_card(soup, iframe_url: str, title: str = "", page_url: str = "") -> Tag:
+    parsed = urlparse(iframe_url)
+    host = parsed.netloc or ""
+    page_parsed = urlparse(page_url) if page_url else None
+    page_host = page_parsed.netloc if page_parsed and page_parsed.scheme in {"http", "https"} else ""
+    display_title = (title or "").strip() or (f"来自 {host} 的嵌入视频" if host else "原视频外链")
+
+    card = soup.new_tag(
+        "div",
+        attrs={
+            "class": ["koma-video-link-card"],
+            "data-video-card": "true",
+            "role": "region",
+            "aria-label": "原视频外链",
+        },
+    )
+    body = soup.new_tag("div", attrs={"class": ["koma-video-link-card__body"]})
+    badge = soup.new_tag("span", attrs={"class": ["koma-video-link-card__badge"]})
+    badge.string = "原视频外链"
+    body.append(badge)
+
+    strong = soup.new_tag("strong", attrs={"class": ["koma-video-link-card__title"]})
+    strong.string = display_title
+    body.append(strong)
+
+    if host or page_host:
+        meta = soup.new_tag("span", attrs={"class": ["koma-video-link-card__host"]})
+        meta.string = page_host or host
+        body.append(meta)
+
+    actions = soup.new_tag("div", attrs={"class": ["koma-video-link-card__actions"]})
+    primary = soup.new_tag(
+        "a",
+        attrs={
+            "class": ["koma-video-link-card__action"],
+            "href": iframe_url,
+            "target": "_blank",
+            "rel": "noopener noreferrer",
+        },
+    )
+    primary.string = "打开原视频 ↗"
+    actions.append(primary)
+
+    if page_url and page_parsed and page_parsed.scheme in {"http", "https"} and page_url != iframe_url:
+        origin = soup.new_tag(
+            "a",
+            attrs={
+                "class": ["koma-video-link-card__origin"],
+                "href": page_url,
+                "target": "_blank",
+                "rel": "noopener noreferrer",
+            },
+        )
+        origin.string = "原页观看"
+        actions.append(origin)
+
+    card.append(body)
+    card.append(actions)
+    return card
+
+
 class SiteAdapter:
     """Adapter contract. Complex sites can provide their own discovery/extraction rules."""
 
@@ -145,14 +217,14 @@ class SiteAdapter:
         return validate_article(self.article_node(document), document.url)
 
     def article_node(self, document: PageDocument) -> Tag:
-        return self._prepare_article(document.soup, document.root)
+        return self._prepare_article(document.soup, document.root, page_url=document.url)
 
     @staticmethod
-    def clean_article(soup, root):
-        return str(SiteAdapter._prepare_article(soup, root))
+    def clean_article(soup, root, page_url: str = ""):
+        return str(SiteAdapter._prepare_article(soup, root, page_url=page_url))
 
     @staticmethod
-    def _prepare_article(soup, root):
+    def _prepare_article(soup, root, page_url: str = ""):
         # Visit tags once, children first. A parent can then be removed safely
         # even when a nested script, image or toolbar was already processed.
         has_tabs = False
@@ -163,11 +235,16 @@ class SiteAdapter:
                     or (node.name == "input" and node.get("type", "").lower() == "password")):
                 node.decompose()
             elif node.name == "iframe":
-                href = node.get("src", "")
-                if urlparse(href).scheme in {"http", "https"}:
-                    link = soup.new_tag("a", href=href)
-                    link.string = node.get("title") or "在原网站查看嵌入内容"
-                    node.replace_with(link)
+                raw_src = (node.get("src") or node.get("data-src") or "").strip()
+                href = urljoin(page_url, raw_src) if (page_url and raw_src) else raw_src
+                if urlparse(href).scheme in {"http", "https"} and not _is_ignored_iframe_url(href):
+                    card = _build_video_link_card(
+                        soup,
+                        href,
+                        title=str(node.get("title") or "").strip(),
+                        page_url=page_url,
+                    )
+                    node.replace_with(card)
                 else:
                     node.decompose()
             elif node.name == "script":

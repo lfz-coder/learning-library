@@ -18,6 +18,168 @@ const DIRECT_AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.fla
 const DIRECT_VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.ogv', '.m4v'])
 const HLS_EXTS = new Set(['.m3u8'])
 
+const IGNORED_IFRAME_RE =
+  /(?:googlesyndication|doubleclick|google-analytics|googletagmanager|adservice|adsense|challenges\.cloudflare\.com|recaptcha|hcaptcha|turnstile|disqus\.com|facebook\.com\/plugins|platform\.twitter\.com)/i
+const PLAYER_IFRAME_HINT_RE =
+  /(?:player|video|embed|vod|stream|play|dplayer|artplayer|jwplayer|vimeo|youtube|youtu\.be|bilibili|dailymotion)/i
+const PLAYER_SCRIPT_HINT_RE =
+  /(?:video\.js|video-js|dplayer|artplayer|plyr(?:\.min)?\.js|jwplayer|hls(?:\.min)?\.js|dash\.all|flv(?:\.min)?\.js|xgplayer|ckplayer|shaka-player)/i
+const HLS_ENCRYPTED_KEY_RE = /#EXT-X-KEY:[^\r\n]*METHOD=(?!NONE\b)[A-Z0-9-]+/i
+const MAX_IFRAME_DEPTH = 2
+const MAX_IFRAME_FETCHES = 6
+
+export const PROTECTED_MEDIA_REASON =
+  '该视频受站点保护，暂无法离线保存；将按网页导入并保留原视频外链卡片'
+
+function isLoopbackHost(host: string): boolean {
+  const h = (host || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1'
+}
+
+function isSafeIframeUrl(targetUrl: string, allowLoopback: boolean): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(targetUrl.trim())
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  if (IGNORED_IFRAME_RE.test(targetUrl)) return false
+  const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host) return false
+  if (isLoopbackHost(host)) return allowLoopback
+  if (
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) ||
+    /^0\./.test(host) ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost')
+  ) {
+    return false
+  }
+  return true
+}
+
+function parseIntDim(raw: string): number {
+  const m = (raw || '').match(/^\s*(\d+)/)
+  return m ? Number(m[1]) : 0
+}
+
+export function detectPageMediaSignals(
+  sourceHtml: string,
+  baseUrl: string,
+): { hasSignal: boolean; iframes: Array<{ url: string; title: string; isPlayer: boolean }> } {
+  let hasSignal = PLAYER_SCRIPT_HINT_RE.test(sourceHtml || '')
+  const iframes: Array<{ url: string; title: string; isPlayer: boolean }> = []
+  const seen = new Set<string>()
+  const iframeRe = /<iframe\b([^>]*)>/gi
+  let m: RegExpExecArray | null
+  while ((m = iframeRe.exec(sourceHtml || '')) !== null) {
+    const attrs = m[1] || ''
+    const style = (attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i)?.[1] ?? '').toLowerCase().replace(/\s+/g, '')
+    if (style.includes('display:none') || style.includes('visibility:hidden')) continue
+    const srcM = attrs.match(/\b(?:src|data-src)\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
+    const rawSrc = (srcM?.[1] || srcM?.[2] || '').trim()
+    if (!rawSrc || /^(?:about:|javascript:|data:)/i.test(rawSrc)) continue
+    let absUrl = ''
+    try {
+      absUrl = new URL(rawSrc, baseUrl).toString()
+    } catch {
+      continue
+    }
+    if (!absUrl || seen.has(absUrl) || IGNORED_IFRAME_RE.test(absUrl)) continue
+    seen.add(absUrl)
+    const width = parseIntDim(attrs.match(/\bwidth\s*=\s*(?:"([^"]*)"|'([^']*)'|(\d+))/i)?.[1] || '')
+    const height = parseIntDim(attrs.match(/\bheight\s*=\s*(?:"([^"]*)"|'([^']*)'|(\d+))/i)?.[1] || '')
+    const allowFs = /\ballowfullscreen\b/i.test(attrs) || /\bfullscreen\b/i.test(attrs)
+    const titleM = attrs.match(/\btitle\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+    const title = (titleM?.[1] || titleM?.[2] || '').trim()
+    const isPlayer = allowFs || (width >= 300 && height >= 150) || PLAYER_IFRAME_HINT_RE.test(`${absUrl} ${attrs}`)
+    iframes.push({ url: absUrl, title, isPlayer })
+    if (isPlayer) hasSignal = true
+  }
+  return { hasSignal, iframes }
+}
+
+export async function preflightMobileMediaCandidate(
+  cand: DetectedMediaCandidate,
+  scraper: WebScraperBridge,
+  taskId?: string,
+): Promise<{ ok: boolean; reason: string }> {
+  const url = (cand.url || '').trim()
+  if (!url) return { ok: false, reason: PROTECTED_MEDIA_REASON }
+  if (cand.streamType === 'bilibili') return { ok: true, reason: '' }
+
+  const baseHeaders: Record<string, string> = { ...(cand.headers ?? {}) }
+  if (cand.streamType === 'hls') {
+    try {
+      const res = await scraper.httpGet({
+        url,
+        referer: cand.referer || url,
+        headers: baseHeaders,
+        timeoutMs: 8000,
+        maxBytes: 256 * 1024,
+        taskId,
+      })
+      if (res.status === 401 || res.status === 403 || res.status === 451) {
+        return { ok: false, reason: PROTECTED_MEDIA_REASON }
+      }
+      if (res.status >= 400) {
+        return { ok: false, reason: `视频流暂不可访问（HTTP ${res.status}）` }
+      }
+      const body = res.body || ''
+      const ct = (res.contentType || '').split(';')[0].trim().toLowerCase()
+      if ((ct === 'text/html' || ct === 'application/xml' || ct === 'text/xml') && !body.includes('#EXTM3U')) {
+        return { ok: false, reason: PROTECTED_MEDIA_REASON }
+      }
+      if (HLS_ENCRYPTED_KEY_RE.test(body)) {
+        return { ok: false, reason: '该视频流已加密（受站点保护），暂无法离线保存' }
+      }
+      return { ok: true, reason: '' }
+    } catch {
+      return { ok: false, reason: '视频流连接超时或不可访问' }
+    }
+  }
+
+  for (const method of ['HEAD', 'GET'] as const) {
+    try {
+      const res = await scraper.httpGet({
+        url,
+        method,
+        referer: cand.referer || url,
+        headers: method === 'GET' ? { ...baseHeaders, Range: 'bytes=0-1' } : baseHeaders,
+        timeoutMs: 8000,
+        maxBytes: 64 * 1024,
+        taskId,
+      })
+      if (method === 'HEAD' && (res.status === 403 || res.status === 405 || res.status === 501)) {
+        continue
+      }
+      if (res.status === 401 || res.status === 403 || res.status === 451) {
+        return { ok: false, reason: PROTECTED_MEDIA_REASON }
+      }
+      if (res.status >= 400) {
+        return { ok: false, reason: `视频流暂不可访问（HTTP ${res.status}）` }
+      }
+      const ct = (res.contentType || '').split(';')[0].trim().toLowerCase()
+      if (ct === 'text/html' || ct === 'application/xhtml+xml' || ct === 'application/xml' || ct === 'text/xml') {
+        return { ok: false, reason: PROTECTED_MEDIA_REASON }
+      }
+      if (ct && !cand.mime) {
+        cand.mime = ct
+      }
+      return { ok: true, reason: '' }
+    } catch {
+      if (method === 'HEAD') continue
+      return { ok: false, reason: '视频流连接超时或不可访问' }
+    }
+  }
+  return { ok: false, reason: PROTECTED_MEDIA_REASON }
+}
+
 export const ASSET_RULES: Record<string, { kind: 'image' | 'audio' | 'video'; mime: string; maxBytes: number }> = {
   '.png': { kind: 'image', mime: 'image/png', maxBytes: 20 * 1024 * 1024 },
   '.jpg': { kind: 'image', mime: 'image/jpeg', maxBytes: 20 * 1024 * 1024 },
@@ -281,7 +443,7 @@ export async function inspectMobileMediaUrl(
       mime,
       candidates: [cand],
       videoProbe: buildSimpleVideoProbe(cleaned, name, [cand], isHls ? 'hls' : 'direct'),
-      canHostLocally: !isHls,
+      canHostLocally: true,
       reason: isHls ? '已识别为 HLS 视频流（.m3u8）' : `已识别为视频直链（${ext.slice(1).toUpperCase()}）`,
     }
   }
@@ -320,7 +482,7 @@ export async function inspectMobileMediaUrl(
         mime: contentType,
         candidates: [cand],
         videoProbe: guessed.kind === 'video' ? buildSimpleVideoProbe(finalUrl, name, [cand], guessed.streamType) : null,
-        canHostLocally: guessed.streamType !== 'hls',
+        canHostLocally: true,
         reason: `通过 Content-Type (${contentType}) 识别`,
       }
     }
@@ -333,19 +495,36 @@ export async function inspectMobileMediaUrl(
   const audioCands: DetectedMediaCandidate[] = []
   const seen = new Set<string>()
   let poster = ''
+  let hasMediaSignals = false
+  const playerIframes: Array<{ url: string; title: string; isPlayer: boolean }> = []
+  const visitedPages = new Set<string>([finalUrl])
+  let iframeFetches = 0
+  let allowLoopbackIframes = false
+  try {
+    allowLoopbackIframes = isLoopbackHost(new URL(finalUrl).hostname)
+  } catch {
+    allowLoopbackIframes = false
+  }
 
-  const addCand = (kind: 'video' | 'audio', rawU: string, mime = '', label = '') => {
+  const addCand = (
+    kind: 'video' | 'audio',
+    rawU: string,
+    baseU: string,
+    mime = '',
+    label = '',
+    headers?: Record<string, string>,
+  ) => {
     const trimmed = (rawU || '').trim()
     if (!trimmed || /^(?:blob:|data:|javascript:)/i.test(trimmed)) return
     let abs = ''
     try {
-      abs = new URL(trimmed, finalUrl).toString()
+      abs = new URL(trimmed, baseU).toString()
     } catch {
       return
     }
     if (!abs || seen.has(abs)) return
     seen.add(abs)
-    const st: 'hls' | 'direct' = isHlsUrl(abs) ? 'hls' : 'direct'
+    const st: 'hls' | 'direct' = isHlsUrl(abs) || /mpegurl/i.test(mime) ? 'hls' : 'direct'
     const cExt = getExtFromUrl(abs) || (st === 'hls' ? '.m3u8' : kind === 'video' ? '.mp4' : '.mp3')
     const item: DetectedMediaCandidate = {
       kind,
@@ -354,13 +533,14 @@ export async function inspectMobileMediaUrl(
       ext: cExt,
       label: label || `页面${kind === 'video' ? '视频' : '音频'} (${cExt.slice(1).toUpperCase()})`,
       streamType: st,
-      referer: finalUrl,
+      referer: baseU,
+      ...(headers && Object.keys(headers).length ? { headers } : {}),
     }
     if (kind === 'video') videoCands.push(item)
     else audioCands.push(item)
   }
 
-  const extractStaticMedia = (sourceHtml: string) => {
+  const extractStaticMedia = (sourceHtml: string, docUrl: string, depth = 0) => {
     const videoRe = /<video\b([^>]*)>([\s\S]*?)<\/video>/gi
     let m: RegExpExecArray | null
     while ((m = videoRe.exec(sourceHtml)) !== null) {
@@ -368,16 +548,16 @@ export async function inspectMobileMediaUrl(
       const inner = m[2] || ''
       const pm = attrs.match(/\bposter\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
       if (!poster && pm) {
-        try { poster = new URL(pm[1] || pm[2], finalUrl).toString() } catch { /* ignore */ }
+        try { poster = new URL(pm[1] || pm[2], docUrl).toString() } catch { /* ignore */ }
       }
       const sm = attrs.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
-      if (sm) addCand('video', sm[1] || sm[2])
+      if (sm) addCand('video', sm[1] || sm[2], docUrl)
       const srcRe = /<source\b([^>]*)\/?>/gi
       let s: RegExpExecArray | null
       while ((s = srcRe.exec(inner)) !== null) {
         const u = s[1].match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
         const t = s[1].match(/\btype\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
-        if (u) addCand('video', u[1] || u[2], t ? t[1] || t[2] : '')
+        if (u) addCand('video', u[1] || u[2], docUrl, t ? t[1] || t[2] : '')
       }
     }
     const audioRe = /<audio\b([^>]*)>([\s\S]*?)<\/audio>/gi
@@ -385,26 +565,65 @@ export async function inspectMobileMediaUrl(
       const attrs = m[1] || ''
       const inner = m[2] || ''
       const sm = attrs.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
-      if (sm) addCand('audio', sm[1] || sm[2])
+      if (sm) addCand('audio', sm[1] || sm[2], docUrl)
       const srcRe = /<source\b([^>]*)\/?>/gi
       let s: RegExpExecArray | null
       while ((s = srcRe.exec(inner)) !== null) {
         const u = s[1].match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
         const t = s[1].match(/\btype\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
-        if (u) addCand('audio', u[1] || u[2], t ? t[1] || t[2] : '')
+        if (u) addCand('audio', u[1] || u[2], docUrl, t ? t[1] || t[2] : '')
       }
     }
     const ogVideoRe = /<meta[^>]+property=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']/gi
     while ((m = ogVideoRe.exec(sourceHtml)) !== null) {
-      if (isDirectVideoUrl(m[1]) || isHlsUrl(m[1])) addCand('video', m[1])
+      if (isDirectVideoUrl(m[1]) || isHlsUrl(m[1])) addCand('video', m[1], docUrl)
     }
     const ogAudioRe = /<meta[^>]+property=["']og:audio(?::secure_url)?["'][^>]+content=["']([^"']+)["']/gi
     while ((m = ogAudioRe.exec(sourceHtml)) !== null) {
-      if (isDirectAudioUrl(m[1])) addCand('audio', m[1])
+      if (isDirectAudioUrl(m[1])) addCand('audio', m[1], docUrl)
     }
     const m3u8Re = /https?:\/\/[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?/gi
     while ((m = m3u8Re.exec(sourceHtml)) !== null) {
-      addCand('video', m[0], 'application/vnd.apple.mpegurl', '页面 HLS 流 (M3U8)')
+      addCand('video', m[0], docUrl, 'application/vnd.apple.mpegurl', '页面 HLS 流 (M3U8)')
+    }
+    if (depth > 0) {
+      const directMediaRe = /https?:\/\/[^\s"'<>\\]+\.(?:mp4|webm|mov|m4v|mp3|m4a|wav|ogg)(?=[?#"'<>\s\\]|$)/gi
+      while ((m = directMediaRe.exec(sourceHtml)) !== null) {
+        if (isDirectVideoUrl(m[0])) addCand('video', m[0], docUrl)
+        else if (isDirectAudioUrl(m[0])) addCand('audio', m[0], docUrl)
+      }
+    }
+  }
+
+  const extractRecursive = async (sourceHtml: string, docUrl: string, depth: number) => {
+    if (!sourceHtml) return
+    extractStaticMedia(sourceHtml, docUrl, depth)
+    const { hasSignal, iframes } = detectPageMediaSignals(sourceHtml, docUrl)
+    if (hasSignal) hasMediaSignals = true
+    if (depth === 0) {
+      playerIframes.push(...iframes.filter(i => i.isPlayer))
+    }
+    if (depth >= MAX_IFRAME_DEPTH) return
+    const ordered = [...iframes].sort((a, b) => Number(b.isPlayer) - Number(a.isPlayer))
+    for (const info of ordered) {
+      if (iframeFetches >= MAX_IFRAME_FETCHES) break
+      if (visitedPages.has(info.url) || !isSafeIframeUrl(info.url, allowLoopbackIframes)) continue
+      visitedPages.add(info.url)
+      iframeFetches++
+      try {
+        const sub = await scraper.httpGet({
+          url: info.url,
+          referer: docUrl,
+          timeoutMs: 8000,
+          maxBytes: 2 * 1024 * 1024,
+          taskId: options.taskId,
+        })
+        if (sub.status < 400 && sub.body) {
+          await extractRecursive(sub.body, sub.finalUrl || info.url, depth + 1)
+        }
+      } catch {
+        // Best-effort per iframe
+      }
     }
   }
 
@@ -413,57 +632,105 @@ export async function inspectMobileMediaUrl(
   if (titleMatch) {
     title = titleMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || cleaned
   }
-  if (html) extractStaticMedia(html)
+  if (html) await extractRecursive(html, finalUrl, 0)
 
   const plainLen = html.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length
 
-  // Tier 3: Hidden WebView shouldInterceptRequest sniffing fallback when static HTML had no media & sparse text
-  if (!videoCands.length && !audioCands.length && options.allowBrowserSniff !== false && plainLen < 300) {
+  let anyProtected = false
+  let protectedReason = ''
+  const filterReachable = async (list: DetectedMediaCandidate[]): Promise<DetectedMediaCandidate[]> => {
+    const out: DetectedMediaCandidate[] = []
+    for (const c of list) {
+      const check = await preflightMobileMediaCandidate(c, scraper, options.taskId)
+      if (check.ok) {
+        out.push(c)
+      } else {
+        anyProtected = true
+        if (!protectedReason && check.reason) protectedReason = check.reason
+      }
+    }
+    return out
+  }
+
+  let reachableVideos = videoCands.length ? await filterReachable(videoCands) : []
+  let reachableAudios = audioCands.length ? await filterReachable(audioCands) : []
+
+  // Tier 3: Hidden muted WebView sniffing fallback when sparse text OR page media signals
+  if (!reachableVideos.length && !reachableAudios.length && options.allowBrowserSniff !== false && (plainLen < 300 || hasMediaSignals)) {
     try {
-      const rendered = await scraper.renderPage({ url: finalUrl, taskId: options.taskId })
+      const rendered = await scraper.renderPage({ url: finalUrl, sniffMode: true, taskId: options.taskId })
       if (rendered.title && title === cleaned) title = rendered.title
       if (rendered.finalUrl) finalUrl = rendered.finalUrl
-      if (rendered.html) extractStaticMedia(rendered.html)
+      const prevVidLen = videoCands.length
+      const prevAudLen = audioCands.length
+      if (rendered.html) extractStaticMedia(rendered.html, finalUrl, 0)
       for (const sm of rendered.sniffedMedia ?? []) {
+        const hdrs: Record<string, string> = {}
+        if (sm.userAgent) hdrs['User-Agent'] = sm.userAgent
         addCand(
           sm.kind,
           sm.url,
+          sm.referer || finalUrl,
           sm.streamType === 'hls' ? 'application/vnd.apple.mpegurl' : (sm.kind === 'video' ? 'video/mp4' : 'audio/mpeg'),
           `WebView 嗅探${sm.kind === 'video' ? '视频' : '音频'}`,
+          hdrs,
         )
       }
+      if (videoCands.length > prevVidLen) {
+        reachableVideos = await filterReachable(videoCands.slice(prevVidLen))
+      }
+      if (audioCands.length > prevAudLen) {
+        reachableAudios = await filterReachable(audioCands.slice(prevAudLen))
+      }
     } catch {
-      // Ignore WebView sniffing errors; fall back to article
+      // Ignore WebView sniffing errors; fall back to protected/article
     }
   }
 
-  if (videoCands.length) {
-    const plat = videoCands[0].streamType === 'hls' ? 'hls' : 'html5'
+  if (reachableVideos.length) {
+    const plat = reachableVideos[0].streamType === 'hls' ? 'hls' : 'html5'
     return {
       url: cleaned,
       finalUrl,
       kind: 'video',
       title,
       platform: plat,
-      mime: videoCands[0].mime || 'video/mp4',
-      candidates: videoCands,
-      videoProbe: buildSimpleVideoProbe(finalUrl, title, videoCands, plat, poster),
-      canHostLocally: videoCands[0].streamType !== 'hls',
-      reason: `已在页面中探测到 ${videoCands.length} 个视频源`,
+      mime: reachableVideos[0].mime || 'video/mp4',
+      candidates: reachableVideos,
+      videoProbe: buildSimpleVideoProbe(finalUrl, title, reachableVideos, plat, poster),
+      canHostLocally: true,
+      reason: `已在页面中探测到 ${reachableVideos.length} 个可用视频源`,
     }
   }
-  if (audioCands.length) {
+  if (reachableAudios.length) {
     return {
       url: cleaned,
       finalUrl,
       kind: 'audio',
       title,
       platform: 'html5',
-      mime: audioCands[0].mime || 'audio/mpeg',
-      candidates: audioCands,
+      mime: reachableAudios[0].mime || 'audio/mpeg',
+      candidates: reachableAudios,
       videoProbe: null,
       canHostLocally: true,
-      reason: `已在页面中探测到 ${audioCands.length} 个音频源`,
+      reason: `已在页面中探测到 ${reachableAudios.length} 个可用音频源`,
+    }
+  }
+
+  if (anyProtected || playerIframes.length > 0) {
+    return {
+      url: cleaned,
+      finalUrl,
+      kind: 'article',
+      title,
+      platform: 'web',
+      mime: contentType || 'text/html',
+      candidates: [],
+      videoProbe: null,
+      canHostLocally: false,
+      protectedMedia: true,
+      embedUrl: playerIframes[0]?.url || finalUrl,
+      reason: protectedReason || PROTECTED_MEDIA_REASON,
     }
   }
 
@@ -566,18 +833,19 @@ export async function fetchMobileRemoteMedia(params: {
     allowBrowserSniff: params.allowBrowserSniff ?? true,
   })
   if ((info.kind !== 'image' && info.kind !== 'audio' && info.kind !== 'video') || !info.candidates.length) {
+    if (info.protectedMedia) {
+      throw new Error(info.reason || PROTECTED_MEDIA_REASON)
+    }
     throw new Error('该链接未识别出可托管的图片、音频或视频流')
   }
   const chosen = info.candidates[0]
   if (chosen.streamType === 'bilibili') {
     throw new Error('B 站多轨视频请通过「新建资料源」导入以支持清晰度与分集选择')
   }
-  if (chosen.streamType === 'hls') {
-    throw new Error('手机端暂不支持直接离线封装 HLS (.m3u8) 流，建议选择「仅插入外链」或在桌面端导入')
-  }
 
   const mediaUrl = chosen.url
-  const ext = chosen.ext || (info.kind === 'image' ? '.png' : info.kind === 'audio' ? '.mp3' : '.mp4')
+  const isHls = chosen.streamType === 'hls'
+  const ext = isHls ? '.mp4' : (chosen.ext || (info.kind === 'image' ? '.png' : info.kind === 'audio' ? '.mp3' : '.mp4'))
   const canonicalExt = ext === '.jpeg' ? '.jpg' : ext === '.m4v' ? '.mp4' : ext
   const rule = ASSET_RULES[canonicalExt] ?? {
     kind: info.kind,
@@ -586,8 +854,9 @@ export async function fetchMobileRemoteMedia(params: {
   }
 
   const hash = shortHash(mediaUrl)
-  const fileName = urlFilename(mediaUrl, `media-${hash}${canonicalExt}`)
+  const fileName = isHls ? `${info.title || `video-${hash}`}.mp4` : urlFilename(mediaUrl, `media-${hash}${canonicalExt}`)
   const effReferer = params.referer || chosen.referer || info.finalUrl || params.url
+  const effHeaders = chosen.headers
   const taskId = `fetch-${Date.now().toString(36)}`
 
   let destRelPath: string
@@ -609,14 +878,30 @@ export async function fetchMobileRemoteMedia(params: {
   let size = 0
   let posterUrl: string | undefined
   if (info.kind === 'video') {
-    const dl = await params.scraper.downloadAndMuxMedia({
-      taskId,
-      videoUrl: mediaUrl,
-      destRelPath,
-      referer: effReferer,
-      title: info.title || fileName,
-    })
-    size = dl.bytes
+    if (isHls) {
+      if (typeof params.scraper.downloadHlsToMp4 !== 'function') {
+        throw new Error('当前环境暂不支持离线封装 HLS (.m3u8) 视频流')
+      }
+      const dl = await params.scraper.downloadHlsToMp4({
+        taskId,
+        playlistUrl: mediaUrl,
+        destRelPath,
+        headers: effHeaders,
+        referer: effReferer,
+        title: info.title || fileName,
+      })
+      size = dl.bytes
+    } else {
+      const dl = await params.scraper.downloadAndMuxMedia({
+        taskId,
+        videoUrl: mediaUrl,
+        destRelPath,
+        headers: effHeaders,
+        referer: effReferer,
+        title: info.title || fileName,
+      })
+      size = dl.bytes
+    }
 
     const posterRelPath = params.sourceId
       ? `${params.sourceId.trim()}/assets/url-${hash}-poster.jpg`

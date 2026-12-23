@@ -142,6 +142,112 @@ public final class MediaMuxerHelper {
         }
     }
 
+    /**
+     * Remux a single container file (e.g. concatenated MPEG-TS or fMP4 HLS segments)
+     * into a clean standard .mp4 file using Android native MediaExtractor + MediaMuxer.
+     */
+    public static void remuxMediaFile(
+        File inputFile,
+        File outputFile,
+        AtomicBoolean cancelled
+    ) throws IOException {
+        if (inputFile == null || !inputFile.isFile() || inputFile.length() == 0) {
+            throw new IOException("HLS 临时媒体文件不存在或为空");
+        }
+        checkCancelled(cancelled);
+
+        File parent = outputFile.getParentFile();
+        if (parent != null && !parent.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            parent.mkdirs();
+        }
+        if (outputFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            outputFile.delete();
+        }
+
+        MediaExtractor extractor = new MediaExtractor();
+        MediaMuxer muxer = null;
+        boolean muxerStarted = false;
+        boolean succeeded = false;
+
+        try {
+            extractor.setDataSource(inputFile.getAbsolutePath());
+            int srcVideoTrack = findTrackIndex(extractor, "video/");
+            int srcAudioTrack = findTrackIndex(extractor, "audio/");
+            if (srcVideoTrack < 0 && srcAudioTrack < 0) {
+                throw new IOException("未在 HLS 流中检测到有效的音视频轨");
+            }
+
+            muxer = new MediaMuxer(outputFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int dstVideoTrack = -1;
+            int dstAudioTrack = -1;
+            int bufSize = DEFAULT_BUFFER_SIZE;
+
+            if (srcVideoTrack >= 0) {
+                MediaFormat vf = extractor.getTrackFormat(srcVideoTrack);
+                dstVideoTrack = muxer.addTrack(vf);
+                if (vf.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    bufSize = Math.max(bufSize, vf.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
+                }
+            }
+            if (srcAudioTrack >= 0) {
+                MediaFormat af = extractor.getTrackFormat(srcAudioTrack);
+                dstAudioTrack = muxer.addTrack(af);
+                if (af.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    bufSize = Math.max(bufSize, af.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
+                }
+            }
+            bufSize = Math.min(bufSize, MAX_BUFFER_SIZE);
+
+            checkCancelled(cancelled);
+            muxer.start();
+            muxerStarted = true;
+
+            ByteBuffer buffer = ByteBuffer.allocateDirect(bufSize);
+            if (srcVideoTrack >= 0 && dstVideoTrack >= 0) {
+                extractor.selectTrack(srcVideoTrack);
+                copyTrackSamples(extractor, muxer, dstVideoTrack, buffer, cancelled);
+                extractor.unselectTrack(srcVideoTrack);
+            }
+            if (srcAudioTrack >= 0 && dstAudioTrack >= 0) {
+                extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                extractor.selectTrack(srcAudioTrack);
+                copyTrackSamples(extractor, muxer, dstAudioTrack, buffer, cancelled);
+                extractor.unselectTrack(srcAudioTrack);
+            }
+
+            muxer.stop();
+            muxerStarted = false;
+            succeeded = true;
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("HLS 封装为 MP4 失败: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()), e);
+        } finally {
+            try {
+                extractor.release();
+            } catch (Exception ignored) {
+            }
+            if (muxer != null) {
+                if (muxerStarted) {
+                    try {
+                        muxer.stop();
+                    } catch (Exception ignored) {
+                    }
+                }
+                try {
+                    muxer.release();
+                } catch (Exception ignored) {
+                }
+            }
+            if (!succeeded && outputFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                outputFile.delete();
+            }
+        }
+    }
+
     private static int findTrackIndex(MediaExtractor extractor, String mimePrefix) {
         int count = extractor.getTrackCount();
         for (int i = 0; i < count; i++) {

@@ -45,7 +45,7 @@ export interface VideoEpisodeOption {
 }
 export interface VideoProbeResult {
   supported: boolean
-  platform: 'bilibili' | 'html5' | 'unknown'
+  platform: 'bilibili' | 'html5' | 'hls' | 'ytdlp' | 'unknown'
   url: string
   title?: string
   description?: string
@@ -276,8 +276,11 @@ export interface DetectedMediaCandidate {
   mime?: string
   ext?: string
   label?: string
-  streamType?: 'direct' | 'hls' | 'dash' | 'bilibili'
+  streamType?: 'direct' | 'hls' | 'dash' | 'bilibili' | 'ytdlp'
   referer?: string
+  headers?: Record<string, string>
+  formatId?: string
+  qn?: number
 }
 
 export interface MediaInspectResult {
@@ -290,6 +293,8 @@ export interface MediaInspectResult {
   candidates: DetectedMediaCandidate[]
   videoProbe?: VideoProbeResult | null
   canHostLocally: boolean
+  protectedMedia?: boolean
+  embedUrl?: string
   reason?: string
 }
 

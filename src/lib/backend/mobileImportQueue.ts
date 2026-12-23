@@ -13,7 +13,13 @@ import {
   selectStreamsFromPlayurl,
 } from './mobileVideoImport'
 import { downloadAndRewriteArticleImages, extractArticleFromHtml } from './mobileWebImport'
-import { isDirectAudioUrl, isDirectImageUrl } from './mobileMediaInspect'
+import {
+  inspectMobileMediaUrl,
+  isDirectAudioUrl,
+  isDirectImageUrl,
+  isHlsUrl,
+  PROTECTED_MEDIA_REASON,
+} from './mobileMediaInspect'
 import { indexChapter } from './searchIndex'
 import type { FileStore, SqlExecutor } from './types'
 import type { DownloadProgressEvent, WebScraperBridge } from './webScraper'
@@ -367,7 +373,7 @@ export class MobileImportQueue {
 
       if (isBilibiliVideoUrl(url)) {
         await this.runBilibiliImport(taskId, ctrl, writtenFiles, committedPageIds)
-      } else if (isDirectVideoUrl(url) || source.adapter === 'media' || Boolean((source.videoQuality || '').trim())) {
+      } else if (isDirectVideoUrl(url) || isHlsUrl(url) || source.adapter === 'media' || Boolean((source.videoQuality || '').trim())) {
         await this.runHtml5VideoImport(taskId, ctrl, writtenFiles, committedPageIds)
       } else if (isDirectAudioUrl(url)) {
         await this.runDirectMediaImport(taskId, ctrl, 'audio', writtenFiles, committedPageIds)
@@ -739,22 +745,48 @@ export class MobileImportQueue {
     const source = ctrl.source
     const url = source.homepage.trim()
     this.updateTask(taskId, { progress: 10, message: '正在探测视频链接…' })
-    const probe = await probeHtml5Video(url, this.scraper, taskId)
+    const inspected = await inspectMobileMediaUrl(url, this.scraper, {
+      allowBrowserSniff: source.importMode !== 'direct',
+      taskId,
+    })
+    if (inspected.protectedMedia) {
+      throw new Error(inspected.reason || PROTECTED_MEDIA_REASON)
+    }
+    const chosenCand = inspected.candidates[0]
+    const probe = inspected.videoProbe ?? (await probeHtml5Video(url, this.scraper, taskId))
     const chosen = probe.qualities[0]
-    const videoUrl = chosen?.src || url
-    const title = source.name || probe.title || '在线视频'
+    const videoUrl = chosenCand?.url || chosen?.src || url
+    const isHls = chosenCand?.streamType === 'hls' || isHlsUrl(videoUrl)
+    const referer = chosenCand?.referer || inspected.finalUrl || url
+    const headers = chosenCand?.headers
+    const title = source.name || inspected.title || probe.title || '在线视频'
     const pageId = `vid-${shortHash(url)}`
     const videoRel = `assets/vid-${taskId}-${shortHash(videoUrl)}.mp4`
     const destRelPath = `${source.id}/${videoRel}`
 
     writtenFiles.push(destRelPath)
-    await this.scraper.downloadAndMuxMedia({
-      taskId,
-      videoUrl,
-      destRelPath,
-      referer: url,
-      title,
-    })
+    if (isHls) {
+      if (typeof this.scraper.downloadHlsToMp4 !== 'function') {
+        throw new Error('当前环境暂不支持离线封装 HLS (.m3u8) 视频流')
+      }
+      await this.scraper.downloadHlsToMp4({
+        taskId,
+        playlistUrl: videoUrl,
+        destRelPath,
+        headers,
+        referer,
+        title,
+      })
+    } else {
+      await this.scraper.downloadAndMuxMedia({
+        taskId,
+        videoUrl,
+        destRelPath,
+        headers,
+        referer,
+        title,
+      })
+    }
     this.assertNotCancelled(ctrl)
     this.metricsCounters.assets++
 

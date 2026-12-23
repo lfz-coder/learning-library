@@ -263,10 +263,15 @@ def _http_get_bytes(
     timeout: float = 20.0,
     max_bytes: int = 8 * 1024 * 1024,
     allowed_content_types: tuple[str, ...] | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[bytes, str]:
     headers = {"User-Agent": USER_AGENT}
     if referer:
         headers["Referer"] = referer
+    if extra_headers:
+        for k, v in extra_headers.items():
+            if k and v:
+                headers[k] = v
     cookie_str = _cookie_header(cookies)
     if cookie_str:
         headers["Cookie"] = cookie_str
@@ -1194,8 +1199,13 @@ def _stream_download(
     on_progress: Callable[[int, int], None] | None = None,
     retries: int = 3,
     retry_backoff: float = 0.8,
+    extra_headers: dict[str, str] | None = None,
 ) -> int:
     base_headers = {"User-Agent": USER_AGENT, "Referer": referer}
+    if extra_headers:
+        for k, v in extra_headers.items():
+            if k and v:
+                base_headers[k] = v
     cookie_str = _cookie_header(cookies)
     if cookie_str:
         base_headers["Cookie"] = cookie_str

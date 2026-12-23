@@ -56,6 +56,7 @@ const detectedKind = computed<'image' | 'audio' | 'video' | null>(() => {
 })
 
 const detectedLabel = computed(() => {
+  if (inspectResult.value?.protectedMedia) return '受保护视频'
   if (detectedKind.value === 'image') return '图片'
   if (detectedKind.value === 'video') return '视频'
   if (detectedKind.value === 'audio') return '音频'
@@ -110,7 +111,9 @@ async function runInspect(auto = false) {
     })
     if (seq !== inspectSeq || controller.signal.aborted) return
     inspectResult.value = res
-    if (!auto && res.kind === 'article') {
+    if (res.protectedMedia) {
+      inspectError.value = res.reason || '该视频受站点保护，暂无法离线保存'
+    } else if (!auto && res.kind === 'article') {
       inspectError.value = '该网址为普通网页，未探测到可直接插入的图/音/视频流'
     }
   } catch (err) {

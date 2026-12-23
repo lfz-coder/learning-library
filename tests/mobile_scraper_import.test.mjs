@@ -234,6 +234,15 @@ function makeMockBiliScraper(fs, state = {}) {
           relPath: opts.destRelPath,
         }
       }
+      if (url.includes('cdn.example.com/') && /\.(?:mp4|webm|mov|m4v)(\?|$)/i.test(url)) {
+        return {
+          status: 200,
+          finalUrl: url,
+          contentType: 'video/mp4',
+          bytes: 0,
+          body: '',
+        }
+      }
       return { status: 404, finalUrl: url, contentType: 'text/plain', bytes: 0, body: '' }
     },
     async renderPage(opts) {
@@ -253,6 +262,16 @@ function makeMockBiliScraper(fs, state = {}) {
       const fakeMp4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
       await fs.writeBytes(opts.destRelPath, fakeMp4)
       return { relPath: opts.destRelPath, bytes: fakeMp4.byteLength, muxed: Boolean(opts.audioUrl) }
+    },
+    async downloadHlsToMp4(opts) {
+      calls.hlsCalls = calls.hlsCalls || []
+      calls.hlsCalls.push(opts)
+      if (state.onDownloadHls) {
+        return state.onDownloadHls(opts, fs)
+      }
+      const fakeMp4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+      await fs.writeBytes(opts.destRelPath, fakeMp4)
+      return { relPath: opts.destRelPath, bytes: fakeMp4.byteLength, muxed: true }
     },
     async cancelTask({ taskId }) {
       calls.cancelledTasks.push(taskId)
@@ -675,4 +694,169 @@ test('mobile video poster extraction works for Bilibili, local video import, upl
   const html = await fs.readText(`${localRes.sourceId}/${pages[0].local_path}`)
   assert.match(html, /<video[^>]+poster="\/content\/[^"]+-poster|poster-[^"]+\.jpg"/)
   assert.ok(posterCalls.length >= 3)
+})
+
+test('mobile media signals (>300 chars), 2-level iframe, 403 protected card degradation, and HLS remux/encryption rejection', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const fs = new MemoryFileStore()
+
+  const longBody = '这是一段超过三百字的页面正文与推荐列表内容。'.repeat(25)
+  const scraper = makeMockBiliScraper(fs, {
+    onHttpGet: async (opts) => {
+      if (opts.url === 'https://video-blog.example.com/nested') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'text/html',
+          bytes: 1200,
+          body: `<html><body><article><h1>嵌套播放页</h1><p>${longBody}</p><iframe src="https://embed.example.com/l1" width="640" height="360" allowfullscreen></iframe></article></body></html>`,
+        }
+      }
+      if (opts.url === 'https://embed.example.com/l1') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'text/html',
+          bytes: 200,
+          body: '<html><body><iframe src="https://embed.example.com/l2" allowfullscreen></iframe></body></html>',
+        }
+      }
+      if (opts.url === 'https://embed.example.com/l2') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'text/html',
+          bytes: 200,
+          body: '<html><body><video><source src="https://cdn.example.com/nested-clip.mp4" type="video/mp4"></video></body></html>',
+        }
+      }
+      if (opts.url === 'https://protected.example.com/watch') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'text/html',
+          bytes: 1200,
+          body: `<html><body><article><h1>受保护视频页</h1><p>${longBody}</p><iframe src="https://player.protected.example.com/v/1" title="受保护演示视频" allowfullscreen></iframe></article></body></html>`,
+        }
+      }
+      if (opts.url === 'https://player.protected.example.com/v/1') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'text/html',
+          bytes: 120,
+          body: '<html><body><video src="https://cdn.protected.example.com/locked.mp4"></video></body></html>',
+        }
+      }
+      if (opts.url === 'https://cdn.protected.example.com/locked.mp4') {
+        return { status: 403, finalUrl: opts.url, contentType: 'application/xml', bytes: 0, body: '' }
+      }
+      if (opts.url === 'https://hls.example.com/public-page') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'text/html',
+          bytes: 300,
+          body: '<html><body><h1>公开 HLS</h1><script>var src="https://hls.example.com/live/index.m3u8";</script></body></html>',
+        }
+      }
+      if (opts.url === 'https://hls.example.com/live/index.m3u8') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'application/vnd.apple.mpegurl',
+          bytes: 120,
+          body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg0.ts\n#EXT-X-ENDLIST\n',
+        }
+      }
+      if (opts.url === 'https://hls.example.com/enc-page') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'text/html',
+          bytes: 300,
+          body: '<html><body><h1>加密 HLS</h1><script>var src="https://hls.example.com/enc/index.m3u8";</script></body></html>',
+        }
+      }
+      if (opts.url === 'https://hls.example.com/enc/index.m3u8') {
+        return {
+          status: 200,
+          finalUrl: opts.url,
+          contentType: 'application/vnd.apple.mpegurl',
+          bytes: 160,
+          body: '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="https://hls.example.com/key"\n#EXTINF:6.0,\nseg0.ts\n',
+        }
+      }
+      return null
+    },
+    onRenderPage: async (opts) => ({
+      title: '受保护视频页',
+      finalUrl: opts.url,
+      html: '',
+      sniffedMedia: [
+        { url: 'https://cdn.protected.example.com/locked.mp4', kind: 'video', streamType: 'direct', referer: opts.url },
+      ],
+    }),
+  })
+
+  const router = new LocalBackendRouter(db, fs, undefined, scraper)
+
+  // 1. 2-level iframe recursion on >300 char page finds public mp4
+  const nestedRes = await router.handle('/api/media/inspect', 'POST', {
+    url: 'https://video-blog.example.com/nested',
+    allowBrowserSniff: false,
+  })
+  assert.equal(nestedRes.kind, 'video')
+  assert.equal(nestedRes.candidates[0].url, 'https://cdn.example.com/nested-clip.mp4')
+  assert.equal(nestedRes.candidates[0].referer, 'https://embed.example.com/l2')
+
+  // 2. 403 protected stream on >300 char page triggers sniff, fails preflight, returns protectedMedia=true
+  const prevRenders = scraper.calls.renderCalls
+  const protRes = await router.handle('/api/media/inspect', 'POST', {
+    url: 'https://protected.example.com/watch',
+    allowBrowserSniff: true,
+  })
+  assert.equal(scraper.calls.renderCalls, prevRenders + 1)
+  assert.equal(protRes.kind, 'article')
+  assert.equal(protRes.protectedMedia, true)
+  assert.equal(protRes.canHostLocally, false)
+  assert.match(protRes.reason || '', /受站点保护/)
+
+  // 3. Article extraction preserves Koma video link card instead of silently deleting iframe
+  const extracted = extractArticleFromHtml(
+    `<html><body><article><h1>受保护视频页</h1><p>${longBody}</p><iframe src="https://player.protected.example.com/v/1" title="受保护演示视频"></iframe></article></body></html>`,
+    'https://protected.example.com/watch',
+  )
+  assert.ok(!/<iframe/i.test(extracted.html), 'raw iframe must be replaced')
+  assert.match(extracted.html, /koma-video-link-card/)
+  assert.match(extracted.html, /https:\/\/player\.protected\.example\.com\/v\/1/)
+  assert.match(extracted.html, /https:\/\/protected\.example\.com\/watch/)
+
+  // 4. Public non-encrypted HLS passes preflight and uses downloadHlsToMp4
+  const hlsRes = await router.handle('/api/media/inspect', 'POST', {
+    url: 'https://hls.example.com/public-page',
+    allowBrowserSniff: false,
+  })
+  assert.equal(hlsRes.kind, 'video')
+  assert.equal(hlsRes.platform, 'hls')
+  assert.equal(hlsRes.canHostLocally, true)
+
+  const src = await router.handle('/api/sources', 'POST', {
+    source: { id: 'hls-mobile-src', name: 'HLS 测试', homepage: '', kind: 'website' },
+  })
+  const fetchedHls = await router.handle(`/api/sources/${encodeURIComponent(src.id)}/assets/fetch-url`, 'POST', {
+    url: 'https://hls.example.com/public-page',
+  })
+  assert.equal(fetchedHls.kind, 'video')
+  assert.ok(scraper.calls.hlsCalls && scraper.calls.hlsCalls.length >= 1)
+
+  // 5. Encrypted HLS (EXT-X-KEY METHOD=AES-128) is cleanly rejected as protected
+  const encRes = await router.handle('/api/media/inspect', 'POST', {
+    url: 'https://hls.example.com/enc-page',
+    allowBrowserSniff: false,
+  })
+  assert.equal(encRes.kind, 'article')
+  assert.equal(encRes.protectedMedia, true)
+  assert.match(encRes.reason || '', /加密/)
 })

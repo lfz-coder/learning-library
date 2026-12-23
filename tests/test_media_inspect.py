@@ -57,6 +57,49 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
                 "<body><article><h1>普通技术文章</h1><p>" + ("这是一段足够长的技术正文内容。" * 25) + "</p></article></body></html>"
             ).encode("utf-8")
             return self._send(200, "text/html; charset=utf-8", html)
+        if self.path == "/iframe-l1":
+            html = (
+                "<!doctype html><html><head><title>嵌套播放页</title></head>"
+                "<body><article><h1>双层嵌套视频页</h1><p>" + ("这是一段超过三百字的正文内容用于验证媒体特征信号。" * 20) + "</p>"
+                "<iframe src='/iframe-l2' width='640' height='360' allowfullscreen title='第一层播放器'></iframe>"
+                "</article></body></html>"
+            ).encode("utf-8")
+            return self._send(200, "text/html; charset=utf-8", html)
+        if self.path == "/iframe-l2":
+            html = (
+                "<!doctype html><html><head><title>内层播放器</title></head>"
+                "<body><iframe src='/iframe-l3' allowfullscreen></iframe><iframe src='/iframe-l1'></iframe></body></html>"
+            ).encode("utf-8")
+            return self._send(200, "text/html; charset=utf-8", html)
+        if self.path == "/iframe-l3":
+            html = (
+                "<!doctype html><html><body><video controls><source src='/clip.mp4' type='video/mp4'></video></body></html>"
+            ).encode("utf-8")
+            return self._send(200, "text/html; charset=utf-8", html)
+        if self.path == "/long-player-page":
+            html = (
+                "<!doctype html><html><head><title>长文内嵌播放器</title></head>"
+                "<body><article><h1>长文内嵌播放器</h1><p>" + ("这是一段很长的页面介绍和推荐列表文本。" * 30) + "</p>"
+                "<div class='video-player'><iframe src='/protected-embed' width='640' height='360' allowfullscreen title='受保护播放器'></iframe></div>"
+                "</article></body></html>"
+            ).encode("utf-8")
+            return self._send(200, "text/html; charset=utf-8", html)
+        if self.path == "/protected-embed":
+            html = (
+                "<!doctype html><html><body><video src='/forbidden.mp4'></video></body></html>"
+            ).encode("utf-8")
+            return self._send(200, "text/html; charset=utf-8", html)
+        if self.path == "/forbidden.mp4":
+            return self._send(403, "application/xml", b"<Error>AccessDenied</Error>")
+        if self.path == "/encrypted.m3u8":
+            pl = (
+                "#EXTM3U\n"
+                "#EXT-X-VERSION:3\n"
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"https://example.com/key\"\n"
+                "#EXTINF:6.0,\n"
+                "seg0.ts\n"
+            ).encode("utf-8")
+            return self._send(200, "application/vnd.apple.mpegurl", pl)
         return self._send(404, "text/plain", b"not found")
 
 
@@ -185,6 +228,95 @@ class MediaInspectTests(unittest.TestCase):
                 self.assertTrue(saved.get("posterUrl", "").endswith("-poster.jpg"))
                 poster_rel = saved["posterUrl"].split(f"/content/{src.id}/", 1)[1]
                 self.assertTrue((root / src.id / poster_rel).is_file())
+
+    def test_two_level_iframe_recursion_and_cycle_guard(self) -> None:
+        res = inspect_media_url(f"{self.base}/iframe-l1", allow_browser_sniff=False, allow_ytdlp=False)
+        self.assertEqual(res["kind"], "video")
+        self.assertTrue(res["canHostLocally"])
+        self.assertEqual(res["candidates"][0]["url"], f"{self.base}/clip.mp4")
+        self.assertEqual(res["candidates"][0]["referer"], f"{self.base}/iframe-l3")
+
+    def test_long_page_with_iframe_triggers_sniff_and_403_degrades_with_card(self) -> None:
+        from unittest import mock
+        from bs4 import BeautifulSoup
+        from server.adapters import GenericHtmlAdapter
+
+        # 1. >300 char page with player iframe triggers sniff even though plain_len > 300
+        sniff_called = {"count": 0}
+
+        def fake_sniff(url, **_kwargs):
+            sniff_called["count"] += 1
+            return "嗅探标题", url, [
+                {
+                    "kind": "video",
+                    "url": f"{self.base}/clip.mp4",
+                    "mime": "video/mp4",
+                    "ext": ".mp4",
+                    "label": "嗅探视频 (MP4)",
+                    "streamType": "direct",
+                    "referer": f"{self.base}/protected-embed",
+                    "headers": {"User-Agent": "CustomUA/1.0"},
+                }
+            ]
+
+        with mock.patch("server.media_inspect._sniff_media_with_playwright", side_effect=fake_sniff):
+            res = inspect_media_url(f"{self.base}/long-player-page", allow_browser_sniff=True, allow_ytdlp=False)
+        self.assertEqual(sniff_called["count"], 1)
+        self.assertEqual(res["kind"], "video")
+        self.assertEqual(res["candidates"][0]["referer"], f"{self.base}/protected-embed")
+        self.assertEqual(res["candidates"][0]["headers"]["User-Agent"], "CustomUA/1.0")
+
+        # 2. When only 403 protected stream exists, degrades gracefully with protectedMedia=True
+        res_403 = inspect_media_url(f"{self.base}/long-player-page", allow_browser_sniff=False, allow_ytdlp=False)
+        self.assertEqual(res_403["kind"], "article")
+        self.assertFalse(res_403["canHostLocally"])
+        self.assertTrue(res_403.get("protectedMedia"))
+        self.assertIn("受站点保护", res_403["reason"])
+
+        # 3. Article degradation converts player iframe to minimalist Koma video link card
+        adapter = GenericHtmlAdapter()
+        article_html = (
+            f"<html><body><article><h1>长文视频</h1><p>{'正文内容' * 20}</p>"
+            f"<iframe src='https://player.example.com/embed/1' title='示例原视频'></iframe></article></body></html>"
+        ).encode("utf-8")
+        extracted = adapter.extract(article_html, "https://site.example.com/post/1")
+        soup = BeautifulSoup(extracted, "html.parser")
+        self.assertIsNone(soup.select_one("iframe"))
+        card = soup.select_one(".koma-video-link-card[data-video-card='true']")
+        self.assertIsNotNone(card)
+        links = card.select("a[href]")
+        self.assertEqual(links[0]["href"], "https://player.example.com/embed/1")
+        self.assertEqual(links[1]["href"], "https://site.example.com/post/1")
+
+    def test_ytdlp_fallback_and_graceful_skip_when_absent(self) -> None:
+        import json
+        from unittest import mock
+
+        fake_json = json.dumps({
+            "title": "外部站点视频",
+            "webpage_url": f"{self.base}/long-player-page",
+            "uploader": "创作者",
+            "duration": 125,
+            "thumbnail": f"{self.base}/pic.png",
+            "formats": [
+                {"format_id": "22", "ext": "mp4", "width": 1280, "height": 720, "vcodec": "avc1", "acodec": "mp4a", "filesize": 5_000_000},
+                {"format_id": "18", "ext": "mp4", "width": 640, "height": 360, "vcodec": "avc1", "acodec": "mp4a", "filesize": 2_000_000},
+            ],
+        })
+        with mock.patch("server.media_inspect._yt_dlp_command", return_value=["yt-dlp"]), \
+             mock.patch("server.media_inspect.subprocess.run", return_value=mock.Mock(returncode=0, stdout=fake_json, stderr="")):
+            res = inspect_media_url(f"{self.base}/long-player-page", allow_browser_sniff=False, allow_ytdlp=True)
+        self.assertEqual(res["kind"], "video")
+        self.assertEqual(res["platform"], "ytdlp")
+        self.assertTrue(res["canHostLocally"])
+        self.assertEqual(len(res["videoProbe"]["qualities"]), 2)
+        self.assertEqual(res["videoProbe"]["qualities"][0]["shortLabel"], "720P")
+
+        # When yt-dlp is NOT installed, gracefully degrades without raising
+        with mock.patch("server.media_inspect._yt_dlp_command", return_value=None):
+            res_no_ytdlp = inspect_media_url(f"{self.base}/long-player-page", allow_browser_sniff=False, allow_ytdlp=True)
+        self.assertEqual(res_no_ytdlp["kind"], "article")
+        self.assertTrue(res_no_ytdlp.get("protectedMedia"))
 
 
 if __name__ == "__main__":

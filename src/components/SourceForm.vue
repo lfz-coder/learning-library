@@ -79,6 +79,7 @@ const isLikelyVideoUrl = computed(() => {
 })
 
 const inspectKindLabel = computed(() => {
+  if (inspectResult.value?.protectedMedia) return '受保护视频'
   const kind = inspectResult.value?.kind
   if (kind === 'video') return inspectResult.value?.platform === 'bilibili' ? 'B 站视频' : '在线视频'
   if (kind === 'audio') return '在线音频'
@@ -248,7 +249,7 @@ async function runProbeVideo(opts: { auto?: boolean } = {}) {
       probeResult.value = null
       if (inspected?.kind === 'audio' || inspected?.kind === 'image') {
         if (form.adapter === 'auto') form.adapter = 'media'
-      } else if (!opts.auto && inspected?.reason) {
+      } else if (!opts.auto && inspected?.reason && !inspected?.protectedMedia) {
         probeError.value = inspected.reason
       }
     }
@@ -392,6 +393,7 @@ async function submit() {
       v-if="inspectResult && !probeResult"
       class="media-inspect-banner"
       :data-kind="inspectResult.kind"
+      :data-protected="inspectResult.protectedMedia ? 'true' : undefined"
       role="status"
     >
       <span class="media-inspect-badge">{{ inspectKindLabel }}</span>
@@ -406,6 +408,7 @@ async function submit() {
           <strong class="video-quality-title">{{ probeResult.title }}</strong>
           <span class="video-quality-sub">
             <template v-if="probeResult.platform === 'bilibili'">B 站视频</template>
+            <template v-else-if="probeResult.platform === 'ytdlp'">通用视频</template>
             <template v-else>HTML5 视频</template>
             <template v-if="probeResult.durationText"> · {{ probeResult.durationText }}</template>
             <template v-if="probeResult.author"> · {{ probeResult.author }}</template>

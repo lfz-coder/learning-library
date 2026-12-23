@@ -22,6 +22,7 @@ export interface CookieResult {
 
 export interface NativeHttpGetOptions {
   url: string
+  method?: 'GET' | 'HEAD'
   headers?: Record<string, string>
   referer?: string
   timeoutMs?: number
@@ -45,6 +46,7 @@ export interface RenderPageOptions {
   timeoutMs?: number
   waitMs?: number
   userAgent?: string
+  sniffMode?: boolean
   taskId?: string
 }
 
@@ -53,6 +55,7 @@ export interface SniffedMediaItem {
   kind: 'video' | 'audio'
   streamType: 'direct' | 'hls'
   referer?: string
+  userAgent?: string
 }
 
 export interface RenderPageResult {
@@ -66,6 +69,15 @@ export interface DownloadAndMuxOptions {
   taskId: string
   videoUrl: string
   audioUrl?: string
+  destRelPath: string
+  headers?: Record<string, string>
+  referer?: string
+  title?: string
+}
+
+export interface DownloadHlsOptions {
+  taskId: string
+  playlistUrl: string
   destRelPath: string
   headers?: Record<string, string>
   referer?: string
@@ -109,6 +121,7 @@ export interface WebScraperBridge {
   httpGet(options: NativeHttpGetOptions): Promise<NativeHttpGetResult>
   renderPage(options: RenderPageOptions): Promise<RenderPageResult>
   downloadAndMuxMedia(options: DownloadAndMuxOptions): Promise<DownloadAndMuxResult>
+  downloadHlsToMp4?(options: DownloadHlsOptions): Promise<DownloadAndMuxResult>
   extractVideoPoster?(options: ExtractVideoPosterOptions): Promise<ExtractVideoPosterResult>
   cancelTask(options: { taskId: string }): Promise<{ cancelled: boolean }>
   startForeground(options: { title: string; message: string; progress?: number }): Promise<void>
@@ -124,6 +137,7 @@ interface WebScraperNativePlugin {
   httpGet(options: NativeHttpGetOptions): Promise<NativeHttpGetResult>
   renderPage(options: RenderPageOptions): Promise<RenderPageResult>
   downloadAndMuxMedia(options: DownloadAndMuxOptions): Promise<DownloadAndMuxResult>
+  downloadHlsToMp4(options: DownloadHlsOptions): Promise<DownloadAndMuxResult>
   extractVideoPoster(options: ExtractVideoPosterOptions): Promise<ExtractVideoPosterResult>
   cancelTask(options: { taskId: string }): Promise<{ cancelled: boolean }>
   startForeground(options: { title: string; message: string; progress?: number }): Promise<void>
@@ -153,6 +167,7 @@ export function createCapacitorWebScraper(): WebScraperBridge {
     httpGet: (options) => nativePlugin.httpGet(options),
     renderPage: (options) => nativePlugin.renderPage(options),
     downloadAndMuxMedia: (options) => nativePlugin.downloadAndMuxMedia(options),
+    downloadHlsToMp4: (options) => nativePlugin.downloadHlsToMp4(options),
     extractVideoPoster: (options) => nativePlugin.extractVideoPoster(options),
     cancelTask: (options) => nativePlugin.cancelTask(options),
     startForeground: (options) => nativePlugin.startForeground(options),

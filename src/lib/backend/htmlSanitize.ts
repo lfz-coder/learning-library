@@ -149,6 +149,7 @@ export function sanitizeImportedHtml(html: string): string {
         'data-page',
         'data-quality-label',
         'data-has-audio',
+        'data-video-card',
       ],
       FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link'],
       FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],

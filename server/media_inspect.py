@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import html as html_lib
+import importlib.util
+import ipaddress
+import json
 import mimetypes
 import re
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import urllib.error
@@ -45,9 +50,409 @@ HLS_EXTS = frozenset({".m3u8"})
 
 _M3U8_URL_RE = re.compile(r"""https?://[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?""", re.IGNORECASE)
 _DIRECT_MEDIA_URL_RE = re.compile(
-    r"""https?://[^\s"'<>\\]+\.(?:mp4|webm|mov|m4v|mp3|m4a|wav|ogg)(?:\?[^\s"'<>\\]*)?""",
+    r"""https?://[^\s"'<>\\]+\.(?:mp4|webm|mov|m4v|mp3|m4a|wav|ogg)(?=[?#"'<>\s\\]|$)""",
     re.IGNORECASE,
 )
+_IGNORED_IFRAME_RE = re.compile(
+    r"(?:googlesyndication|doubleclick|google-analytics|googletagmanager|adservice|adsense|"
+    r"challenges\.cloudflare\.com|recaptcha|hcaptcha|turnstile|disqus\.com|facebook\.com/plugins|platform\.twitter\.com)",
+    re.IGNORECASE,
+)
+_PLAYER_IFRAME_HINT_RE = re.compile(
+    r"(?:player|video|embed|vod|stream|play|dplayer|artplayer|jwplayer|vimeo|youtube|youtu\.be|bilibili|dailymotion)",
+    re.IGNORECASE,
+)
+_PLAYER_SCRIPT_HINT_RE = re.compile(
+    r"(?:video\.js|video-js|dplayer|artplayer|plyr(?:\.min)?\.js|jwplayer|hls(?:\.min)?\.js|dash\.all|flv(?:\.min)?\.js|xgplayer|ckplayer|shaka-player)",
+    re.IGNORECASE,
+)
+_HLS_ENCRYPTED_KEY_RE = re.compile(r"#EXT-X-KEY:[^\r\n]*METHOD=(?!NONE\b)[A-Z0-9-]+", re.IGNORECASE)
+_MAX_IFRAME_DEPTH = 2
+_MAX_IFRAME_FETCHES = 6
+
+PROTECTED_MEDIA_REASON = "该视频受站点保护，暂无法离线保存；将按网页导入并保留原视频外链卡片"
+
+
+def _is_loopback_host(host: str) -> bool:
+    h = (host or "").strip().lower().strip("[]")
+    if h in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_safe_iframe_url(target_url: str, *, allow_loopback: bool = False) -> bool:
+    parsed = urllib.parse.urlsplit((target_url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if _IGNORED_IFRAME_RE.search(target_url):
+        return False
+    host = parsed.hostname.strip().lower().strip("[]")
+    if _is_loopback_host(host):
+        return allow_loopback
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            return False
+        return True
+    except ValueError:
+        pass
+    # Block obvious internal hostnames without blocking public domains
+    if host.endswith((".local", ".internal", ".localhost")):
+        return False
+    return True
+
+
+def _parse_int_dim(raw: Any) -> int:
+    m = re.match(r"^\s*(\d+)", str(raw or ""))
+    return int(m.group(1)) if m else 0
+
+
+def _detect_page_media_signals(soup: BeautifulSoup, html_text: str, base_url: str) -> tuple[bool, list[dict[str, str]]]:
+    """Detect whether a page has player iframes or public player scripts even when plain_len >= 300."""
+    iframes: list[dict[str, str]] = []
+    seen: set[str] = set()
+    has_signal = bool(_PLAYER_SCRIPT_HINT_RE.search(html_text or ""))
+
+    for iframe in soup.select("iframe"):
+        raw_src = str(iframe.get("src") or iframe.get("data-src") or "").strip()
+        if not raw_src or raw_src.startswith(("about:", "javascript:", "data:")):
+            continue
+        abs_url = urllib.parse.urljoin(base_url, raw_src)
+        if abs_url in seen or _IGNORED_IFRAME_RE.search(abs_url):
+            continue
+        style = str(iframe.get("style") or "").lower()
+        if "display:none" in style.replace(" ", "") or "visibility:hidden" in style.replace(" ", ""):
+            continue
+        width = _parse_int_dim(iframe.get("width"))
+        height = _parse_int_dim(iframe.get("height"))
+        allow_fs = (
+            iframe.has_attr("allowfullscreen")
+            or "fullscreen" in str(iframe.get("allow") or "").lower()
+        )
+        parent = iframe.parent
+        parent_ctx = ""
+        if parent is not None:
+            parent_ctx = " ".join([
+                str(parent.get("id") or ""),
+                " ".join(parent.get("class") or ()),
+            ])
+        iframe_ctx = " ".join([
+            abs_url,
+            str(iframe.get("id") or ""),
+            " ".join(iframe.get("class") or ()),
+            str(iframe.get("title") or ""),
+            parent_ctx,
+        ])
+        is_player_like = (
+            allow_fs
+            or (width >= 300 and height >= 150)
+            or bool(_PLAYER_IFRAME_HINT_RE.search(iframe_ctx))
+        )
+        seen.add(abs_url)
+        iframes.append({
+            "url": abs_url,
+            "title": str(iframe.get("title") or "").strip(),
+            "isPlayer": "1" if is_player_like else "",
+        })
+        if is_player_like:
+            has_signal = True
+
+    return has_signal, iframes
+
+
+def _preflight_media_candidate(
+    cand: dict[str, Any],
+    *,
+    cookies: dict[str, str] | None = None,
+    proxy: str = "",
+    timeout: float = 8.0,
+) -> tuple[bool, str]:
+    """Lightweight HEAD / Range: bytes=0-1 reachability check.
+    Returns (reachable, protected_reason). Never bypasses DRM or 403 protection.
+    """
+    cand_url = str(cand.get("url") or "").strip()
+    if not cand_url:
+        return False, PROTECTED_MEDIA_REASON
+    stream_type = str(cand.get("streamType") or "direct")
+    if stream_type in ("bilibili", "ytdlp"):
+        return True, ""
+
+    referer = str(cand.get("referer") or "").strip()
+    extra_headers = dict(cand.get("headers") or {})
+    opener = _build_opener(proxy)
+
+    def _build_req_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
+        h = {"User-Agent": extra_headers.get("User-Agent") or extra_headers.get("user-agent") or USER_AGENT}
+        if referer:
+            h["Referer"] = referer
+        for k, v in extra_headers.items():
+            if k.lower() not in ("host", "content-length") and v:
+                h[k] = v
+        if cookies:
+            h["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items() if k)
+        if extra:
+            h.update(extra)
+        return h
+
+    if stream_type == "hls":
+        try:
+            req = urllib.request.Request(cand_url, headers=_build_req_headers(), method="GET")
+            with opener.open(req, timeout=timeout) as resp:
+                ct = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                snippet = resp.read(65536).decode("utf-8", "replace")
+                if ct in ("text/html", "application/xhtml+xml", "application/xml", "text/xml") and "#EXTM3U" not in snippet:
+                    return False, PROTECTED_MEDIA_REASON
+                if _HLS_ENCRYPTED_KEY_RE.search(snippet):
+                    return False, "该视频流已加密（受站点保护），暂无法离线保存"
+                return True, ""
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403, 451):
+                return False, PROTECTED_MEDIA_REASON
+            return False, f"视频流暂不可访问（HTTP {exc.code}）"
+        except Exception:
+            return False, "视频流连接超时或不可访问"
+
+    last_code = 0
+    for method in ("HEAD", "GET"):
+        try:
+            req_headers = _build_req_headers({"Range": "bytes=0-1"} if method == "GET" else None)
+            req = urllib.request.Request(cand_url, headers=req_headers, method=method)
+            with opener.open(req, timeout=timeout) as resp:
+                ct = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ct in ("text/html", "application/xhtml+xml", "application/xml", "text/xml"):
+                    return False, PROTECTED_MEDIA_REASON
+                if ct and not cand.get("mime"):
+                    cand["mime"] = ct
+                return True, ""
+        except urllib.error.HTTPError as exc:
+            last_code = exc.code
+            if method == "HEAD" and exc.code in (403, 405, 501):
+                continue
+            if exc.code in (401, 403, 451):
+                return False, PROTECTED_MEDIA_REASON
+            return False, f"视频流暂不可访问（HTTP {exc.code}）"
+        except Exception:
+            if method == "HEAD":
+                continue
+            return False, "视频流连接超时或不可访问"
+
+    if last_code in (401, 403, 451):
+        return False, PROTECTED_MEDIA_REASON
+    return False, PROTECTED_MEDIA_REASON
+
+
+def _yt_dlp_command() -> list[str] | None:
+    exe = shutil.which("yt-dlp")
+    if exe:
+        return [exe]
+    if importlib.util.find_spec("yt_dlp") is not None:
+        return [sys.executable, "-m", "yt_dlp"]
+    return None
+
+
+def has_yt_dlp() -> bool:
+    return _yt_dlp_command() is not None
+
+
+def _probe_with_yt_dlp(
+    url: str,
+    *,
+    proxy: str = "",
+    timeout: float = 20.0,
+) -> dict[str, Any] | None:
+    """Optional PC-only read-only metadata probe via yt-dlp when installed. Never bypasses DRM."""
+    base_cmd = _yt_dlp_command()
+    if not base_cmd:
+        return None
+    cmd = [*base_cmd, "--dump-single-json", "--no-playlist", "--no-warnings", "--skip-download"]
+    if proxy:
+        cmd.extend(["--proxy", proxy])
+    cmd.append(url)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except Exception:
+        return None
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return None
+    try:
+        info = json.loads(proc.stdout)
+    except Exception:
+        return None
+    if not isinstance(info, dict):
+        return None
+    if info.get("has_drm"):
+        return {
+            "url": url,
+            "finalUrl": str(info.get("webpage_url") or url),
+            "kind": "article",
+            "title": str(info.get("title") or url),
+            "platform": "web",
+            "mime": "text/html",
+            "candidates": [],
+            "videoProbe": None,
+            "canHostLocally": False,
+            "protectedMedia": True,
+            "embedUrl": url,
+            "reason": PROTECTED_MEDIA_REASON,
+        }
+
+    formats = [f for f in (info.get("formats") or []) if isinstance(f, dict) and not f.get("has_drm")]
+    by_height: dict[int, dict[str, Any]] = {}
+    for fmt in formats:
+        vcodec = str(fmt.get("vcodec") or "none")
+        if vcodec == "none":
+            continue
+        height = int(fmt.get("height") or 0)
+        width = int(fmt.get("width") or 0)
+        ext = str(fmt.get("ext") or "mp4").lower()
+        has_audio = str(fmt.get("acodec") or "none") != "none"
+        tbr = float(fmt.get("tbr") or 0)
+        score = (1 if has_audio else 0, 1 if ext == "mp4" else 0, tbr)
+        prev = by_height.get(height)
+        if prev is None or score > prev["_score"]:
+            by_height[height] = {
+                "format_id": str(fmt.get("format_id") or ""),
+                "height": height,
+                "width": width,
+                "fps": fmt.get("fps"),
+                "ext": ext,
+                "vcodec": vcodec,
+                "has_audio": has_audio,
+                "filesize": fmt.get("filesize") or fmt.get("filesize_approx"),
+                "url": str(fmt.get("url") or url),
+                "_score": score,
+            }
+
+    if not by_height and info.get("url"):
+        by_height[int(info.get("height") or 0)] = {
+            "format_id": str(info.get("format_id") or "best"),
+            "height": int(info.get("height") or 0),
+            "width": int(info.get("width") or 0),
+            "fps": info.get("fps"),
+            "ext": str(info.get("ext") or "mp4").lower(),
+            "vcodec": str(info.get("vcodec") or "mp4"),
+            "has_audio": True,
+            "filesize": info.get("filesize") or info.get("filesize_approx"),
+            "url": str(info.get("url") or url),
+            "_score": (1, 1, 0.0),
+        }
+
+    if not by_height:
+        return None
+
+    sorted_fmts = sorted(by_height.values(), key=lambda x: x["height"], reverse=True)
+    qualities: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+    for idx, fmt in enumerate(sorted_fmts, 1):
+        h = fmt["height"]
+        label = f"{h}P ({fmt['ext'].upper()})" if h > 0 else f"默认画质 ({fmt['ext'].upper()})"
+        short = f"{h}P" if h > 0 else fmt["ext"].upper()[:8]
+        est_bytes = int(fmt["filesize"]) if fmt.get("filesize") else None
+        qn = h if h > 0 else idx
+        fmt_sel = f"{fmt['format_id']}+bestaudio/best" if (fmt["format_id"] and not fmt["has_audio"] and has_ffmpeg()) else (fmt["format_id"] or "best")
+        qualities.append({
+            "qn": qn,
+            "label": label,
+            "shortLabel": short,
+            "width": fmt["width"],
+            "height": h,
+            "fps": int(fmt["fps"]) if fmt.get("fps") else None,
+            "codec": str(fmt["vcodec"]).split(".", 1)[0][:10].upper(),
+            "estimatedBytes": est_bytes,
+            "estimatedSizeText": format_size(est_bytes) if est_bytes else "",
+            "access": "available",
+            "accessLabel": _ACCESS_LABELS["available"],
+            "hasAudio": bool(fmt["has_audio"] or has_ffmpeg()),
+            "recommended": idx == 1,
+            "src": url,
+            "formatId": fmt_sel,
+            "streamType": "ytdlp",
+        })
+        candidates.append({
+            "kind": "video",
+            "url": url,
+            "mime": "video/mp4",
+            "ext": ".mp4",
+            "label": label,
+            "streamType": "ytdlp",
+            "formatId": fmt_sel,
+            "qn": qn,
+            "referer": str(info.get("webpage_url") or url),
+        })
+
+    duration = int(info.get("duration") or 0)
+    dur_text = f"{duration // 60}:{duration % 60:02d}" if duration > 0 else ""
+    title = str(info.get("title") or url).strip()
+    poster = str(info.get("thumbnail") or "").strip()
+    rec_qn = qualities[0]["qn"]
+    probe = {
+        "supported": True,
+        "platform": "ytdlp",
+        "url": url,
+        "title": title,
+        "description": str(info.get("description") or "")[:300],
+        "author": str(info.get("uploader") or info.get("channel") or ""),
+        "duration": duration,
+        "durationText": dur_text,
+        "poster": poster,
+        "loggedIn": False,
+        "isVip": False,
+        "username": "",
+        "ffmpegAvailable": has_ffmpeg(),
+        "maxAvailableQn": rec_qn,
+        "maxLoginUnlockableQn": rec_qn,
+        "recommendedQn": rec_qn,
+        "qualities": qualities,
+    }
+    return {
+        "url": url,
+        "finalUrl": str(info.get("webpage_url") or url),
+        "kind": "video",
+        "title": title,
+        "platform": "ytdlp",
+        "mime": "video/mp4",
+        "candidates": candidates,
+        "videoProbe": probe,
+        "canHostLocally": True,
+        "reason": f"通过 yt-dlp 识别到 {len(qualities)} 个可用清晰度",
+    }
+
+
+def _download_with_yt_dlp(
+    url: str,
+    dest: Path,
+    *,
+    format_id: str = "",
+    proxy: str = "",
+    timeout: int = 300,
+) -> None:
+    base_cmd = _yt_dlp_command()
+    if not base_cmd:
+        raise AssetUploadError("本地未安装 yt-dlp，无法使用通用引擎下载", status=422)
+    with tempfile.TemporaryDirectory(prefix="ll-ytdlp-") as dl_tmp:
+        out_tmpl = str(Path(dl_tmp) / "media.%(ext)s")
+        cmd = [*base_cmd, "--no-playlist", "--no-warnings", "--no-part", "-o", out_tmpl]
+        if format_id:
+            cmd.extend(["-f", format_id])
+        if has_ffmpeg():
+            cmd.extend(["--merge-output-format", "mp4"])
+        if proxy:
+            cmd.extend(["--proxy", proxy])
+        cmd.append(url)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if proc.returncode != 0:
+            raise AssetUploadError(f"yt-dlp 下载失败：{(proc.stderr or '').strip()[:240]}", status=502)
+        files = sorted(
+            (p for p in Path(dl_tmp).iterdir() if p.is_file() and p.stat().st_size > 0),
+            key=lambda p: p.stat().st_size,
+            reverse=True,
+        )
+        if not files:
+            raise AssetUploadError("yt-dlp 未产出有效的视频文件", status=502)
+        shutil.copy2(files[0], dest)
 
 
 def is_direct_image_url(url: str) -> bool:
@@ -178,7 +583,9 @@ def _sniff_media_with_playwright(
     proxy: str = "",
     timeout_ms: int = 15000,
 ) -> tuple[str, str, list[dict[str, Any]]]:
-    """Tier-3 dynamic browser network sniffing using Playwright when available."""
+    """Tier-3 dynamic browser network sniffing using Playwright when available.
+    Strictly muted (--mute-audio); traverses subframes; captures Referer/UA; never bypasses CAPTCHA/DRM.
+    """
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
     except Exception:
@@ -189,7 +596,13 @@ def _sniff_media_with_playwright(
     title = ""
     final_url = url
 
-    def _record(cand_url: str, mime: str = "", label: str = "") -> None:
+    def _record(
+        cand_url: str,
+        mime: str = "",
+        label: str = "",
+        referer: str = "",
+        req_headers: dict[str, str] | None = None,
+    ) -> None:
         clean = (cand_url or "").strip()
         if not clean or clean.startswith(("blob:", "data:")) or clean in seen:
             return
@@ -205,15 +618,81 @@ def _sniff_media_with_playwright(
             return
         seen.add(clean)
         ext = Path(urllib.parse.urlsplit(clean).path).suffix.lower() or (".m3u8" if stream_type == "hls" else ".mp4" if kind == "video" else ".mp3")
-        sniffed.append({
+        headers_clean: dict[str, str] = {}
+        if req_headers:
+            for k, v in req_headers.items():
+                kl = k.lower()
+                if kl in ("user-agent", "origin", "accept") and v:
+                    headers_clean[k] = v
+        item: dict[str, Any] = {
             "kind": kind,
             "url": clean,
             "mime": mime or "",
             "ext": ext,
             "label": label or f"嗅探{'HLS 流' if stream_type == 'hls' else ('视频' if kind == 'video' else '音频')} ({ext.lstrip('.').upper()})",
             "streamType": stream_type,
-            "referer": url,
-        })
+            "referer": referer or url,
+        }
+        if headers_clean:
+            item["headers"] = headers_clean
+        sniffed.append(item)
+
+    def _collect_frame_dom(frame) -> None:
+        try:
+            f_url = frame.url or ""
+            if not f_url or f_url.startswith("about:") or _IGNORED_IFRAME_RE.search(f_url):
+                return
+            dom_media = frame.evaluate(
+                """() => {
+                    const out = [];
+                    for (const v of document.querySelectorAll('video, audio')) {
+                        const tag = v.tagName.toLowerCase();
+                        const srcs = [];
+                        if (v.currentSrc) srcs.push(v.currentSrc);
+                        if (v.src) srcs.push(v.src);
+                        for (const s of v.querySelectorAll('source[src]')) {
+                            if (s.src) srcs.push(s.src);
+                        }
+                        for (const u of srcs) out.push({ tag, url: u });
+                    }
+                    return out;
+                }"""
+            )
+            for item in dom_media or []:
+                u = str(item.get("url") or "")
+                tag = str(item.get("tag") or "video")
+                _record(u, "audio/mpeg" if tag == "audio" else "video/mp4", referer=f_url)
+        except Exception:
+            pass
+
+    def _try_muted_play(frame) -> None:
+        try:
+            f_url = frame.url or ""
+            if not f_url or f_url.startswith("about:") or _IGNORED_IFRAME_RE.search(f_url):
+                return
+            frame.evaluate(
+                """() => {
+                    for (const v of document.querySelectorAll('video, audio')) {
+                        try { v.muted = true; v.volume = 0; v.play && v.play().catch(() => {}); } catch (_) {}
+                    }
+                    const selectors = [
+                        '.vjs-big-play-button',
+                        '.dplayer-play-icon',
+                        '.art-icon-play',
+                        '.plyr__control--overlaid',
+                        '.jw-display-icon-container',
+                        'button[aria-label*="play" i]',
+                    ];
+                    for (const sel of selectors) {
+                        const btn = document.querySelector(sel);
+                        if (btn && typeof btn.click === 'function') {
+                            try { btn.click(); break; } catch (_) {}
+                        }
+                    }
+                }"""
+            )
+        except Exception:
+            pass
 
     try:
         with sync_playwright() as p:
@@ -232,38 +711,31 @@ def _sniff_media_with_playwright(
                     try:
                         r_url = resp.url
                         ct = (resp.headers or {}).get("content-type", "")
-                        _record(r_url, ct)
+                        req_h = resp.request.headers or {}
+                        ref = req_h.get("referer") or req_h.get("Referer") or url
+                        _record(r_url, ct, referer=ref, req_headers=req_h)
                     except Exception:
                         pass
 
                 page.on("response", on_response)
                 page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:
-                    page.wait_for_timeout(1800)
+                    page.wait_for_timeout(2000)
                 except Exception:
                     pass
                 title = page.title() or ""
                 final_url = page.url or url
-                dom_media = page.evaluate(
-                    """() => {
-                        const out = [];
-                        for (const v of document.querySelectorAll('video, audio')) {
-                            const tag = v.tagName.toLowerCase();
-                            const srcs = [];
-                            if (v.currentSrc) srcs.push(v.currentSrc);
-                            if (v.src) srcs.push(v.src);
-                            for (const s of v.querySelectorAll('source[src]')) {
-                                if (s.src) srcs.push(s.src);
-                            }
-                            for (const u of srcs) out.push({ tag, url: u });
-                        }
-                        return out;
-                    }"""
-                )
-                for item in dom_media or []:
-                    u = str(item.get("url") or "")
-                    tag = str(item.get("tag") or "video")
-                    _record(u, "audio/mpeg" if tag == "audio" else "video/mp4")
+                for frame in page.frames:
+                    _collect_frame_dom(frame)
+                if not sniffed:
+                    for frame in page.frames:
+                        _try_muted_play(frame)
+                    try:
+                        page.wait_for_timeout(2000)
+                    except Exception:
+                        pass
+                    for frame in page.frames:
+                        _collect_frame_dom(frame)
             finally:
                 browser.close()
     except Exception:
@@ -279,12 +751,15 @@ def inspect_media_url(
     proxy: str = "",
     timeout: float = 15.0,
     allow_browser_sniff: bool = True,
+    allow_ytdlp: bool = True,
 ) -> dict[str, Any]:
-    """Unified 3-tier URL media inspection:
+    """Unified multi-tier URL media inspection:
     0. Enhanced site adapter (Bilibili)
     1. Direct media URL / HEAD Content-Type (image / audio / video / HLS .m3u8)
-    2. Static HTML extraction (<video>/<audio>/<source>/og:video/og:audio/.m3u8)
-    3. Dynamic Playwright network sniffing (optional fallback for SPA media pages)
+    2. Static HTML extraction + limited-depth (<=2) iframe recursion with SSRF guard
+    3. Dynamic Playwright network sniffing (triggered by sparse text OR page media signals)
+    4. Optional yt-dlp read-only metadata fallback (when installed on PC, respecting DRM)
+    All discovered streams undergo lightweight reachability preflight before canHostLocally=True.
     """
     cleaned = (url or "").strip()
     parsed = urllib.parse.urlsplit(cleaned)
@@ -419,7 +894,7 @@ def inspect_media_url(
             "reason": f"通过 Content-Type ({ct}) 识别为{'图片' if detected_kind == 'image' else '音频' if detected_kind == 'audio' else '视频'}",
         }
 
-    # Tier 2: Static HTML extraction
+    # Tier 2: Static HTML extraction + limited-depth iframe recursion
     raw_bytes = b""
     page_ct = ""
     try:
@@ -441,11 +916,16 @@ def inspect_media_url(
     audio_cands: list[dict[str, Any]] = []
     seen_cands: set[str] = set()
     plain_len = 0
+    has_media_signals = False
+    player_iframes: list[dict[str, str]] = []
+    allow_loopback_iframes = _is_loopback_host(urllib.parse.urlsplit(final_url).hostname or "")
+    visited_pages: set[str] = {final_url}
+    iframe_fetches = 0
 
-    def _add_cand(kind: str, raw_u: str, mime: str = "", label: str = "") -> None:
+    def _add_cand(kind: str, raw_u: str, base_u: str, mime: str = "", label: str = "") -> None:
         if not raw_u or raw_u.startswith(("blob:", "data:", "javascript:")):
             return
-        abs_u = urllib.parse.urljoin(final_url, raw_u.strip())
+        abs_u = urllib.parse.urljoin(base_u, raw_u.strip())
         if abs_u in seen_cands:
             return
         seen_cands.add(abs_u)
@@ -458,35 +938,42 @@ def inspect_media_url(
             "ext": c_ext,
             "label": label or f"页面{'视频' if kind == 'video' else '音频'} ({c_ext.lstrip('.').upper()})",
             "streamType": st,
-            "referer": final_url,
+            "referer": base_u,
         }
         if kind == "video":
             video_cands.append(item)
         elif kind == "audio":
             audio_cands.append(item)
 
-    if html_text:
-        soup = BeautifulSoup(html_text, "html.parser")
-        og_title = soup.select_one('meta[property="og:title"]')
-        h1 = soup.select_one("h1")
-        title = (
-            (h1.get_text(" ", strip=True) if h1 else "")
-            or (str(og_title.get("content") or "").strip() if og_title else "")
-            or (soup.title.get_text(" ", strip=True) if soup.title else "")
-            or cleaned
-        )
+    def _extract_html_media(doc_html: str, doc_url: str, depth: int) -> None:
+        nonlocal title, poster, plain_len, has_media_signals, iframe_fetches
+        if not doc_html:
+            return
+        soup = BeautifulSoup(doc_html, "html.parser")
+        if depth == 0:
+            og_title = soup.select_one('meta[property="og:title"]')
+            h1 = soup.select_one("h1")
+            title = (
+                (h1.get_text(" ", strip=True) if h1 else "")
+                or (str(og_title.get("content") or "").strip() if og_title else "")
+                or (soup.title.get_text(" ", strip=True) if soup.title else "")
+                or cleaned
+            )
+            body_el = soup.body
+            plain_len = len(body_el.get_text(" ", strip=True)) if body_el else 0
+
         for v in soup.select("video"):
             if not poster and v.get("poster"):
-                poster = urllib.parse.urljoin(final_url, str(v["poster"]))
+                poster = urllib.parse.urljoin(doc_url, str(v["poster"]))
             if v.get("src"):
-                _add_cand("video", str(v["src"]))
+                _add_cand("video", str(v["src"]), doc_url)
             for s in v.select("source[src]"):
-                _add_cand("video", str(s["src"]), str(s.get("type") or ""))
+                _add_cand("video", str(s["src"]), doc_url, str(s.get("type") or ""))
         for a in soup.select("audio"):
             if a.get("src"):
-                _add_cand("audio", str(a["src"]))
+                _add_cand("audio", str(a["src"]), doc_url)
             for s in a.select("source[src]"):
-                _add_cand("audio", str(s["src"]), str(s.get("type") or ""))
+                _add_cand("audio", str(s["src"]), doc_url, str(s.get("type") or ""))
         for meta_sel, m_kind in (
             ('meta[property="og:video"]', "video"),
             ('meta[property="og:video:secure_url"]', "video"),
@@ -497,62 +984,145 @@ def inspect_media_url(
             for tag in soup.select(meta_sel):
                 content = str(tag.get("content") or "").strip()
                 if content and (is_direct_video_url(content) or is_hls_url(content) or is_direct_audio_url(content)):
-                    _add_cand(m_kind, content)
-        for m in _M3U8_URL_RE.findall(html_text):
-            _add_cand("video", m, "application/vnd.apple.mpegurl", "页面 HLS 流 (M3U8)")
-        body_el = soup.body
-        plain_len = len(body_el.get_text(" ", strip=True)) if body_el else 0
+                    _add_cand(m_kind, content, doc_url)
+        for m in _M3U8_URL_RE.findall(doc_html):
+            _add_cand("video", m, doc_url, "application/vnd.apple.mpegurl", "页面 HLS 流 (M3U8)")
+        if depth > 0:
+            for m in _DIRECT_MEDIA_URL_RE.findall(doc_html):
+                if is_direct_video_url(m):
+                    _add_cand("video", m, doc_url)
+                elif is_direct_audio_url(m):
+                    _add_cand("audio", m, doc_url)
 
-    if video_cands:
-        plat = "hls" if video_cands[0]["streamType"] == "hls" else "html5"
+        sig, iframes = _detect_page_media_signals(soup, doc_html, doc_url)
+        if sig:
+            has_media_signals = True
+        if depth == 0:
+            player_iframes.extend(i for i in iframes if i.get("isPlayer"))
+
+        if depth < _MAX_IFRAME_DEPTH:
+            ordered = sorted(iframes, key=lambda x: 0 if x.get("isPlayer") else 1)
+            for info in ordered:
+                if iframe_fetches >= _MAX_IFRAME_FETCHES:
+                    break
+                iframe_url = info["url"]
+                if iframe_url in visited_pages:
+                    continue
+                if not _is_safe_iframe_url(iframe_url, allow_loopback=allow_loopback_iframes):
+                    continue
+                visited_pages.add(iframe_url)
+                iframe_fetches += 1
+                try:
+                    sub_bytes, _ = _http_get_bytes(
+                        iframe_url,
+                        cookies=cookies,
+                        referer=doc_url,
+                        proxy=proxy,
+                        timeout=min(timeout, 8.0),
+                        max_bytes=2 * 1024 * 1024,
+                        allowed_content_types=("text/html", "application/xhtml+xml", "text/plain"),
+                    )
+                except Exception:
+                    continue
+                if sub_bytes:
+                    _extract_html_media(sub_bytes.decode("utf-8", "replace"), iframe_url, depth + 1)
+
+    if html_text:
+        _extract_html_media(html_text, final_url, 0)
+
+    protected_reason = ""
+    any_protected = False
+
+    def _filter_reachable(cands: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        nonlocal protected_reason, any_protected
+        reachable: list[dict[str, Any]] = []
+        for c in cands:
+            ok, reason = _preflight_media_candidate(c, cookies=cookies, proxy=proxy, timeout=min(timeout, 8.0))
+            if ok:
+                reachable.append(c)
+            else:
+                any_protected = True
+                if not protected_reason and reason:
+                    protected_reason = reason
+        return reachable
+
+    reachable_videos = _filter_reachable(video_cands) if video_cands else []
+    if reachable_videos:
+        plat = "hls" if reachable_videos[0]["streamType"] == "hls" else "html5"
         return {
             "url": cleaned,
             "finalUrl": final_url,
             "kind": "video",
             "title": title,
             "platform": plat,
-            "mime": video_cands[0].get("mime") or "video/mp4",
-            "candidates": video_cands,
-            "videoProbe": _build_simple_video_probe(final_url, title, video_cands, poster=poster, platform=plat),
-            "canHostLocally": True,
-            "reason": f"已在页面中探测到 {len(video_cands)} 个视频源",
+            "mime": reachable_videos[0].get("mime") or "video/mp4",
+            "candidates": reachable_videos,
+            "videoProbe": _build_simple_video_probe(final_url, title, reachable_videos, poster=poster, platform=plat),
+            "canHostLocally": True if (plat != "hls" or has_ffmpeg()) else False,
+            "reason": f"已在页面中探测到 {len(reachable_videos)} 个可用视频源",
         }
 
-    if audio_cands:
+    reachable_audios = _filter_reachable(audio_cands) if audio_cands else []
+    if reachable_audios:
         return {
             "url": cleaned,
             "finalUrl": final_url,
             "kind": "audio",
             "title": title,
             "platform": "html5",
-            "mime": audio_cands[0].get("mime") or "audio/mpeg",
-            "candidates": audio_cands,
+            "mime": reachable_audios[0].get("mime") or "audio/mpeg",
+            "candidates": reachable_audios,
             "videoProbe": None,
             "canHostLocally": True,
-            "reason": f"已在页面中探测到 {len(audio_cands)} 个音频源",
+            "reason": f"已在页面中探测到 {len(reachable_audios)} 个可用音频源",
         }
 
-    # Tier 3: Playwright dynamic network sniffing (only when static HTML had little text / SPA shell)
-    if allow_browser_sniff and plain_len < 300:
+    # Tier 3: Playwright dynamic network sniffing (sparse text OR page media signals)
+    if allow_browser_sniff and (plain_len < 300 or has_media_signals):
         sn_title, sn_final, sniffed = _sniff_media_with_playwright(final_url, proxy=proxy)
         if sn_title and title == cleaned:
             title = sn_title
         if sniffed:
-            first_kind = sniffed[0]["kind"]
-            plat = "hls" if sniffed[0]["streamType"] == "hls" else "html5"
-            return {
-                "url": cleaned,
-                "finalUrl": sn_final or final_url,
-                "kind": first_kind,
-                "title": title,
-                "platform": plat,
-                "mime": sniffed[0].get("mime") or ("video/mp4" if first_kind == "video" else "audio/mpeg"),
-                "candidates": sniffed,
-                "videoProbe": _build_simple_video_probe(sn_final or final_url, title, [c for c in sniffed if c["kind"] == "video"], platform=plat)
-                if first_kind == "video" else None,
-                "canHostLocally": True,
-                "reason": f"通过无头浏览器网络嗅探发现 {len(sniffed)} 个媒体流",
-            }
+            reachable_sniffed = _filter_reachable(sniffed)
+            if reachable_sniffed:
+                first_kind = reachable_sniffed[0]["kind"]
+                plat = "hls" if reachable_sniffed[0]["streamType"] == "hls" else "html5"
+                return {
+                    "url": cleaned,
+                    "finalUrl": sn_final or final_url,
+                    "kind": first_kind,
+                    "title": title,
+                    "platform": plat,
+                    "mime": reachable_sniffed[0].get("mime") or ("video/mp4" if first_kind == "video" else "audio/mpeg"),
+                    "candidates": reachable_sniffed,
+                    "videoProbe": _build_simple_video_probe(sn_final or final_url, title, [c for c in reachable_sniffed if c["kind"] == "video"], platform=plat)
+                    if first_kind == "video" else None,
+                    "canHostLocally": True if (plat != "hls" or has_ffmpeg()) else False,
+                    "reason": f"通过无头浏览器网络嗅探发现 {len(reachable_sniffed)} 个可用媒体流",
+                }
+
+    # Tier 4: Optional yt-dlp universal fallback (PC only, gracefully skipped when unavailable)
+    if allow_ytdlp and (has_media_signals or any_protected or plain_len < 300) and has_yt_dlp():
+        ytdlp_res = _probe_with_yt_dlp(final_url, proxy=proxy, timeout=min(timeout, 20.0))
+        if ytdlp_res is not None:
+            return ytdlp_res
+
+    if any_protected or player_iframes:
+        embed_url = player_iframes[0]["url"] if player_iframes else final_url
+        return {
+            "url": cleaned,
+            "finalUrl": final_url,
+            "kind": "article",
+            "title": title,
+            "platform": "web",
+            "mime": page_ct.split(";", 1)[0].strip().lower() or "text/html",
+            "candidates": [],
+            "videoProbe": None,
+            "canHostLocally": False,
+            "protectedMedia": True,
+            "embedUrl": embed_url,
+            "reason": protected_reason or PROTECTED_MEDIA_REASON,
+        }
 
     return {
         "url": cleaned,
@@ -568,12 +1138,34 @@ def inspect_media_url(
     }
 
 
-def _download_hls_to_mp4(url: str, dest: Path, *, referer: str = "", proxy: str = "", timeout: int = 300) -> None:
+def _download_hls_to_mp4(
+    url: str,
+    dest: Path,
+    *,
+    referer: str = "",
+    extra_headers: dict[str, str] | None = None,
+    proxy: str = "",
+    timeout: int = 300,
+) -> None:
     if not has_ffmpeg():
         raise AssetUploadError("本地未检测到 ffmpeg，无法离线封装 HLS (.m3u8) 视频流", status=422)
+    # Check playlist encryption before invoking ffmpeg; never bypass DRM/encryption
+    try:
+        raw_pl, _ = _http_get_bytes(url, referer=referer, extra_headers=extra_headers, proxy=proxy, timeout=15.0, max_bytes=1024 * 1024)
+        if raw_pl and _HLS_ENCRYPTED_KEY_RE.search(raw_pl.decode("utf-8", "replace")):
+            raise AssetUploadError("该视频流已加密（受站点保护），暂无法离线保存", status=403)
+    except AssetUploadError:
+        raise
+    except Exception:
+        pass
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    hdr_lines: list[str] = []
+    ua = (extra_headers or {}).get("User-Agent") or (extra_headers or {}).get("user-agent") or USER_AGENT
+    hdr_lines.append(f"User-Agent: {ua}")
     if referer:
-        cmd.extend(["-headers", f"Referer: {referer}\r\nUser-Agent: {USER_AGENT}\r\n"])
+        hdr_lines.append(f"Referer: {referer}")
+    if hdr_lines:
+        cmd.extend(["-headers", "\r\n".join(hdr_lines) + "\r\n"])
     if proxy:
         cmd.extend(["-http_proxy", proxy])
     cmd.extend(["-i", url, "-c", "copy", "-bsf:a", "aac_adtstoasc", str(dest)])
@@ -600,12 +1192,15 @@ def fetch_remote_media(
     kind = info.get("kind")
     candidates = info.get("candidates") or []
     if kind not in ("image", "audio", "video") or not candidates:
+        if info.get("protectedMedia"):
+            raise AssetUploadError(str(info.get("reason") or PROTECTED_MEDIA_REASON), status=403)
         raise AssetUploadError("该链接未识别出可托管的图片、音频或视频流", status=422)
 
     chosen = candidates[0]
     media_url = str(chosen.get("url") or cleaned)
     stream_type = str(chosen.get("streamType") or "direct")
     eff_referer = referer or str(chosen.get("referer") or info.get("finalUrl") or cleaned)
+    cand_headers = dict(chosen.get("headers") or {})
     title = str(info.get("title") or _url_filename(media_url, "media"))
 
     if stream_type == "bilibili":
@@ -613,9 +1208,15 @@ def fetch_remote_media(
 
     with tempfile.TemporaryDirectory(prefix="ll-fetch-media-") as tmpdir:
         tmp_path = Path(tmpdir)
-        if stream_type == "hls":
+        if stream_type == "ytdlp":
+            out_file = tmp_path / "ytdlp.mp4"
+            _download_with_yt_dlp(media_url, out_file, format_id=str(chosen.get("formatId") or ""), proxy=proxy)
+            data = out_file.read_bytes()
+            filename = f"{Path(title).stem or 'video'}.mp4"
+            mime = "video/mp4"
+        elif stream_type == "hls":
             out_file = tmp_path / "stream.mp4"
-            _download_hls_to_mp4(media_url, out_file, referer=eff_referer, proxy=proxy)
+            _download_hls_to_mp4(media_url, out_file, referer=eff_referer, extra_headers=cand_headers, proxy=proxy)
             data = out_file.read_bytes()
             filename = f"{Path(title).stem or 'video'}.mp4"
             mime = "video/mp4"
@@ -625,6 +1226,7 @@ def fetch_remote_media(
             data, resp_ct = _http_get_bytes(
                 media_url,
                 referer=eff_referer,
+                extra_headers=cand_headers,
                 proxy=proxy,
                 timeout=timeout,
                 max_bytes=max_bytes,
@@ -742,19 +1344,28 @@ class GenericMediaImporter:
         kind = info.get("kind")
         candidates = info.get("candidates") or []
         if kind not in ("image", "audio", "video") or not candidates:
+            if info.get("protectedMedia"):
+                raise ValueError(str(info.get("reason") or PROTECTED_MEDIA_REASON))
             raise ValueError("未在该链接中检测到可下载的视频、音频或图片")
 
         chosen = candidates[0]
+        wanted_qn = (self.source.videoQuality or "").strip()
+        if wanted_qn:
+            for cand in candidates:
+                if str(cand.get("qn") or "") == wanted_qn:
+                    chosen = cand
+                    break
         media_url = str(chosen.get("url") or url)
         stream_type = str(chosen.get("streamType") or "direct")
         referer = str(chosen.get("referer") or info.get("finalUrl") or url)
+        cand_headers = dict(chosen.get("headers") or {})
         title = self.source.name.strip() or str(info.get("title") or _url_filename(media_url, "媒体资源"))
 
         self._check_cancelled()
         self._set_status("running", f"正在下载{'视频' if kind == 'video' else '音频' if kind == 'audio' else '图片'}到本地…", 35)
 
         ext = str(chosen.get("ext") or Path(urllib.parse.urlsplit(media_url).path).suffix.lower() or "")
-        if stream_type == "hls" or not ext:
+        if stream_type in ("hls", "ytdlp") or not ext:
             ext = ".mp4" if kind == "video" else ".mp3" if kind == "audio" else ".png"
 
         assets_dir = self.folder / "assets"
@@ -766,8 +1377,21 @@ class GenericMediaImporter:
 
         with tempfile.TemporaryDirectory(prefix="ll-media-import-") as tmpdir:
             tmp_file = Path(tmpdir) / asset_name
-            if stream_type == "hls":
-                _download_hls_to_mp4(media_url, tmp_file, referer=referer, proxy=self.source.proxy)
+            if stream_type == "ytdlp":
+                _download_with_yt_dlp(
+                    media_url,
+                    tmp_file,
+                    format_id=str(chosen.get("formatId") or ""),
+                    proxy=self.source.proxy,
+                )
+            elif stream_type == "hls":
+                _download_hls_to_mp4(
+                    media_url,
+                    tmp_file,
+                    referer=referer,
+                    extra_headers=cand_headers,
+                    proxy=self.source.proxy,
+                )
             else:
                 _stream_download(
                     media_url,
@@ -777,6 +1401,7 @@ class GenericMediaImporter:
                     proxy=self.source.proxy,
                     cancel_event=self.cancel_event,
                     timeout=float(self.source.timeout or 25),
+                    extra_headers=cand_headers,
                 )
             self._check_cancelled()
             publish_file(asset_path, tmp_file)
