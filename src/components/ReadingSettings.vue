@@ -10,6 +10,8 @@ import {
 import { clearDictionaryLookupCache } from '../lib/dictionary'
 import { useToast } from '../composables/useToast'
 import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
+import { useMagneticIndicator } from '../composables/useMagneticIndicator'
+import { triggerHaptic } from '../lib/haptics'
 import type {
   CodeFontMode,
   DictionaryAccent,
@@ -38,13 +40,41 @@ const emit = defineEmits<{ reset: []; 'open-change': [open: boolean] }>()
 
 const open = ref(false)
 const root = ref<HTMLElement>()
+const panelRef = ref<HTMLElement>()
+const leadingSegRef = ref<HTMLElement>()
 const localMode = isLocalBackend()
 const { showToast } = useToast()
 const offlineDictStatus = ref<OfflineDictionaryStatus | null>(null)
 const offlineDictBusy = ref(false)
-const { isMobileViewport, sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
+const {
+  isMobileViewport,
+  sheetDragStyle,
+  backdropStyle,
+  onHandlePointerDown,
+  onBodyPointerDown,
+  resetSnap,
+} = useBottomSheetDrag({
   onClose: () => { open.value = false },
+  snapPoints: ['half', 'full'],
+  initialSnap: 'full',
+  scrollEl: panelRef,
 })
+useMagneticIndicator(leadingSegRef, { watchSource: () => [lineHeight.value, open.value] })
+
+const CORE_CLASSIC_THEMES = new Set<ThemeMode>(['light', 'paper', 'dark', 'midnight'])
+const moreThemesExpanded = ref(false)
+const visibleClassicThemes = computed(() => {
+  if (!isMobileViewport.value || moreThemesExpanded.value || (!CORE_CLASSIC_THEMES.has(theme.value) && themes.some(t => t.value === theme.value))) {
+    return themes
+  }
+  return themes.filter(t => CORE_CLASSIC_THEMES.has(t.value))
+})
+const hiddenClassicCount = computed(() => Math.max(0, themes.length - visibleClassicThemes.value.length))
+
+function selectTheme(next: ThemeMode) {
+  theme.value = next
+  triggerHaptic('selection')
+}
 
 function openPanel() { open.value = true }
 function closePanel() { open.value = false }
@@ -63,7 +93,10 @@ async function refreshOfflineDict() {
 
 watch(open, isOpen => {
   emit('open-change', isOpen)
-  if (isOpen && localMode) void refreshOfflineDict()
+  if (isOpen) {
+    resetSnap()
+    if (localMode) void refreshOfflineDict()
+  }
 })
 
 async function handleImportOfflineDict() {
@@ -272,14 +305,16 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
     </button>
 
     <Teleport to="body" :disabled="!isMobileViewport">
-      <div v-if="open" class="mobile-sheet-backdrop" @click="open = false" />
+      <div v-if="open" class="mobile-sheet-backdrop" :style="backdropStyle" @click="open = false" />
 
       <div
         v-if="open"
+        ref="panelRef"
         class="settings-panel"
         :style="sheetDragStyle"
         role="dialog"
         aria-label="阅读外观设置"
+        @pointerdown="onBodyPointerDown"
         @keydown.esc.stop="open = false"
       >
       <div class="mobile-sheet-grabber-wrap" @pointerdown="onHandlePointerDown">
@@ -302,7 +337,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
             :aria-label="t.label"
             :aria-pressed="theme === t.value"
             :title="`${t.label} · ${t.tagline}`"
-            @click="theme = t.value"
+            @click="selectTheme(t.value)"
           >
             <span
               class="koma-theme-preview"
@@ -332,10 +367,20 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
       <div class="settings-divider" aria-hidden="true" />
 
       <div class="settings-group">
-        <span class="settings-label">经典护眼主题</span>
+        <div class="settings-group-head">
+          <span class="settings-label">经典主题</span>
+          <button
+            v-if="isMobileViewport && (hiddenClassicCount > 0 || moreThemesExpanded)"
+            type="button"
+            class="settings-more-toggle"
+            @click="moreThemesExpanded = !moreThemesExpanded"
+          >
+            {{ hiddenClassicCount > 0 ? `更多主题 (${hiddenClassicCount})` : '收起' }}
+          </button>
+        </div>
         <div class="theme-grid" role="group" aria-label="阅读主题">
           <button
-            v-for="t in themes"
+            v-for="t in visibleClassicThemes"
             :key="t.value"
             type="button"
             class="theme-card"
@@ -343,7 +388,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
             :aria-label="t.label"
             :aria-pressed="theme === t.value"
             :title="`${t.label} · ${t.tagline}`"
-            @click="theme = t.value"
+            @click="selectTheme(t.value)"
           >
             <span
               class="theme-swatch"
@@ -424,8 +469,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
           </AppSelect>
         </label>
         <div class="settings-row">
-          <span class="settings-label">行距松紧</span>
-          <div class="segmented settings-leading-seg" role="group" aria-label="行距松紧">
+          <span class="settings-label">行距</span>
+          <div ref="leadingSegRef" class="segmented settings-leading-seg" role="group" aria-label="行距松紧">
             <button
               v-for="opt in leadingOptions"
               :key="opt.value"
@@ -465,10 +510,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
 
       <div class="settings-group settings-object-annotate" role="group" aria-label="对象批注">
         <label class="settings-switch-row">
-          <span class="settings-label-inline">
-            <span class="settings-label">对象批注</span>
-            <span class="settings-hint">悬停显示批注</span>
-          </span>
+          <span class="settings-label">对象批注</span>
           <input
             :checked="objectAnnotate.enabled"
             type="checkbox"
@@ -505,10 +547,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
 
       <div class="settings-group settings-dictionary" role="group" aria-label="英文查词">
         <label class="settings-switch-row">
-          <span class="settings-label-inline">
-            <span class="settings-label">英文查词</span>
-            <span class="settings-hint">划词显示词典卡</span>
-          </span>
+          <span class="settings-label">英文查词</span>
           <input
             :checked="dictionary.enabled"
             type="checkbox"

@@ -43,6 +43,16 @@ const uploadInput = ref<HTMLInputElement>()
 const uploading = ref(false)
 const uploadAccept = computed(() => acceptFromSources(props.convertSources ?? []))
 const canUpload = computed(() => !!props.uploadFiles && (props.convertSources?.length ?? 0) > 0)
+const localMode = isLocalBackend()
+const isMobileViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 768 : false)
+function syncMobileViewport() {
+  if (typeof window !== 'undefined') {
+    isMobileViewport.value = window.innerWidth <= 768
+  }
+}
+const selectedCustomGroup = computed(() =>
+  props.groups.find(g => g.id === selectedShelf.value) ?? null,
+)
 const activeSourceItem = computed(() => props.sources.find(s => s.id === props.activeId) ?? props.sources[0] ?? null)
 const kindBadgeLabels: Record<SourceConfig['kind'], string> = {
   book: '书籍',
@@ -579,6 +589,8 @@ function setContentRef(id: string, el: Element | ComponentPublicInstance | null)
 }
 
 onMounted(() => {
+  syncMobileViewport()
+  window.addEventListener('resize', syncMobileViewport)
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(entries => {
       for (const entry of entries) {
@@ -600,6 +612,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncMobileViewport)
   resizeObserver?.disconnect()
   resizeObserver = null
   contentEls.clear()
@@ -850,7 +863,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
         </button>
       </div>
 
-      <form v-if="creatingShelf" ref="createShelfFormRef" class="shelf-inline-form" @submit.prevent="submitCreateShelf">
+      <form v-if="!isMobileViewport && creatingShelf" ref="createShelfFormRef" class="shelf-inline-form shelf-inline-form-desktop" @submit.prevent="submitCreateShelf">
         <input
           ref="newShelfInput"
           v-model="newShelfName"
@@ -956,6 +969,88 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       </div>
     </aside>
 
+    <!-- Mobile-only full-width shelf management bar (create / rename / delete outside horizontal scroll strip) -->
+    <div
+      v-if="isMobileViewport && (creatingShelf || selectedCustomGroup)"
+      class="mobile-shelf-manage-bar"
+    >
+      <form v-if="creatingShelf" class="shelf-inline-form" @submit.prevent="submitCreateShelf">
+        <input
+          v-model="newShelfName"
+          type="text"
+          class="shelf-inline-input"
+          aria-label="新书架名称"
+          placeholder="输入新书架名称…"
+          maxlength="40"
+          @keydown.esc.stop="cancelCreateShelf"
+        />
+        <div class="shelf-inline-actions">
+          <button type="submit" class="btn-primary btn-xs" :disabled="savingShelf">创建</button>
+          <button type="button" class="btn-ghost btn-xs" @click="cancelCreateShelf">取消</button>
+        </div>
+      </form>
+
+      <template v-else-if="selectedCustomGroup">
+        <form
+          v-if="renamingShelfId === selectedCustomGroup.id"
+          class="shelf-inline-form"
+          @submit.prevent="submitRenameShelf(selectedCustomGroup)"
+        >
+          <input
+            v-model="renameShelfName"
+            type="text"
+            class="shelf-inline-input"
+            aria-label="重命名书架"
+            maxlength="40"
+            @keydown.esc.stop="cancelRenameShelf"
+          />
+          <div class="shelf-inline-actions">
+            <button type="submit" class="btn-primary btn-xs" :disabled="savingShelf">保存</button>
+            <button type="button" class="btn-ghost btn-xs" @click="cancelRenameShelf">取消</button>
+          </div>
+        </form>
+
+        <div v-else-if="deletingShelfId === selectedCustomGroup.id" class="shelf-delete-confirm">
+          <span class="shelf-delete-hint">删除「{{ selectedCustomGroup.name }}」？资料将归回未分组</span>
+          <div class="shelf-inline-actions">
+            <button
+              type="button"
+              class="btn-danger btn-xs"
+              :disabled="savingShelf"
+              @click="confirmDeleteShelf(selectedCustomGroup)"
+            >
+              确认删除
+            </button>
+            <button type="button" class="btn-ghost btn-xs" @click="deletingShelfId = null">取消</button>
+          </div>
+        </div>
+
+        <div v-else-if="renameGroup || deleteGroup" class="mobile-shelf-active-bar">
+          <span class="mobile-shelf-active-name">书架：{{ selectedCustomGroup.name }}</span>
+          <div class="mobile-shelf-active-actions">
+            <button
+              v-if="renameGroup"
+              type="button"
+              class="btn-ghost btn-xs"
+              @click="startRenameShelf(selectedCustomGroup)"
+            >
+              <AppIcon name="edit" :size="12" />
+              <span>重命名</span>
+            </button>
+            <button
+              v-if="deleteGroup"
+              type="button"
+              class="btn-ghost btn-xs is-danger"
+              @click="startDeleteShelf(selectedCustomGroup)"
+            >
+              <AppIcon name="trash" :size="12" />
+              <span>删除</span>
+            </button>
+          </div>
+        </div>
+      </template>
+    </div>
+
     <!-- Right fixed toolbar + scrolling fixed-height card grid -->
     <div class="source-main">
       <div class="source-toolbar">
@@ -1021,50 +1116,20 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       </div>
 
       <div ref="sourceScrollRef" class="source-scroll">
-        <!-- Mobile Koma Shelf Hero & Comic Panel Quick Actions (hidden on desktop) -->
-        <section v-if="!form && !search.trim() && selectedShelf === 'all'" class="koma-shelf-hero" aria-label="继续阅读与快捷入口">
-          <div v-if="activeSourceItem" class="koma-hero-card">
-            <div class="koma-hero-top">
-              <span class="koma-hero-badge">继续阅读</span>
-              <span class="koma-hero-kind">{{ kindBadgeLabels[activeSourceItem.kind] }}</span>
+        <!-- Mobile Compact Continue-Reading Strip (hidden on desktop) -->
+        <section v-if="!form && !search.trim() && selectedShelf === 'all' && activeSourceItem" class="koma-shelf-hero" aria-label="继续阅读">
+          <div class="koma-hero-card">
+            <div class="koma-hero-main">
+              <span class="koma-hero-badge">继续</span>
+              <strong class="koma-hero-title">{{ activeSourceItem.name }}</strong>
             </div>
-            <h3 class="koma-hero-title">{{ activeSourceItem.name }}</h3>
-            <p v-if="activeSourceItem.description" class="koma-hero-desc">{{ activeSourceItem.description }}</p>
-            <div class="koma-hero-foot">
-              <span class="koma-hero-meta">共 {{ sources.length }} 份资料 · 本地离线可读</span>
-              <button
-                type="button"
-                class="koma-hero-cta"
-                @click="emit('select', activeSourceItem.id)"
-              >
-                <span>进入阅读</span>
-                <AppIcon name="chevron-right" :size="14" />
-              </button>
-            </div>
-          </div>
-
-          <div class="koma-quick-panels" role="group" aria-label="快捷入口">
-            <button type="button" class="koma-panel-tile" @click="openSourceForm({ mode: 'new' })">
-              <span class="koma-panel-icon"><AppIcon name="plus" :size="15" /></span>
-              <span class="koma-panel-label">新建资料</span>
-            </button>
             <button
               type="button"
-              class="koma-panel-tile"
-              :disabled="uploading || restoring"
-              @click="canUpload ? uploadInput?.click() : backupInput?.click()"
+              class="koma-hero-cta"
+              @click="emit('select', activeSourceItem.id)"
             >
-              <span class="koma-panel-icon is-secondary"><AppIcon name="upload" :size="15" /></span>
-              <span class="koma-panel-label">{{ canUpload ? '导入文件' : '导入备份' }}</span>
-            </button>
-            <button
-              type="button"
-              class="koma-panel-tile"
-              :disabled="restoring || backingUp"
-              @click="backupInput?.click()"
-            >
-              <span class="koma-panel-icon is-warm"><AppIcon name="database" :size="15" /></span>
-              <span class="koma-panel-label">恢复知识包</span>
+              <span>阅读</span>
+              <AppIcon name="chevron-right" :size="13" />
             </button>
           </div>
         </section>
@@ -1118,9 +1183,10 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
                     v-if="isImported(s) && !isBusy(s.id)"
                     class="status-pill"
                     data-status="succeeded"
-                    title="已存为独立本地副本，防止重复导入覆盖笔记与便利贴"
+                    title="已存为本地副本"
                   >
-                    ✓ 本地副本
+                    <span class="status-pill-dot" aria-hidden="true" />
+                    <span class="status-pill-text">{{ localMode ? '离线' : '✓ 本地副本' }}</span>
                   </span>
                   <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
                 </div>
@@ -1160,7 +1226,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
                   :class="s.id === activeId ? 'btn-primary' : ''"
                   @click="form = null; emit('select', s.id)"
                 >
-                  {{ s.id === activeId ? '当前阅读中' : '切换阅读' }}
+                  {{ s.id === activeId ? (localMode ? '阅读中' : '当前阅读中') : (localMode ? '阅读' : '切换阅读') }}
                 </button>
                 <button
                   v-if="isBusy(s.id)"
@@ -1177,7 +1243,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
                   class="btn-sm"
                   @click="importSource(s.id)"
                 >
-                  {{ resumeTaskId(s.id) ? '继续导入' : '开始在线导入' }}
+                  {{ resumeTaskId(s.id) ? '继续导入' : (localMode ? '导入' : '开始在线导入') }}
                 </button>
               </div>
 

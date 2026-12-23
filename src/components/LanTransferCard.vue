@@ -252,57 +252,61 @@ onBeforeUnmount(() => {
 <template>
   <div class="storage-card lan-transfer-card" data-testid="mobile-lan-transfer-card">
     <div class="storage-card-header">
-      <span class="storage-card-title">电脑局域网快传（双向互导）</span>
+      <span class="storage-card-title">局域网快传</span>
       <span class="storage-mode-pill" :data-mode="connected ? 'directory' : 'browser'">
-        {{ connected ? `已连接 · ${pingInfo?.host || '电脑'}` : '未连接' }}
+        {{ connected ? `已连 ${pingInfo?.host || '电脑'}` : '未连接' }}
       </span>
     </div>
 
     <p class="storage-export-desc">
-      在电脑端「资料管理 → 存储与路径」开启局域网快传后，输入地址与 6 位配对码即可在同一 Wi-Fi 下高速互传资料与离线词典（不经过云端）。
+      同 Wi-Fi 免流量互传资料与词典
     </p>
 
     <div class="lan-connect-form">
-      <input
-        v-model="urlInput"
-        type="url"
-        class="storage-export-input"
-        aria-label="电脑局域网地址"
-        placeholder="http://192.168.x.x:8788"
-        :disabled="connecting || Boolean(busyAction)"
-        data-testid="lan-url-input"
-      />
-      <input
-        v-model="pairCodeInput"
-        type="text"
-        inputmode="numeric"
-        maxlength="6"
-        class="storage-export-input lan-code-input"
-        aria-label="6 位配对码"
-        placeholder="6 位配对码"
-        :disabled="connecting || Boolean(busyAction)"
-        data-testid="lan-code-input"
-        @keydown.enter.prevent="handleConnect"
-      />
-      <button
-        type="button"
-        class="btn-primary btn-sm"
-        :disabled="connecting || Boolean(busyAction)"
-        data-testid="lan-connect-btn"
-        @click="handleConnect"
-      >
-        {{ connecting ? '连接中…' : (connected ? '重新连接' : '连接电脑') }}
-      </button>
-      <button
-        v-if="connected || urlInput"
-        type="button"
-        class="btn-sm"
-        :disabled="connecting || Boolean(busyAction)"
-        data-testid="lan-disconnect-btn"
-        @click="handleDisconnect(true)"
-      >
-        断开并清除
-      </button>
+      <div class="lan-connect-inputs">
+        <input
+          v-model="urlInput"
+          type="url"
+          class="storage-export-input"
+          aria-label="电脑局域网地址"
+          placeholder="http://192.168.x.x:8788"
+          :disabled="connecting || Boolean(busyAction)"
+          data-testid="lan-url-input"
+        />
+        <input
+          v-model="pairCodeInput"
+          type="text"
+          inputmode="numeric"
+          maxlength="6"
+          class="storage-export-input lan-code-input"
+          aria-label="6 位配对码"
+          placeholder="6 位配对码"
+          :disabled="connecting || Boolean(busyAction)"
+          data-testid="lan-code-input"
+          @keydown.enter.prevent="handleConnect"
+        />
+      </div>
+      <div class="lan-connect-actions">
+        <button
+          type="button"
+          class="btn-primary btn-sm"
+          :disabled="connecting || Boolean(busyAction)"
+          data-testid="lan-connect-btn"
+          @click="handleConnect"
+        >
+          {{ connecting ? '连接中…' : (connected ? '重连' : '连接电脑') }}
+        </button>
+        <button
+          v-if="connected || urlInput"
+          type="button"
+          class="btn-sm"
+          :disabled="connecting || Boolean(busyAction)"
+          data-testid="lan-disconnect-btn"
+          @click="handleDisconnect(true)"
+        >
+          断开
+        </button>
+      </div>
     </div>
 
     <!-- Active transfer progress -->

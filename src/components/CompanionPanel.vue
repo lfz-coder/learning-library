@@ -6,6 +6,7 @@ import type { AnchorStatus } from '../lib/selectionAnchor'
 import { NOTE_COLORS, noteStyleLabel } from '../lib/noteMeta'
 import { useConfirm } from '../composables/useConfirm'
 import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
+import { useMagneticIndicator } from '../composables/useMagneticIndicator'
 import FormulaTools from './FormulaTools.vue'
 import LearningPlanCard from './LearningPlanCard.vue'
 import NoteBody from './NoteBody.vue'
@@ -69,9 +70,24 @@ const emit = defineEmits<{
 
 const { confirm } = useConfirm()
 const bodyEl = ref<HTMLElement>()
-const { sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
+const tabsRef = ref<HTMLElement>()
+const scopeSegRef = ref<HTMLElement>()
+const kindSegRef = ref<HTMLElement>()
+const mobileFiltersOpen = ref(false)
+const {
+  isMobileViewport,
+  sheetDragStyle,
+  onHandlePointerDown,
+  onBodyPointerDown,
+} = useBottomSheetDrag({
   onClose: () => emit('close'),
+  snapPoints: ['half', 'full'],
+  initialSnap: 'full',
+  scrollEl: bodyEl,
 })
+useMagneticIndicator(tabsRef, { watchSource: () => props.activeTab })
+useMagneticIndicator(scopeSegRef, { watchSource: () => [props.annotationScope, props.activeTab] })
+useMagneticIndicator(kindSegRef, { watchSource: () => [props.annotationKind, props.activeTab, props.stickyCount, props.highlightCount] })
 
 const availableTags = computed(() => {
   const counts = new Map<string, number>()
@@ -141,7 +157,7 @@ async function clearNote() {
     <div class="mobile-sheet-grabber-wrap" @pointerdown="onHandlePointerDown">
       <span class="mobile-sheet-grabber" aria-hidden="true" />
     </div>
-    <div class="companion-tabs" role="tablist" aria-label="伴侣面板切换" @pointerdown="onHandlePointerDown">
+    <div ref="tabsRef" class="companion-tabs" role="tablist" aria-label="伴侣面板切换" @pointerdown="onHandlePointerDown">
       <button
         type="button"
         role="tab"
@@ -178,7 +194,7 @@ async function clearNote() {
       </button>
     </div>
 
-    <div ref="bodyEl" class="companion-body">
+    <div ref="bodyEl" class="companion-body" @pointerdown="onBodyPointerDown">
       <template v-if="!page">
         <p class="companion-empty">选择章节后，可在此查看文内大纲、记录学习笔记和管理标注。</p>
       </template>
@@ -245,7 +261,7 @@ async function clearNote() {
       <!-- Tab 3: Annotations -->
       <template v-else>
         <div class="annotation-scope-row">
-          <div class="segmented" role="group" aria-label="标注范围切换" style="grid-template-columns: repeat(2, 1fr); flex: 1">
+          <div ref="scopeSegRef" class="segmented" role="group" aria-label="标注范围切换" style="grid-template-columns: repeat(2, 1fr); flex: 1">
             <button
               type="button"
               :class="{ active: annotationScope === 'page' }"
@@ -263,13 +279,25 @@ async function clearNote() {
               全书
             </button>
           </div>
+          <button
+            v-if="isMobileViewport && notes.length"
+            type="button"
+            class="btn-ghost btn-sm annotation-filter-toggle"
+            :class="{ active: mobileFiltersOpen || hasActiveFilters }"
+            :aria-expanded="mobileFiltersOpen"
+            @click="mobileFiltersOpen = !mobileFiltersOpen"
+          >
+            <AppIcon name="search" :size="13" />
+            <span>筛选</span>
+            <span v-if="hasActiveFilters" class="annotation-filter-dot" aria-hidden="true" />
+          </button>
           <button type="button" class="btn-ghost btn-sm" :disabled="!notes.length" @click="emit('download-notes')">
             <AppIcon name="download" :size="13" />
             <span>导出</span>
           </button>
         </div>
 
-        <div class="segmented annotation-kind-segmented" role="group" aria-label="标注类型筛选">
+        <div ref="kindSegRef" class="segmented annotation-kind-segmented" role="group" aria-label="标注类型筛选">
           <button
             type="button"
             :class="{ active: annotationKind === 'sticky' }"
@@ -296,104 +324,104 @@ async function clearNote() {
           </button>
         </div>
 
-        <div class="card-head" style="margin-top: -2px">
-          <span style="font-size: 12px; color: var(--muted)">
-            {{ summaryLabel }}
-          </span>
-          <button
-            v-if="hasActiveFilters"
-            type="button"
-            class="btn-ghost btn-sm"
-            style="padding: 1px 6px; font-size: 11.5px"
-            @click="
-              emit('update:annotationColor', '');
-              emit('update:annotationTag', '');
-              emit('update:annotationQuery', '');
-              emit('update:filterCurrentVariant', false)
-            "
-          >
-            重置筛选
-          </button>
-        </div>
+        <div v-if="!isMobileViewport || mobileFiltersOpen || hasActiveFilters" class="annotation-filters-drawer">
+          <div class="card-head" style="margin-top: -2px">
+            <span style="font-size: 12px; color: var(--muted)">
+              {{ summaryLabel }}
+            </span>
+            <button
+              v-if="hasActiveFilters"
+              type="button"
+              class="btn-ghost btn-sm"
+              style="padding: 1px 6px; font-size: 11.5px"
+              @click="
+                emit('update:annotationColor', '');
+                emit('update:annotationTag', '');
+                emit('update:annotationQuery', '');
+                emit('update:filterCurrentVariant', false)
+              "
+            >
+              重置筛选
+            </button>
+          </div>
 
-        <div v-if="notes.length" class="annotation-color-filter" role="group" aria-label="按颜色筛选标注">
-          <button
-            type="button"
-            class="color-filter-all"
-            :class="{ active: !annotationColor }"
-            :aria-pressed="!annotationColor"
-            @click="emit('update:annotationColor', '')"
-          >
-            全部
-          </button>
-          <button
-            v-for="c in NOTE_COLORS"
-            :key="c.id"
-            type="button"
-            class="hl-swatch-btn"
-            :data-color="c.id"
-            :class="{ active: annotationColor === c.id }"
-            :aria-pressed="annotationColor === c.id"
-            :aria-label="`筛选${c.label}`"
-            :title="`${c.label} · ${c.hint}`"
-            @click="emit('update:annotationColor', annotationColor === c.id ? '' : c.id)"
-          />
-        </div>
-
-        <div v-if="availableTags.length" class="annotation-tag-filter" role="group" aria-label="按标签筛选标注">
-          <button
-            v-for="item in availableTags"
-            :key="item.tag"
-            type="button"
-            class="tag-chip"
-            :class="{ active: annotationTag === item.tag }"
-            :aria-pressed="annotationTag === item.tag"
-            @click="emit('update:annotationTag', annotationTag === item.tag ? '' : item.tag)"
-          >
-            #{{ item.tag }}
-            <span class="tag-chip-count">{{ item.count }}</span>
-          </button>
-        </div>
-
-        <div
-          v-if="annotationScope === 'page' && notes.length && (variantOptions?.length ?? 0) > 1 && activeVariant"
-          class="annotation-filter-row"
-        >
-          <div class="segmented" role="group" aria-label="按版本筛选便利贴" style="grid-template-columns: repeat(2, 1fr); width: 100%">
+          <div v-if="notes.length" class="annotation-color-filter" role="group" aria-label="按颜色筛选标注">
             <button
               type="button"
-              :class="{ active: !filterCurrentVariant }"
-              :aria-pressed="!filterCurrentVariant"
-              @click="emit('update:filterCurrentVariant', false)"
+              class="color-filter-all"
+              :class="{ active: !annotationColor }"
+              :aria-pressed="!annotationColor"
+              @click="emit('update:annotationColor', '')"
             >
-              全部 ({{ notes.length }})
+              全部
             </button>
             <button
+              v-for="c in NOTE_COLORS"
+              :key="c.id"
               type="button"
-              :class="{ active: filterCurrentVariant }"
-              :aria-pressed="filterCurrentVariant"
-              @click="emit('update:filterCurrentVariant', true)"
+              class="hl-swatch-btn"
+              :data-color="c.id"
+              :class="{ active: annotationColor === c.id }"
+              :aria-pressed="annotationColor === c.id"
+              :aria-label="`筛选${c.label}`"
+              :title="`${c.label} · ${c.hint}`"
+              @click="emit('update:annotationColor', annotationColor === c.id ? '' : c.id)"
+            />
+          </div>
+
+          <div v-if="availableTags.length" class="annotation-tag-filter" role="group" aria-label="按标签筛选标注">
+            <button
+              v-for="item in availableTags"
+              :key="item.tag"
+              type="button"
+              class="tag-chip"
+              :class="{ active: annotationTag === item.tag }"
+              :aria-pressed="annotationTag === item.tag"
+              @click="emit('update:annotationTag', annotationTag === item.tag ? '' : item.tag)"
             >
-              仅 {{ activeVariant }}
+              #{{ item.tag }}
+              <span class="tag-chip-count">{{ item.count }}</span>
             </button>
+          </div>
+
+          <div
+            v-if="annotationScope === 'page' && notes.length && (variantOptions?.length ?? 0) > 1 && activeVariant"
+            class="annotation-filter-row"
+          >
+            <div class="segmented" role="group" aria-label="按版本筛选便利贴" style="grid-template-columns: repeat(2, 1fr); width: 100%">
+              <button
+                type="button"
+                :class="{ active: !filterCurrentVariant }"
+                :aria-pressed="!filterCurrentVariant"
+                @click="emit('update:filterCurrentVariant', false)"
+              >
+                全部 ({{ notes.length }})
+              </button>
+              <button
+                type="button"
+                :class="{ active: filterCurrentVariant }"
+                :aria-pressed="filterCurrentVariant"
+                @click="emit('update:filterCurrentVariant', true)"
+              >
+                仅 {{ activeVariant }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="notes.length" class="search-box">
+            <AppIcon name="search" :size="13" />
+            <input
+              :value="annotationQuery"
+              type="search"
+              :aria-label="annotationScope === 'page' ? '搜索本页便利贴' : '搜索全书便利贴'"
+              :placeholder="annotationScope === 'page' ? '搜索选文、标签或笔记' : '搜索全书选文或标签'"
+              @input="emit('update:annotationQuery', ($event.target as HTMLInputElement).value)"
+            />
           </div>
         </div>
 
-        <div v-if="notes.length" class="search-box">
-          <AppIcon name="search" :size="13" />
-          <input
-            :value="annotationQuery"
-            type="search"
-            :aria-label="annotationScope === 'page' ? '搜索本页便利贴' : '搜索全书便利贴'"
-            :placeholder="annotationScope === 'page' ? '搜索选文、标签或笔记内容' : '搜索全书章节、选文或标签'"
-            @input="emit('update:annotationQuery', ($event.target as HTMLInputElement).value)"
-          />
-        </div>
-
         <p v-if="!notes.length" class="companion-empty">
-          {{ annotationScope === 'source'
-            ? '当前资料源还没有任何高亮或便利贴。划选正文即可一键高亮或写便利贴。'
-            : '划选正文文字后点选颜色圆点即可直接高亮，或点击「写便利贴」边读边记。' }}
+          划选正文即可高亮或写便利贴
         </p>
         <p v-else-if="notes.length && !filteredNotes.length" class="companion-empty">
           <template v-if="!hasActiveFilters && annotationKind === 'sticky' && highlightCount">

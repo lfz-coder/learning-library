@@ -23,9 +23,23 @@ import AppIcon from './AppIcon.vue'
 import AppUpdateCard from './AppUpdateCard.vue'
 import LanTransferCard from './LanTransferCard.vue'
 
-defineProps<{
-  sources?: SourceConfig[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    sources?: SourceConfig[]
+    section?: 'all' | 'sync' | 'storage'
+  }>(),
+  {
+    section: 'all',
+  },
+)
+
+const showStorageBlock = computed(() => !localMode || props.section === 'all' || props.section === 'storage')
+const showSyncBlock = computed(() => !localMode || props.section === 'all' || props.section === 'sync')
+const totalLocalBytes = computed(() => {
+  const a = storageInfo.value?.dataDir.sizeBytes ?? 0
+  const b = storageInfo.value?.contentDir.sizeBytes ?? 0
+  return a + b
+})
 
 const emit = defineEmits<{
   restored: []
@@ -302,11 +316,11 @@ async function handleResetToBrowser() {
 
 <template>
   <section class="trash-section storage-paths-section" aria-label="存储与路径">
-    <div class="storage-paths-head">
+    <div v-if="!localMode" class="storage-paths-head">
       <div>
         <h3>存储与路径</h3>
         <p class="storage-paths-subtitle">
-          查看当前知识库本地数据目录，并配置文档与笔记的默认导出位置。
+          本地数据目录与默认导出位置
         </p>
       </div>
       <button
@@ -322,8 +336,75 @@ async function handleResetToBrowser() {
 
     <p v-if="loadError && !storageInfo" role="alert" class="task-error">{{ loadError }}</p>
 
-    <!-- 1. Read-only Data & Content Directories -->
-    <div class="storage-card">
+    <!-- 1A. Mobile Compact Storage Summary + Collapsible Paths -->
+    <div v-if="localMode && showStorageBlock" class="storage-card storage-compact-card">
+      <div class="storage-card-header">
+        <span class="storage-card-title">本地存储</span>
+        <div class="storage-compact-meta">
+          <span class="storage-size">{{ formatBytes(totalLocalBytes) }}</span>
+          <button
+            type="button"
+            class="btn-sm"
+            :disabled="loading"
+            @click="refresh(true)"
+          >
+            <AppIcon name="refresh" :size="12" />
+            <span>{{ loading ? '刷新中' : '刷新' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <details class="storage-paths-details">
+        <summary>查看路径</summary>
+        <div class="storage-path-list" style="margin-top: 8px">
+          <div class="storage-path-row" data-storage-row="dataDir">
+            <div class="storage-path-main">
+              <div class="storage-path-label-line">
+                <AppIcon name="database" :size="13" />
+                <strong>数据库</strong>
+                <span class="storage-size">{{ formatBytes(storageInfo?.dataDir.sizeBytes) }}</span>
+              </div>
+              <code class="storage-path-code" :title="storageInfo?.dataDir.path || ''">
+                {{ storageInfo?.dataDir.path || '读取中…' }}
+              </code>
+            </div>
+            <button
+              type="button"
+              class="btn-sm"
+              :disabled="!storageInfo?.dataDir.path"
+              @click="copyPath('dataDir', storageInfo?.dataDir.path)"
+            >
+              <AppIcon :name="copiedKey === 'dataDir' ? 'check' : 'copy'" :size="12" />
+              <span>{{ copiedKey === 'dataDir' ? '已复制' : '复制' }}</span>
+            </button>
+          </div>
+          <div class="storage-path-row" data-storage-row="contentDir">
+            <div class="storage-path-main">
+              <div class="storage-path-label-line">
+                <AppIcon name="folder" :size="13" />
+                <strong>离线内容</strong>
+                <span class="storage-size">{{ formatBytes(storageInfo?.contentDir.sizeBytes) }}</span>
+              </div>
+              <code class="storage-path-code" :title="storageInfo?.contentDir.path || ''">
+                {{ storageInfo?.contentDir.path || '读取中…' }}
+              </code>
+            </div>
+            <button
+              type="button"
+              class="btn-sm"
+              :disabled="!storageInfo?.contentDir.path"
+              @click="copyPath('contentDir', storageInfo?.contentDir.path)"
+            >
+              <AppIcon :name="copiedKey === 'contentDir' ? 'check' : 'copy'" :size="12" />
+              <span>{{ copiedKey === 'contentDir' ? '已复制' : '复制' }}</span>
+            </button>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 1B. Desktop Read-only Data & Content Directories -->
+    <div v-if="!localMode" class="storage-card">
       <div class="storage-card-header">
         <span class="storage-card-title">数据文件路径（只读）</span>
       </div>
@@ -413,27 +494,17 @@ async function handleResetToBrowser() {
       </p>
     </div>
 
-    <!-- 2A. Android Mobile Storage & Native Share Info + On-Demand Offline Dictionary -->
+    <!-- 2A. Android Mobile On-Demand Offline Dictionary, LAN Transfer & App Update -->
     <template v-if="localMode">
-      <div class="storage-card">
+      <div v-if="showStorageBlock" class="storage-card" data-testid="offline-dictionary-card">
         <div class="storage-card-header">
-          <span class="storage-card-title">手机端导入与分享导出</span>
-          <span class="storage-mode-pill" data-mode="directory">原生分享面板</span>
-        </div>
-        <p class="storage-export-desc">
-          可直接从手机导入 .md / .txt / .epub / .docx / .pdf / .mp4 / .webm / .zip 文件；导出单章/整本 Markdown、离线包 ZIP、笔记与生词本时，将自动唤起 Android 系统分享面板（支持保存到下载目录、网盘或发送给电脑），临时缓存自动清理。
-        </p>
-      </div>
-
-      <div class="storage-card" data-testid="offline-dictionary-card">
-        <div class="storage-card-header">
-          <span class="storage-card-title">离线英文词典（按需挂载）</span>
+          <span class="storage-card-title">离线英文词典</span>
           <span class="storage-mode-pill" :data-mode="dictStatus?.available ? 'directory' : 'browser'">
-            {{ dictStatus?.available ? `已挂载 · ${dictStatus.entries.toLocaleString()} 词` : '未挂载' }}
+            {{ dictStatus?.available ? `${dictStatus.entries.toLocaleString()} 词` : '未挂载' }}
           </span>
         </div>
         <p class="storage-export-desc">
-          为保持安装包轻盈，词典库未打入 APK。可按需从手机选择本地 <code>ecdict.db</code> 挂载到只读 SQLite 引擎，阅读划词 100% 离线秒出释义；不需要时可一键移除释放空间。
+          按需挂载本地 ecdict.db，离线秒查释义
         </p>
         <div class="storage-export-footer">
           <div class="storage-export-secondary-actions">
@@ -444,7 +515,7 @@ async function handleResetToBrowser() {
               @click="handleImportDictionary"
             >
               <AppIcon name="upload" :size="13" />
-              <span>{{ dictBusy ? '处理中…' : (dictStatus?.available ? '更换词典文件' : '导入离线词典 (ecdict.db)') }}</span>
+              <span>{{ dictBusy ? '处理中…' : (dictStatus?.available ? '更换词典' : '导入词典') }}</span>
             </button>
             <button
               v-if="dictStatus?.available"
@@ -454,7 +525,7 @@ async function handleResetToBrowser() {
               @click="handleRemoveDictionary"
             >
               <AppIcon name="trash" :size="13" />
-              <span>移除词典（{{ formatBytes(dictStatus.sizeBytes) }}）</span>
+              <span>移除（{{ formatBytes(dictStatus.sizeBytes) }}）</span>
             </button>
           </div>
           <p
@@ -468,18 +539,21 @@ async function handleResetToBrowser() {
           </p>
         </div>
       </div>
-      <LanTransferCard
-        :sources="sources"
-        @synced="emit('restored')"
-        @dictionary-updated="refreshDictStatus"
-        @connection-change="mobileLanConn = $event"
-      />
 
-      <AppUpdateCard
-        :lan-connected="mobileLanConn.connected"
-        :lan-base-url="mobileLanConn.baseUrl"
-        :lan-pair-code="mobileLanConn.pairCode"
-      />
+      <template v-if="showSyncBlock">
+        <LanTransferCard
+          :sources="sources"
+          @synced="emit('restored')"
+          @dictionary-updated="refreshDictStatus"
+          @connection-change="mobileLanConn = $event"
+        />
+
+        <AppUpdateCard
+          :lan-connected="mobileLanConn.connected"
+          :lan-base-url="mobileLanConn.baseUrl"
+          :lan-pair-code="mobileLanConn.pairCode"
+        />
+      </template>
     </template>
 
     <!-- 2B. Desktop Configurable Default Export Directory & On-Demand LAN Transfer -->

@@ -7,6 +7,7 @@ import { cleanOrphanMedia as cleanOrphanMediaApi, scanOrphanMedia as scanOrphanM
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
+import { useMagneticIndicator } from '../composables/useMagneticIndicator'
 import SourceManager from './SourceManager.vue'
 import AdminPanel from './AdminPanel.vue'
 import McpSettingsPanel from './McpSettingsPanel.vue'
@@ -64,10 +65,18 @@ const { confirm } = useConfirm()
 const { showToast } = useToast()
 const dialog = ref<HTMLDialogElement>()
 const tab = ref<ManagerTab>('sources')
+const mobileMoreTab = ref<'sync' | 'storage'>('sync')
 const onlyActiveTasks = ref(false)
-const { sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
+const dialogOpen = ref(false)
+const tabListRef = ref<HTMLElement>()
+const moreSegRef = ref<HTMLElement>()
+const dialogBodyRef = ref<HTMLElement>()
+const { sheetDragStyle, onHandlePointerDown, onBodyPointerDown, resetSnap } = useBottomSheetDrag({
   onClose: () => close(),
+  scrollEl: dialogBodyRef,
 })
+useMagneticIndicator(tabListRef, { watchSource: () => [tab.value, dialogOpen.value] })
+useMagneticIndicator(moreSegRef, { watchSource: () => [mobileMoreTab.value, tab.value, dialogOpen.value] })
 
 // Orphan media scanner & safe cleanup (inside Trash tab, preserving 5-tab 0px height)
 const orphanScan = ref<OrphanMediaScanResult | null>(null)
@@ -156,6 +165,9 @@ function remainingDays(timestamp?: string): number {
 
 function countdownText(timestamp?: string): string {
   const days = remainingDays(timestamp)
+  if (localMode) {
+    return days <= 0 ? '即将清理' : `剩 ${days} 天`
+  }
   return days <= 0 ? '即将自动清理' : `剩余 ${days} 天自动清理`
 }
 
@@ -199,8 +211,6 @@ async function confirmEmptyTrash() {
 
 const localMode = isLocalBackend()
 const TAB_ORDER: ManagerTab[] = localMode ? ['sources', 'tasks', 'trash'] : ['sources', 'tasks', 'trash', 'diagnostics', 'mcp']
-const tabListRef = ref<HTMLElement>()
-const dialogBodyRef = ref<HTMLElement>()
 
 function selectTab(next: ManagerTab) {
   if (!TAB_ORDER.includes(next)) next = 'sources'
@@ -241,11 +251,19 @@ function uploadAndTrack(sourceId: string) {
 
 function open(initialTab: ManagerTab = 'sources') {
   selectTab(initialTab)
+  resetSnap()
+  dialogOpen.value = true
   if (dialog.value && !dialog.value.open) dialog.value.showModal()
 }
 
 function close() {
+  dialogOpen.value = false
   dialog.value?.close()
+}
+
+function onDialogClose() {
+  dialogOpen.value = false
+  emit('diagnostics-visible', false)
 }
 
 async function forgetTask(task: ImportTask) {
@@ -258,14 +276,14 @@ async function forgetTask(task: ImportTask) {
   if (ok) emit('remove-task', task.id)
 }
 
-defineExpose({ open, close })
+defineExpose({ open, close, isOpen: dialogOpen })
 </script>
 <template>
   <dialog
     ref="dialog"
     class="library-dialog"
     aria-label="资料管理"
-    @close="emit('diagnostics-visible', false)"
+    @close="onDialogClose"
     @click="($event.target === dialog) && close()"
   >
     <div class="dialog-shell" :style="sheetDragStyle">
@@ -290,7 +308,7 @@ defineExpose({ open, close })
           :tabindex="tab === 'sources' ? 0 : -1"
           @click="selectTab('sources')"
         >
-          <span class="dialog-tab-label">资料源</span>
+          <span class="dialog-tab-label">{{ localMode ? '资料' : '资料源' }}</span>
           <span class="dialog-tab-badge">{{ sources.length }}</span>
         </button>
         <button
@@ -302,7 +320,7 @@ defineExpose({ open, close })
           :tabindex="tab === 'tasks' ? 0 : -1"
           @click="selectTab('tasks')"
         >
-          <span class="dialog-tab-label">导入任务</span>
+          <span class="dialog-tab-label">{{ localMode ? '任务' : '导入任务' }}</span>
           <span class="dialog-tab-badge">{{ tasks.length }}</span>
           <span v-if="hasActiveTasks" class="live-dot" aria-hidden="true" />
         </button>
@@ -315,7 +333,7 @@ defineExpose({ open, close })
           :tabindex="tab === 'trash' ? 0 : -1"
           @click="selectTab('trash')"
         >
-          <span class="dialog-tab-label">{{ localMode ? '快传·更新·回收站' : '回收站' }}</span>
+          <span class="dialog-tab-label">{{ localMode ? '更多' : '回收站' }}</span>
           <span v-if="totalTrash" class="dialog-tab-badge">{{ totalTrash }}</span>
         </button>
         <button
@@ -344,7 +362,12 @@ defineExpose({ open, close })
         </button>
       </div>
 
-      <div ref="dialogBodyRef" class="dialog-body" :class="{ 'is-diagnostics': tab === 'diagnostics', 'is-sources': tab === 'sources' }">
+      <div
+        ref="dialogBodyRef"
+        class="dialog-body"
+        :class="{ 'is-diagnostics': tab === 'diagnostics', 'is-sources': tab === 'sources' }"
+        @pointerdown="onBodyPointerDown"
+      >
         <p v-if="error" role="alert">{{ error }}</p>
 
         <!-- Tab 1: Sources -->
@@ -440,10 +463,43 @@ defineExpose({ open, close })
           </div>
         </section>
 
-        <!-- Tab 3: Trash & Storage Paths -->
+        <!-- Tab 3: Trash & Storage Paths (mobile splits cleanly into Sync/Update vs Storage/Trash) -->
         <section v-else-if="tab === 'trash'" class="task-list-panel">
-          <StoragePathsCard :sources="sources" @restored="emit('restored')" />
+          <div
+            v-if="localMode"
+            ref="moreSegRef"
+            class="segmented mobile-more-segmented"
+            role="tablist"
+            aria-label="更多功能切换"
+          >
+            <button
+              type="button"
+              role="tab"
+              :class="{ active: mobileMoreTab === 'sync' }"
+              :aria-selected="mobileMoreTab === 'sync'"
+              @click="mobileMoreTab = 'sync'"
+            >
+              快传与更新
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :class="{ active: mobileMoreTab === 'storage' }"
+              :aria-selected="mobileMoreTab === 'storage'"
+              @click="mobileMoreTab = 'storage'"
+            >
+              存储与清理
+              <span v-if="totalTrash" class="dialog-tab-badge">{{ totalTrash }}</span>
+            </button>
+          </div>
 
+          <StoragePathsCard
+            :sources="sources"
+            :section="localMode ? mobileMoreTab : 'all'"
+            @restored="emit('restored')"
+          />
+
+          <template v-if="!localMode || mobileMoreTab === 'storage'">
           <div class="trash-toolbar">
             <div class="trash-summary">
               <template v-if="totalTrash">
@@ -535,7 +591,7 @@ defineExpose({ open, close })
               <div>
                 <h3>孤立媒体清理</h3>
                 <p class="orphan-media-subtitle">
-                  查找未被引用的本地图片与媒体文件。已自动保护回收站章节、历史版本、内置示例及近 10 分钟新上传文件。
+                  扫描未引用的本地图片与媒体
                 </p>
               </div>
               <div class="trash-row-actions">
@@ -546,7 +602,7 @@ defineExpose({ open, close })
                   @click="runOrphanScan"
                 >
                   <AppIcon name="search" :size="13" />
-                  <span>{{ scanningOrphans ? '正在扫描…' : orphanScan ? '重新扫描' : '扫描孤立媒体' }}</span>
+                  <span>{{ scanningOrphans ? '扫描中…' : orphanScan ? '重新扫描' : (localMode ? '扫描媒体' : '扫描孤立媒体') }}</span>
                 </button>
                 <button
                   v-if="orphanScan && orphanScan.orphanCount > 0"
@@ -556,16 +612,12 @@ defineExpose({ open, close })
                   @click="confirmCleanOrphans"
                 >
                   <AppIcon name="trash" :size="13" />
-                  <span>{{ cleaningOrphans ? '正在清理…' : `一键清理 (${orphanScan.orphanCount})` }}</span>
+                  <span>{{ cleaningOrphans ? '清理中…' : `清理 (${orphanScan.orphanCount})` }}</span>
                 </button>
               </div>
             </div>
 
             <p v-if="orphanError" role="alert" class="task-error">{{ orphanError }}</p>
-
-            <p v-else-if="!orphanScan && !scanningOrphans" class="trash-empty-hint">
-              点击右侧「扫描孤立媒体」即可只读检查本地媒体占用，不会自动删除任何文件。
-            </p>
 
             <div v-else-if="orphanScan" class="orphan-media-result">
               <div class="orphan-media-summary">
@@ -608,6 +660,7 @@ defineExpose({ open, close })
               </div>
             </div>
           </div>
+          </template>
         </section>
 
         <!-- Tab 4: Diagnostics -->

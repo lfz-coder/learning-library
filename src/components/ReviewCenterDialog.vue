@@ -25,6 +25,7 @@ import {
 import { useToast } from '../composables/useToast'
 import { useStoragePaths } from '../composables/useStoragePaths'
 import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
+import { useMagneticIndicator } from '../composables/useMagneticIndicator'
 import AppIcon from './AppIcon.vue'
 import NoteBody from './NoteBody.vue'
 import QuoteText from './QuoteText.vue'
@@ -45,14 +46,18 @@ const emit = defineEmits<{
 
 const { showToast } = useToast()
 const { showExportSuccessToast } = useStoragePaths()
-const { sheetDragStyle, onHandlePointerDown } = useBottomSheetDrag({
-  onClose: () => close(),
-})
-
 const dialog = ref<HTMLDialogElement>()
 const tabListRef = ref<HTMLElement>()
+const dialogBodyRef = ref<HTMLElement>()
+const todayFilterRef = ref<HTMLElement>()
 const isOpen = ref(false)
 const tab = ref<ReviewTab>('today')
+
+const { sheetDragStyle, onHandlePointerDown, onBodyPointerDown, resetSnap } = useBottomSheetDrag({
+  onClose: () => close(),
+  scrollEl: dialogBodyRef,
+})
+useMagneticIndicator(tabListRef, { watchSource: () => [tab.value, isOpen.value] })
 
 const summary = ref<ReviewSummary>({
   dueTotal: 0,
@@ -66,6 +71,7 @@ const summary = ref<ReviewSummary>({
 
 // Tab 1: Today's Review (quiet flashcard stream)
 const todayFilter = ref<'all' | ReviewItemType>('all')
+useMagneticIndicator(todayFilterRef, { watchSource: () => [todayFilter.value, tab.value, isOpen.value] })
 const todayLoading = ref(false)
 const todayQueue = ref<ReviewQueueItem[]>([])
 const sessionTotal = ref(0)
@@ -456,6 +462,7 @@ function onDialogKeydown(event: KeyboardEvent) {
 
 function open(initialTab: ReviewTab = 'today') {
   isOpen.value = true
+  resetSnap()
   selectTab(initialTab)
   if (dialog.value && !dialog.value.open) {
     dialog.value.showModal()
@@ -481,7 +488,7 @@ onBeforeUnmount(() => {
   stopSpeaking()
 })
 
-defineExpose({ open, close })
+defineExpose({ open, close, isOpen })
 </script>
 <template>
   <dialog
@@ -547,11 +554,11 @@ defineExpose({ open, close })
         </button>
       </div>
 
-      <div class="dialog-body review-dialog-body">
+      <div ref="dialogBodyRef" class="dialog-body review-dialog-body" @pointerdown="onBodyPointerDown">
         <!-- TAB 1: Today's Review (Quiet Card Stream) -->
         <section v-if="tab === 'today'" class="review-tab-pane review-today-pane">
           <div class="review-toolbar">
-            <div class="review-filter-pills" role="group" aria-label="按类型筛选今日复习">
+            <div ref="todayFilterRef" class="review-filter-pills" role="group" aria-label="按类型筛选今日复习">
               <button
                 type="button"
                 class="review-pill"

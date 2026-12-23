@@ -46,7 +46,7 @@ const loadError = ref('')
 const revealToken = ref(false)
 const snippetMode = ref<SnippetMode>('http')
 const copiedKey = ref<'' | 'endpoint' | 'token' | 'snippet'>('')
-const expandedGroups = ref<Record<string, boolean>>({ sources: true })
+const expandedGroups = ref<Record<string, boolean>>({})
 
 let copyTimer: number | undefined
 

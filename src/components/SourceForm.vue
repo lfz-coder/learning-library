@@ -345,13 +345,13 @@ async function submit() {
 <template>
   <form class="source-form" @submit.prevent="submit">
     <p v-if="importing" class="source-lock-tip">
-      当前正在导入，可修改名称、类型和简介。
+      导入中，可修改名称、类型与简介。
     </p>
     <p v-else-if="lockedImport" class="source-lock-tip">
-      此资料源已存为本地副本，仅支持修改名称、类型与简介（绝不覆盖原有章节和笔记）；如需换源或重新抓取，请使用「另存为新副本」。
+      本地副本仅改基础信息；换源请用「另存为新副本」。
     </p>
     <p v-else-if="cloneFrom" class="source-lock-tip">
-      正在基于「{{ cloneFrom.name }}」创建全新独立副本，原资料源及所有笔记、便利贴保持不变。
+      基于「{{ cloneFrom.name }}」创建独立副本，原笔记不变。
     </p>
 
     <div class="source-form-grid">
@@ -364,13 +364,14 @@ async function submit() {
 
     <div class="source-url-field">
       <label>
-        在线地址（{{ importing || lockedImport ? '已锁定' : '可选，留空则为纯本地自建资料库' }}）
+        <span>网址<span class="source-url-hint">{{ importing || lockedImport ? '（已锁定）' : '（选填）' }}</span></span>
         <div class="source-url-row">
           <input
             v-model="form.homepage"
             type="url"
+            aria-label="在线地址"
             :disabled="importing || lockedImport"
-            placeholder="粘贴任意网页、视频（B 站 / 直链 / 页面视频）、音频或图片网址…"
+            placeholder="网页、B 站视频或媒体链接（留空为本地自建）"
           />
           <button
             v-if="canProbeVideo"
@@ -460,13 +461,10 @@ async function submit() {
         role="status"
       >
         <template v-if="selectedQuality.access === 'login_required'">
-          当前未登录仅可直接获取 <strong>{{ maxAvailableQuality?.label || '标清画质' }}</strong>；
-          您选择了 <strong>{{ selectedQuality.label }}</strong>，开始导入后将自动弹出静音浏览器引导登录 B 站，确认登录后自动抓取该高画质。
+          需登录解锁 <strong>{{ selectedQuality.label }}</strong>（未登录最高 {{ maxAvailableQuality?.label || '标清' }}），导入时将引导登录。
         </template>
         <template v-else>
-          您选择了 <strong>{{ selectedQuality.label }}</strong>（需大会员权限）；
-          当前可直接获取最高画质为 <strong>{{ maxAvailableQuality?.label || '标清画质' }}</strong>。
-          开始导入后将引导登录核验权限，若账号无大会员可在任务栏一键降级为当前最高可用画质。
+          <strong>{{ selectedQuality.label }}</strong> 需大会员，导入时可验证或一键降级为 {{ maxAvailableQuality?.label || '标清' }}。
         </template>
       </div>
 

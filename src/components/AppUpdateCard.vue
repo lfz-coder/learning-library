@@ -188,70 +188,73 @@ async function handleCleanupCache() {
     </div>
 
     <p class="storage-export-desc">
-      支持从局域网电脑或 GitHub Releases 检测新版本并同签名覆盖升级，升级过程完整保留全部本地知识库、视频与学习笔记。
+      局域网或 GitHub 覆盖升级，保留全部数据
     </p>
 
-    <div class="storage-export-secondary-actions">
+    <div class="storage-export-secondary-actions app-update-actions">
       <button
         type="button"
         class="btn-primary btn-sm"
-        :disabled="Boolean(checkingSource) || downloading || !lanConnected"
-        data-testid="update-check-lan-btn"
-        @click="handleCheckLan"
-      >
-        <AppIcon name="refresh" :size="13" />
-        <span>{{ checkingSource === 'lan' ? '检测中…' : '检测电脑局域网新版' }}</span>
-      </button>
-
-      <button
-        type="button"
-        class="btn-sm"
         :disabled="Boolean(checkingSource) || downloading"
         data-testid="update-check-github-btn"
         @click="handleCheckGithub"
       >
         <AppIcon name="download" :size="13" />
-        <span>{{ checkingSource === 'github' ? '检测中…' : '检查 GitHub 更新' }}</span>
+        <span>{{ checkingSource === 'github' ? '检测中…' : '检查更新' }}</span>
       </button>
 
       <button
         type="button"
         class="btn-sm"
+        :disabled="Boolean(checkingSource) || downloading || !lanConnected"
+        data-testid="update-check-lan-btn"
+        @click="handleCheckLan"
+      >
+        <AppIcon name="refresh" :size="13" />
+        <span>{{ checkingSource === 'lan' ? '检测中…' : '局域网新版' }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="btn-ghost btn-sm"
         :disabled="downloading"
         @click="showTokenBox = !showTokenBox"
       >
-        <span>{{ hasSavedToken ? 'GitHub Token（已配置）' : '可选 Token' }}</span>
-      </button>
-
-      <button
-        type="button"
-        class="btn-sm"
-        :disabled="downloading"
-        data-testid="update-clean-cache-btn"
-        @click="handleCleanupCache"
-      >
-        <span>清理更新缓存</span>
+        <span>{{ showTokenBox ? '收起高级' : '高级' }}</span>
       </button>
     </div>
 
-    <!-- Optional GitHub Token for private repo (local only, never committed) -->
+    <!-- Optional GitHub Token & Cache Cleanup (collapsed by default) -->
     <div v-if="showTokenBox" class="lan-subpanel">
       <p class="storage-readonly-note">
-        私有仓库 <code>{{ DEFAULT_GITHUB_REPO }}</code> 可选填写只读 GitHub Token（仅保存在本机，可随时清除）。
+        如遇 GitHub API 限流，可选填写只读 Token（仅存本机）。
       </p>
       <div class="lan-connect-form">
-        <input
-          v-model="tokenInput"
-          type="password"
-          class="storage-export-input"
-          aria-label="可选 GitHub Token"
-          placeholder="ghp_... / github_pat_..."
-          autocomplete="off"
-        />
-        <button type="button" class="btn-sm" @click="handleSaveToken">保存</button>
-        <button v-if="hasSavedToken || tokenInput" type="button" class="btn-sm" @click="handleClearToken">
-          清除
-        </button>
+        <div class="lan-connect-inputs">
+          <input
+            v-model="tokenInput"
+            type="password"
+            class="storage-export-input"
+            aria-label="可选 GitHub Token"
+            placeholder="ghp_... / github_pat_..."
+            autocomplete="off"
+          />
+        </div>
+        <div class="lan-connect-actions">
+          <button type="button" class="btn-sm" @click="handleSaveToken">保存</button>
+          <button v-if="hasSavedToken || tokenInput" type="button" class="btn-sm" @click="handleClearToken">
+            清除
+          </button>
+          <button
+            type="button"
+            class="btn-sm"
+            :disabled="downloading"
+            data-testid="update-clean-cache-btn"
+            @click="handleCleanupCache"
+          >
+            清缓存
+          </button>
+        </div>
       </div>
     </div>
 

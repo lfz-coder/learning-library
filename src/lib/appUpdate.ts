@@ -235,8 +235,8 @@ export async function checkGithubUpdate(options?: {
   if (res.status === 404) {
     throw new Error(
       token
-        ? '未找到可用的 GitHub Release（请确认仓库已发布 Release 且 Token 有读取权限）'
-        : '仓库为私有或暂无 Release，可填写可选 GitHub Token 或通过局域网电脑检测更新',
+        ? '未找到可用的 GitHub Release（请确认仓库已发布 Release 且 Token 有效）'
+        : '暂未发现可用 Release（或 GitHub API 限流），可稍后重试或通过局域网检测更新',
     )
   }
   if (res.status === 401 || res.status === 403) {
