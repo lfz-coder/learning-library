@@ -565,26 +565,34 @@ function closeLightbox() {
         />
       </div>
 
-      <div class="plan-section-head">
-        <button
-          type="button"
-          class="plan-collapse-btn"
-          :aria-expanded="!collapsed"
-          @click="collapsed = !collapsed"
-        >
-          <AppIcon :name="collapsed ? 'chevron-right' : 'chevron-down'" :size="13" />
-          <span>学习计划 {{ summary.done }}/{{ summary.total }}</span>
-        </button>
-        <button
-          type="button"
-          class="btn-ghost btn-sm plan-clear-btn"
-          @click="clearPlan"
-        >
-          清空计划
-        </button>
-      </div>
+      <div class="plan-section">
+        <div class="plan-section-head">
+          <button
+            type="button"
+            class="plan-collapse-btn"
+            :aria-expanded="!collapsed"
+            @click="collapsed = !collapsed"
+          >
+            <AppIcon :name="collapsed ? 'chevron-right' : 'chevron-down'" :size="13" />
+            <span>学习计划 {{ summary.done }}/{{ summary.total }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn-ghost btn-sm plan-clear-btn"
+            @click="clearPlan"
+          >
+            清空计划
+          </button>
+        </div>
 
-      <div v-show="!collapsed" class="plan-body">
+        <div
+          class="plan-collapse"
+          :class="{ 'is-collapsed': collapsed }"
+          :aria-hidden="collapsed ? 'true' : undefined"
+          :inert="collapsed"
+        >
+          <div class="plan-collapse-inner">
+            <div class="plan-body">
         <input
           ref="fileInputEl"
           type="file"
@@ -850,6 +858,9 @@ function closeLightbox() {
             </button>
           </div>
         </form>
+            </div>
+          </div>
+        </div>
       </div>
     </template>
 

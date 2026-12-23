@@ -495,6 +495,7 @@ function taskLevel(status: ImportTaskStatus) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   scroll-behavior: smooth;
   padding: 2px 10px 22px;
   display: flex;

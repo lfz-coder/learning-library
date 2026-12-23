@@ -296,4 +296,182 @@ test.describe('Reading Progress: 4-Stage Pills & Weighted Learning Plan', () => 
       }
     }
   })
+
+  test('desktop & mobile: collapsing/expanding plan, reading settings, and storage details keeps card width constant (<= 0.5px)', async ({ page, request }) => {
+    const suffix = Date.now().toString(36)
+    const srcId = `plan-width-${suffix}`
+    const bookName = `折叠宽度稳定测试 ${suffix}`
+
+    try {
+      const createSrc = await request.post('/api/sources', {
+        data: {
+          source: {
+            id: srcId,
+            name: bookName,
+            homepage: '',
+            description: '回归验证展开收起不引起宽度抖动',
+            kind: 'book',
+          },
+        },
+      })
+      expect(createSrc.ok()).toBeTruthy()
+
+      const createCh = await request.post(`/api/library/${srcId}/chapters`, {
+        data: {
+          title: '第一章 冷启动与初始化',
+          body: '<p>本章系统分析冷启动的四阶段主线与容错架构。</p>',
+        },
+      })
+      expect(createCh.ok()).toBeTruthy()
+
+      // --- Desktop 1440x900 ---
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.goto('/')
+      await expect(page.locator('.app-bar')).toBeVisible()
+
+      // Simulate classic non-overlay scrollbar to ensure scrollbar-gutter: stable prevents layout shift on every OS
+      await page.addStyleTag({
+        content: `
+          .companion-body::-webkit-scrollbar,
+          .plan-list::-webkit-scrollbar,
+          .settings-panel::-webkit-scrollbar,
+          .dialog-body::-webkit-scrollbar {
+            width: 11px;
+            background: transparent;
+          }
+          .companion-body::-webkit-scrollbar-thumb,
+          .plan-list::-webkit-scrollbar-thumb,
+          .settings-panel::-webkit-scrollbar-thumb,
+          .dialog-body::-webkit-scrollbar-thumb {
+            background: rgba(128, 128, 128, 0.25);
+          }
+        `,
+      })
+
+      await page.locator('.source-trigger').click()
+      await page.locator('.source-option', { hasText: bookName }).click()
+      await expect(page.locator('.reader h1')).toContainText('第一章 冷启动与初始化')
+
+      await page.locator('.companion-tab', { hasText: '笔记' }).click()
+      const progressCard = page.locator('.progress-card')
+      await expect(progressCard).toBeVisible()
+
+      // Verify scrollbar-gutter: stable on companion body
+      const companionGutter = await page.locator('.companion-body').evaluate(el => getComputedStyle(el).scrollbarGutter)
+      expect(companionGutter).toBe('stable')
+
+      await progressCard.locator('.plan-open-btn').click()
+      const planTitles = [
+        '理解 pix-splash 独立进程启动机制与窗口初始化流程_super_long_unbroken_token_1234567890',
+        '掌握 300ms 定时器文案切换与首屏渲染时机',
+        '厘清启动防卫顺序：只读单例防卫与环境清场',
+        '掌握 SQLite 双轨演进机制与崩溃恢复策略',
+        '理解 pix-work 硬件试跑的超时兜底与分层容错',
+        '复盘“子进程 vs 后台线程”架构选型与资源隔离',
+      ]
+      for (const title of planTitles) {
+        await progressCard.locator('.plan-add-input').fill(title)
+        await progressCard.locator('.plan-add-input').press('Enter')
+      }
+      await expect(progressCard.locator('.plan-item')).toHaveCount(6)
+
+      // Fill enough note text so expanded state overflows .companion-body while collapsed does not
+      const noteTextarea = page.locator('textarea[aria-label="我的学习笔记"]')
+      await noteTextarea.fill(
+        '本章从用户可见的启动页文案切入，串联 PixCake 冷启动的四阶段主线：只读单例防卫与环境清场、beforeInit 基础设施与 SQLite 双轨演进、pix-work 硬件试跑的超时兜底与分层容错。\n\n第二段补充笔记，确保学习计划展开时右侧学习伴侣面板触发纵向滚动，而收起时不触发纵向滚动。\n\n第三段补充笔记，验证展开与收起前后卡片宽度与文本换行完全恒定。',
+      )
+      await page.waitForTimeout(260)
+
+      const measureCompanion = () =>
+        page.evaluate(() => {
+          const body = document.querySelector('.companion-body') as HTMLElement
+          const cards = document.querySelectorAll<HTMLElement>('.companion-body .companion-card')
+          const progressRect = cards[0].getBoundingClientRect()
+          const noteRect = cards[1].getBoundingClientRect()
+          const taRect = (document.querySelector('textarea[aria-label="我的学习笔记"]') as HTMLElement).getBoundingClientRect()
+          return {
+            overflowY: body.scrollHeight > body.clientHeight,
+            progressW: progressRect.width,
+            progressRight: progressRect.right,
+            noteW: noteRect.width,
+            noteRight: noteRect.right,
+            taW: taRect.width,
+          }
+        })
+
+      const desktopExpanded = await measureCompanion()
+      expect(desktopExpanded.overflowY).toBe(true)
+
+      await progressCard.locator('.plan-collapse-btn').click()
+      await page.waitForTimeout(300)
+      const desktopCollapsed = await measureCompanion()
+      expect(desktopCollapsed.overflowY).toBe(false)
+
+      expect(Math.abs(desktopExpanded.progressW - desktopCollapsed.progressW)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(desktopExpanded.progressRight - desktopCollapsed.progressRight)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(desktopExpanded.noteW - desktopCollapsed.noteW)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(desktopExpanded.noteRight - desktopCollapsed.noteRight)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(desktopExpanded.taW - desktopCollapsed.taW)).toBeLessThanOrEqual(0.5)
+
+      // Re-expand and verify width stays identical
+      await progressCard.locator('.plan-collapse-btn').click()
+      await page.waitForTimeout(300)
+      const desktopReexpanded = await measureCompanion()
+      expect(Math.abs(desktopReexpanded.progressW - desktopCollapsed.progressW)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(desktopReexpanded.noteW - desktopCollapsed.noteW)).toBeLessThanOrEqual(0.5)
+
+      // Desktop ReadingSettings "更多主题" expand/collapse width stability
+      await page.locator('.app-bar .reading-settings > button').click()
+      const settingsPanel = page.locator('.settings-panel')
+      await expect(settingsPanel).toBeVisible()
+      const settingsGutter = await settingsPanel.evaluate(el => getComputedStyle(el).scrollbarGutter)
+      expect(settingsGutter).toBe('stable')
+      const moreThemesBtn = settingsPanel.locator('button', { hasText: /更多主题/ })
+      if (await moreThemesBtn.isVisible()) {
+        const beforeThemeW = await settingsPanel.locator('.theme-grid').first().evaluate(el => el.getBoundingClientRect().width)
+        await moreThemesBtn.click()
+        await page.waitForTimeout(150)
+        const afterThemeW = await settingsPanel.locator('.theme-grid').first().evaluate(el => el.getBoundingClientRect().width)
+        expect(Math.abs(afterThemeW - beforeThemeW)).toBeLessThanOrEqual(0.5)
+      }
+      await page.keyboard.press('Escape')
+
+      // Desktop LibraryManager -> 存储路径 <details> expand/collapse width stability
+      await page.getByRole('button', { name: '资料管理' }).click()
+      const dialog = page.getByRole('dialog', { name: '资料管理' })
+      await expect(dialog).toBeVisible()
+      const storageDetails = dialog.locator('.storage-paths-details')
+      if (await storageDetails.isVisible()) {
+        const storageCard = dialog.locator('.storage-card').first()
+        const beforeCardW = await storageCard.evaluate(el => el.getBoundingClientRect().width)
+        await storageDetails.locator('summary').click()
+        await page.waitForTimeout(150)
+        const afterCardW = await storageCard.evaluate(el => el.getBoundingClientRect().width)
+        expect(Math.abs(afterCardW - beforeCardW)).toBeLessThanOrEqual(0.5)
+      }
+      await page.keyboard.press('Escape')
+
+      // --- Mobile 390x844 ---
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForTimeout(200)
+      if (!(await page.locator('#companion-panel').isVisible())) {
+        await page.locator('.app-bar').getByRole('button', { name: '学习伴侣栏' }).click()
+      }
+      await page.locator('#companion-panel .companion-tab', { hasText: '笔记' }).click()
+      await expect(progressCard).toBeVisible()
+      await page.waitForTimeout(260)
+
+      const mobileExpanded = await measureCompanion()
+      await progressCard.locator('.plan-collapse-btn').click()
+      await page.waitForTimeout(300)
+      const mobileCollapsed = await measureCompanion()
+
+      expect(Math.abs(mobileExpanded.progressW - mobileCollapsed.progressW)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(mobileExpanded.noteW - mobileCollapsed.noteW)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(mobileExpanded.taW - mobileCollapsed.taW)).toBeLessThanOrEqual(0.5)
+    } finally {
+      await request.delete(`/api/sources/${srcId}`).catch(() => {})
+      await request.delete(`/api/sources/${srcId}/purge`).catch(() => {})
+    }
+  })
 })
