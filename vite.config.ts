@@ -15,6 +15,9 @@ const MEDIA_MIME: Record<string, string> = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.vtt': 'text/vtt',
   '.wav': 'audio/wav',
 };
 

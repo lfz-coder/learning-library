@@ -1,7 +1,9 @@
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
 import {
+  BUNDLED_APP_INFO,
   compareSemver,
   extractVersionCodeHint,
   isNewerRelease,
@@ -12,6 +14,14 @@ import {
   normalizeLanBaseUrl,
   normalizePairCode,
 } from '../src/lib/lanTransfer.ts'
+
+test('bundled update metadata matches the package and Android release defaults', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const gradle = read('../android/app/build.gradle')
+  assert.equal(BUNDLED_APP_INFO.versionName, JSON.parse(read('../package.json')).version)
+  assert.equal(BUNDLED_APP_INFO.versionName, gradle.match(/androidVersionName'\) \?: '([^']+)'/)[1])
+  assert.equal(BUNDLED_APP_INFO.versionCode, Number(gradle.match(/androidVersionCode'\) \?: (\d+)/)[1]))
+})
 
 test('parseSemver & compareSemver handle standard and v-prefixed versions', () => {
   assert.deepEqual(parseSemver('v0.4.0'), [0, 4, 0])

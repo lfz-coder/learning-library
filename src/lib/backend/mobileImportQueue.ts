@@ -12,7 +12,7 @@ import {
   probeHtml5Video,
   selectStreamsFromPlayurl,
 } from './mobileVideoImport'
-import { downloadAndRewriteArticleImages, extractArticleFromHtml } from './mobileWebImport'
+import { buildVideoLinkCardHtml, downloadAndRewriteArticleImages, extractArticleFromHtml } from './mobileWebImport'
 import {
   inspectMobileMediaUrl,
   isDashUrl,
@@ -377,6 +377,8 @@ export class MobileImportQueue {
 
       if (isBilibiliVideoUrl(url)) {
         await this.runBilibiliImport(taskId, ctrl, writtenFiles, committedPageIds)
+      } else if (isDirectImageUrl(url)) {
+        await this.runDirectMediaImport(taskId, ctrl, 'image', writtenFiles, committedPageIds)
       } else if (
         isPublicPlatformMediaUrl(url) ||
         isDirectVideoUrl(url) ||
@@ -384,13 +386,12 @@ export class MobileImportQueue {
         isDashUrl(url) ||
         source.adapter === 'media' ||
         Boolean((source.videoQuality || '').trim()) ||
+        Boolean(source.selectedFormatId) ||
         Boolean((source.selectedStreamUrl || '').trim())
       ) {
         await this.runHtml5VideoImport(taskId, ctrl, writtenFiles, committedPageIds)
       } else if (isDirectAudioUrl(url)) {
         await this.runDirectMediaImport(taskId, ctrl, 'audio', writtenFiles, committedPageIds)
-      } else if (isDirectImageUrl(url)) {
-        await this.runDirectMediaImport(taskId, ctrl, 'image', writtenFiles, committedPageIds)
       } else {
         // Check if page is a webpage/article (or HTML5 video / sniffed stream)
         await this.runWebArticleImport(taskId, ctrl, writtenFiles, committedPageIds)
@@ -762,18 +763,32 @@ export class MobileImportQueue {
       taskId,
     })
     if (inspected.protectedMedia) {
+      if (isPublicPlatformMediaUrl(url)) {
+        const title = source.name || inspected.title || url
+        const card = buildVideoLinkCardHtml(url, title, url)
+        await this.saveWebChapter(taskId, ctrl, writtenFiles, committedPageIds, url, title, card)
+        return
+      }
       throw new Error(inspected.reason || PROTECTED_MEDIA_REASON)
     }
     const wantedStream = (source.selectedStreamUrl || '').trim()
     const wantedQn = (source.videoQuality || '').trim()
     let chosenCand = inspected.candidates[0]
-    if (wantedStream && inspected.candidates.length) {
+    if (source.selectedFormatId) {
+      const matched = inspected.candidates.find(c => c.formatId === source.selectedFormatId)
+      if (!matched) throw new Error('所选媒体格式已失效，请重新识别并选择')
+      chosenCand = matched
+    } else if (wantedStream) {
       const normWanted = normalizeMediaCandidateUrl(wantedStream)
       const matched = inspected.candidates.find(c => normalizeMediaCandidateUrl(c.url) === normWanted)
-      if (matched) chosenCand = matched
+      if (!matched) throw new Error('所选媒体流已失效，请重新识别并选择')
+      chosenCand = matched
     } else if (wantedQn && inspected.candidates.length) {
       const matched = inspected.candidates.find(c => String(c.qn || '') === wantedQn)
       if (matched) chosenCand = matched
+      else if (inspected.candidates.some(c => c.streamType === 'newpipe')) {
+        throw new Error('所选清晰度已失效，请重新识别并选择')
+      }
     }
     const chosenKind = chosenCand?.kind || (inspected.kind === 'audio' ? 'audio' : 'video')
     if (chosenKind === 'audio') {
@@ -788,18 +803,23 @@ export class MobileImportQueue {
       const assetRel = `assets/media-${taskId}-${shortHash(audioUrl)}${ext}`
       const destRelPath = `${source.id}/${assetRel}`
       writtenFiles.push(destRelPath)
-      const res = await this.scraper.httpGet({
-        url: audioUrl,
-        referer,
-        headers,
-        responseType: 'file',
-        destRelPath,
-        timeoutMs: 30000,
-        maxBytes: 100 * 1024 * 1024,
-        taskId,
-      })
-      if (res.status >= 400 || res.bytes <= 0) {
-        throw new Error(`下载音频失败（HTTP ${res.status}）`)
+      if (chosenCand?.streamType === 'hls') {
+        if (!this.scraper.downloadHlsToMp4) throw new Error('当前环境暂不支持离线封装 HLS 音频流')
+        await this.scraper.downloadHlsToMp4({ taskId, playlistUrl: audioUrl, destRelPath, headers, referer, title })
+      } else {
+        const res = await this.scraper.httpGet({
+          url: audioUrl,
+          referer,
+          headers,
+          responseType: 'file',
+          destRelPath,
+          timeoutMs: 30000,
+          maxBytes: 100 * 1024 * 1024,
+          taskId,
+        })
+        if (res.status >= 400 || res.bytes <= 0) {
+          throw new Error(`下载音频失败（HTTP ${res.status}）`)
+        }
       }
       this.assertNotCancelled(ctrl)
       this.metricsCounters.assets++
@@ -815,12 +835,15 @@ export class MobileImportQueue {
       })
       const html = [
         `<h1>${escapeHtml(title)}</h1>`,
-        `<audio controls preload="metadata" src="${escapeAttr(publicUrl)}"></audio>`,
+        `<audio controls preload="metadata" src="${escapeAttr(publicUrl)}">`,
+        attachedSub ? `<track kind="subtitles" src="${escapeAttr(attachedSub.publicSubUrl)}" srclang="${escapeAttr(attachedSub.srclang)}" label="${escapeAttr(attachedSub.label)}" default />` : '',
+        '</audio>',
         `<p class="import-meta">来源：<a href="${escapeAttr(url)}">${escapeHtml(url)}</a></p>`,
       ].join('\n')
       const localPath = `pages/${pageId}-${taskId}.html`
       await this.fs.writeText(`${source.id}/${localPath}`, html)
       writtenFiles.push(`${source.id}/${localPath}`)
+      this.assertNotCancelled(ctrl)
       const now = utcNow()
       await this.db.transaction(async (tx = this.db) => {
         if (attachedSub) {
@@ -933,6 +956,7 @@ export class MobileImportQueue {
     const localPath = `pages/${pageId}-${taskId}.html`
     await this.fs.writeText(`${source.id}/${localPath}`, html)
     writtenFiles.push(`${source.id}/${localPath}`)
+    this.assertNotCancelled(ctrl)
 
     const now = utcNow()
     await this.db.transaction(async (tx = this.db) => {
@@ -1122,6 +1146,7 @@ export class MobileImportQueue {
     const localPath = `pages/${pageId}-${taskId}.html`
     await this.fs.writeText(`${source.id}/${localPath}`, html)
     writtenFiles.push(`${source.id}/${localPath}`)
+    this.assertNotCancelled(ctrl)
 
     const now = utcNow()
     await this.db.transaction(async (tx = this.db) => {
@@ -1230,14 +1255,28 @@ export class MobileImportQueue {
     this.metricsCounters.assets += downloadedAssets.length
     this.assertNotCancelled(ctrl)
 
+    await this.saveWebChapter(taskId, ctrl, writtenFiles, committedPageIds, finalUrl, extracted.title || source.name || finalUrl, finalHtml)
+  }
+
+  private async saveWebChapter(
+    taskId: string,
+    ctrl: ActiveTaskControl,
+    writtenFiles: string[],
+    committedPageIds: string[],
+    finalUrl: string,
+    pageTitle: string,
+    finalHtml: string,
+  ): Promise<void> {
+    this.assertNotCancelled(ctrl)
+    const source = ctrl.source
     const pageId = `web-${shortHash(finalUrl)}`
     const localPath = `pages/${pageId}-${taskId}.html`
     const pageFullRel = `${source.id}/${localPath}`
     await this.fs.writeText(pageFullRel, finalHtml)
     writtenFiles.push(pageFullRel)
+    this.assertNotCancelled(ctrl)
 
     const now = utcNow()
-    const pageTitle = extracted.title || source.name || finalUrl
     await this.db.transaction(async (tx = this.db) => {
       await tx.run(
         `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)

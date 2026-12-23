@@ -1,6 +1,13 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { normalizeLanBaseUrl, normalizePairCode, type LanApkMeta } from './lanTransfer'
 
+export const BUNDLED_APP_INFO = {
+  applicationId: 'com.lfzcoder.learninglibrary',
+  versionName: '0.9.2',
+  versionCode: 24,
+  canRequestPackageInstalls: false,
+}
+
 export const DEFAULT_GITHUB_REPO = 'lfz-coder/learning-library'
 const GITHUB_TOKEN_STORAGE_KEY = 'learning-library:update:github-token'
 
@@ -193,12 +200,7 @@ export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
   if (isNativeAndroid()) {
     return AppUpdateNative.getAppInfo()
   }
-  return {
-    applicationId: 'com.lfzcoder.learninglibrary',
-    versionName: '0.4.0',
-    versionCode: 4,
-    canRequestPackageInstalls: false,
-  }
+  return { ...BUNDLED_APP_INFO }
 }
 
 async function fetchJsonNativeOrWeb(

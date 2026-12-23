@@ -61,10 +61,14 @@ test('multi-color highlights, underline/wavy styles, popover edits, LaTeX copy, 
   await popover.getByRole('button', { name: /标签/ }).click()
   await popover.getByRole('button', { name: '#易错' }).click()
   await popover.getByRole('textbox', { name: '自定义标签' }).fill('核心推导')
-  const tagSaved = page.waitForResponse(r => r.url().includes('/api/notes') && r.request().method() !== 'GET')
+  // Earlier style and tag writes may still be in flight. Reload only after the custom tag is saved.
+  const tagSaved = page.waitForResponse(r =>
+    r.url().includes('/api/notes/') && r.request().method() === 'PUT' &&
+    r.request().postDataJSON()?.tags?.includes('核心推导'),
+  )
   await popover.getByRole('textbox', { name: '自定义标签' }).press('Enter')
   await expect(popover).toContainText('#核心推导')
-  await tagSaved
+  expect((await tagSaved).ok()).toBe(true)
 
   // Reload and verify color, style, and tags persisted
   await page.reload()
@@ -552,11 +556,17 @@ test('reading-mode sticky sheet direct tagging/meta persistence and right-panel 
   await sheet.getByRole('button', { name: '移除标签 公式' }).click()
   await expect(sheet.locator('.note-reading-tag-pill', { hasText: '#公式' })).toHaveCount(0)
 
+  // Wait for the last queued write so reloading cannot cancel earlier metadata edits.
+  const clozeSaved = page.waitForResponse(r =>
+    r.url().includes('/api/notes/') && r.request().method() === 'PUT' &&
+    r.request().postDataJSON()?.cloze === true,
+  )
   // Quick color & cloze toggle in reading mode
   await sheet.getByRole('group', { name: '快捷改色' }).getByRole('button', { name: '改为天蓝' }).click()
   await sheet.getByRole('button', { name: '挖空自测' }).click()
   await expect(sheet.getByRole('button', { name: '挖空自测' })).toHaveAttribute('aria-pressed', 'true')
 
+  expect((await clozeSaved).ok()).toBe(true)
   // Close, reload, and verify all reading-mode changes persisted
   await sheet.getByLabel('关闭便利贴').click()
   await expect(sheet).toHaveCount(0)

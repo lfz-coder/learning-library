@@ -91,6 +91,12 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
             return self._send(200, "text/html; charset=utf-8", html)
         if self.path == "/forbidden.mp4":
             return self._send(403, "application/xml", b"<Error>AccessDenied</Error>")
+        if self.path == "/public.mpd":
+            return self._send(200, "application/dash+xml", b"<MPD><Period/></MPD>")
+        if self.path == "/protected.mpd":
+            return self._send(200, "application/dash+xml", b"<MPD><ContentProtection/></MPD>")
+        if self.path == "/master.m3u8":
+            return self._send(200, "application/vnd.apple.mpegurl", b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nencrypted.m3u8")
         if self.path == "/encrypted.m3u8":
             pl = (
                 "#EXTM3U\n"
@@ -397,6 +403,7 @@ class MediaInspectTests(unittest.TestCase):
             store.save(progress)
 
             with mock.patch("server.media_inspect._yt_dlp_command", return_value=["yt-dlp"]), \
+                 mock.patch("server.media_inspect._run_media_command", side_effect=fake_subprocess_run), \
                  mock.patch("server.media_inspect.subprocess.run", side_effect=fake_subprocess_run):
                 importer = GenericMediaImporter(
                     src,
@@ -431,6 +438,7 @@ class MediaInspectTests(unittest.TestCase):
                 return fake_subprocess_run(cmd, **_kwargs)
 
             with mock.patch("server.media_inspect._yt_dlp_command", return_value=["yt-dlp"]), \
+                 mock.patch("server.media_inspect._run_media_command", side_effect=fake_run_sub_fails), \
                  mock.patch("server.media_inspect.subprocess.run", side_effect=fake_run_sub_fails):
                 importer2 = GenericMediaImporter(
                     src2,
@@ -494,6 +502,81 @@ class MediaInspectTests(unittest.TestCase):
             page_html = next((root / src.id / "pages").glob("*.html")).read_text("utf-8")
             self.assertIn("<audio", page_html)
             self.assertIn(".m4a", page_html)
+
+            from dataclasses import replace
+            importer.source = replace(src, selectedStreamUrl=f"{self.base}/expired.m4a")
+            with self.assertRaisesRegex(ValueError, "失效"):
+                importer.run()
+
+    def test_source_form_media_adapter_imports_selected_audio_through_queue(self):
+        from server.import_queue import ImportQueue
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = TaskStore(root / "queue.db")
+            queue = ImportQueue(store, root)
+            source = SourceConfig("queue-media", "播客", f"{self.base}/multi-media-page",
+                                  adapter="media", selectedStreamUrl=f"{self.base}/podcast.m4a")
+            store.save_source(source)
+            task = queue.start(source)
+            queue.run_next()
+            self.assertEqual(queue.get(task["id"])["status"], "succeeded")
+            html = next((root / source.id / "pages").glob("*.html")).read_text()
+            self.assertIn("<audio", html)
+            self.assertIn(".m4a", html)
+
+    def test_manifest_hosting_never_publishes_xml_or_encrypted_variants(self):
+        from unittest import mock
+        from server.asset_upload import AssetUploadError
+
+        def remux(cmd, **kwargs):
+            Path(cmd[-1]).write_bytes(FAKE_MP4)
+            return mock.Mock(returncode=0)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("server.media_inspect.has_ffmpeg", return_value=True), mock.patch(
+            "server.media_inspect._run_media_command", side_effect=remux
+        ) as export:
+            for protected in ("protected.mpd", "encrypted.m3u8"):
+                self.assertTrue(inspect_media_url(f"{self.base}/{protected}")["protectedMedia"])
+            for playlist in ("protected.mpd", "master.m3u8"):
+                with self.assertRaises(AssetUploadError):
+                    fetch_remote_media(f"{self.base}/{playlist}", media_dir=Path(tmp))
+            export.assert_not_called()
+            result = fetch_remote_media(f"{self.base}/public.mpd", media_dir=Path(tmp))
+            self.assertEqual(result["mime"], "video/mp4")
+            self.assertEqual(next(Path(tmp).glob("*.mp4")).read_bytes(), FAKE_MP4)
+
+    def test_protected_platform_import_saves_only_external_card(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = TaskStore(root / "test.db")
+            src = SourceConfig(id="card", name="限制", homepage="https://www.youtube.com/watch?v=restricted")
+            store.save_source(src)
+            progress = ImportProgress(task_id="card", source_id=src.id, status="running", message="start")
+            store.save(progress)
+            importer = GenericMediaImporter(src, root, progress, threading.Event(), store, progress_lock=threading.RLock())
+            with mock.patch("server.media_inspect.inspect_media_url", return_value={"kind": "article", "protectedMedia": True}):
+                self.assertEqual(importer.run()["assets"], 0)
+            html = next((root / src.id / "pages").glob("*.html")).read_text()
+            self.assertIn("koma-video-link-card", html)
+            self.assertIn(src.homepage, html)
+            self.assertNotIn("<video", html)
+
+    def test_active_download_can_outlast_idle_timeout(self):
+        import sys
+        from server.media_inspect import _run_media_command
+        with tempfile.TemporaryDirectory() as tmp:
+            command = [sys.executable, "-c", "import sys,time; open(sys.argv[1],'w').write('data'); time.sleep(1.15)", str(Path(tmp) / "part")]
+            result = _run_media_command(command, timeout=1, cancel_event=threading.Event(), output_dir=Path(tmp))
+            self.assertEqual(result.returncode, 0)
+
+    def test_cancel_media_process(self):
+        import sys
+        from server.media_inspect import _run_media_command, ImportInterrupted
+        event = threading.Event()
+        threading.Timer(0.1, event.set).start()
+        with self.assertRaises(ImportInterrupted):
+            _run_media_command([sys.executable, "-c", "import time; time.sleep(15)"], timeout=3, cancel_event=event)
 
     def test_public_platform_detection_and_ytdlp_audio_only_platform(self) -> None:
         from unittest import mock

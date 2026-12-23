@@ -168,7 +168,9 @@ export function useSelectionNotes() {
       }
     }
     void next.then(cleanup, cleanup)
-    return next
+    // Keep the queue chained to the confirmed server revision, but do not rewind
+    // the open editor to an older response while newer edits are pending.
+    return next.then(saved => notes.value.find(n => n.id === id) ?? saved)
   }
 
   async function remove(id: string) {

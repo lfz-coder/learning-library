@@ -38,6 +38,14 @@ public class NewPipeExtractorHelperTest {
     }
 
     @Test
+    public void hlsAudioIsNotAProgressiveMuxInput() {
+        NewPipeExtractorHelper.AudioOption playlist = new NewPipeExtractorHelper.AudioOption(
+            "https://cdn.example/playlist", "audio/mp4", ".m4a", "M4A", "aac", 128, "audio", true
+        );
+        assertNull(NewPipeExtractorHelper.pickBestMuxAudio(Arrays.asList(playlist)));
+    }
+
+    @Test
     public void identifiesPureAudioPlatformsAndRanksAudioStreams() {
         assertTrue(NewPipeExtractorHelper.isAudioOnlyPlatform(NewPipeExtractorHelper.PLATFORM_SOUNDCLOUD));
         assertTrue(NewPipeExtractorHelper.isAudioOnlyPlatform(NewPipeExtractorHelper.PLATFORM_BANDCAMP));

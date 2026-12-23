@@ -118,6 +118,12 @@ public final class NewPipeExtractorHelper {
         public final int bitrate;
         public final String label;
 
+        public final boolean hls;
+
+        public AudioOption(String url, String mime, String ext, String format, String codec, int bitrate, String label) {
+            this(url, mime, ext, format, codec, bitrate, label, false);
+        }
+
         public AudioOption(
             String url,
             String mime,
@@ -125,8 +131,10 @@ public final class NewPipeExtractorHelper {
             String format,
             String codec,
             int bitrate,
-            String label
+            String label,
+            boolean hls
         ) {
+            this.hls = hls;
             this.url = url;
             this.mime = mime;
             this.ext = ext;
@@ -392,7 +400,8 @@ public final class NewPipeExtractorHelper {
         List<AudioOption> out = new ArrayList<>();
         for (AudioStream s : rawStreams) {
             if (s == null || !s.isUrl()) continue;
-            if (s.getDeliveryMethod() != DeliveryMethod.PROGRESSIVE_HTTP) continue;
+            boolean hls = s.getDeliveryMethod() == DeliveryMethod.HLS;
+            if (!hls && s.getDeliveryMethod() != DeliveryMethod.PROGRESSIVE_HTTP) continue;
             String url = safeStr(s.getContent(), "");
             if (url.isEmpty()) continue;
             MediaFormat mf = s.getFormat();
@@ -404,7 +413,7 @@ public final class NewPipeExtractorHelper {
             String label = bitrate > 0
                 ? fmtName.toUpperCase(Locale.ROOT) + " 音频 (" + bitrate + " kbps)"
                 : fmtName.toUpperCase(Locale.ROOT) + " 音频";
-            out.add(new AudioOption(url, mime, suffix, fmtName.toUpperCase(Locale.ROOT), codec, bitrate, label));
+            out.add(new AudioOption(url, mime, suffix, fmtName.toUpperCase(Locale.ROOT), codec, bitrate, label, hls));
         }
         return rankAudioOptions(out);
     }
@@ -423,7 +432,9 @@ public final class NewPipeExtractorHelper {
     public static AudioOption pickBestMuxAudio(List<AudioOption> audioOptions) {
         if (audioOptions == null || audioOptions.isEmpty()) return null;
         List<AudioOption> ranked = rankAudioOptions(audioOptions);
-        return ranked.get(0);
+        // A playlist cannot be passed to the separate progressive track muxer.
+        for (AudioOption audio : ranked) if (!audio.hls) return audio;
+        return null;
     }
 
     private static int audioContainerScore(String ext, String mime) {

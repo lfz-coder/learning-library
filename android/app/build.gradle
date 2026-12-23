@@ -11,8 +11,8 @@ if (!hasReleaseSigning) {
     logger.warn("[learning-library] Release signing config not found at ${signingPropsFile}; assembleRelease will produce an UNSIGNED APK that cannot upgrade existing installs.")
 }
 
-def resolvedVersionCode = (project.findProperty('androidVersionCode') ?: 23) as Integer
-def resolvedVersionName = (project.findProperty('androidVersionName') ?: '0.9.1') as String
+def resolvedVersionCode = (project.findProperty('androidVersionCode') ?: 24) as Integer
+def resolvedVersionName = (project.findProperty('androidVersionName') ?: '0.9.2') as String
 
 android {
     namespace = "com.lfzcoder.learninglibrary"
@@ -78,6 +78,7 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation "androidx.media3:media3-transformer:$media3Version"
+    implementation "androidx.media3:media3-muxer:$media3Version"
     implementation "androidx.media3:media3-common:$media3Version"
     implementation "androidx.media3:media3-effect:$media3Version"
     implementation "androidx.media3:media3-exoplayer-hls:$media3Version"

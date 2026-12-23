@@ -43,6 +43,7 @@ const form = reactive({
   videoQuality: seed?.videoQuality ?? '',
   selectedEpisodes: [...(seed?.selectedEpisodes ?? [])],
   selectedStreamUrl: seed?.selectedStreamUrl ?? '',
+  selectedFormatId: seed?.selectedFormatId ?? '',
 })
 
 const saving = ref(false)
@@ -87,17 +88,24 @@ const distinctStreamCandidates = computed<DetectedMediaCandidate[]>(() => {
   const seen = new Set<string>()
   const out: DetectedMediaCandidate[] = []
   for (const cand of list) {
-    if (!cand?.url || cand.streamType === 'bilibili' || cand.streamType === 'ytdlp') continue
+    if (!cand?.url || cand.streamType === 'bilibili' || (cand.streamType === 'ytdlp' && cand.kind === 'video')) continue
     if (cand.streamType === 'newpipe' && cand.kind === 'video') continue
-    if (seen.has(cand.url)) continue
-    seen.add(cand.url)
+    const key = cand.formatId || cand.url
+    if (seen.has(key)) continue
+    seen.add(key)
     out.push(cand)
   }
   return out.length > 1 ? out : []
 })
 
+function streamSelected(cand: DetectedMediaCandidate) {
+  return cand.formatId ? form.selectedFormatId === cand.formatId : form.selectedStreamUrl === cand.url
+}
+
 function selectMediaStream(cand: DetectedMediaCandidate) {
-  form.selectedStreamUrl = cand.url
+  // Platform audio URLs may expire or be shared by multiple formats.
+  form.selectedFormatId = cand.formatId || ''
+  form.selectedStreamUrl = cand.formatId ? '' : cand.url
   if (form.adapter === 'auto') {
     form.adapter = 'media'
   }
@@ -208,6 +216,8 @@ watch(() => form.homepage, (nextUrl) => {
     probeError.value = ''
     form.selectedEpisodes = []
     form.selectedStreamUrl = ''
+    form.selectedFormatId = ''
+    form.videoQuality = ''
     if (!props.lockedImport && !props.importing && /^https?:\/\/[^/\s]+/i.test(trimmed)) {
       autoInspectTimer = window.setTimeout(() => {
         autoInspectTimer = null
@@ -279,14 +289,15 @@ async function runProbeVideo(opts: { auto?: boolean } = {}) {
     // Auto-select top-ranked stream when multiple distinct streams are found
     const multiStreams = distinctStreamCandidates.value
     if (multiStreams.length > 1) {
-      if (!form.selectedStreamUrl || !multiStreams.some(c => c.url === form.selectedStreamUrl)) {
-        form.selectedStreamUrl = multiStreams[0].url
+      if (!multiStreams.some(streamSelected)) {
+        selectMediaStream(multiStreams[0])
       }
       if (form.adapter === 'auto') {
         form.adapter = 'media'
       }
     } else {
       form.selectedStreamUrl = ''
+      form.selectedFormatId = ''
     }
 
     const res = inspected?.videoProbe ?? null
@@ -386,6 +397,7 @@ async function submit() {
           videoQuality: props.source.videoQuality ?? '',
           selectedEpisodes: [...(props.source.selectedEpisodes ?? [])],
           selectedStreamUrl: props.source.selectedStreamUrl ?? '',
+          selectedFormatId: props.source.selectedFormatId ?? '',
         }
       : {
           ...form,
@@ -399,7 +411,7 @@ async function submit() {
           browserProfile: form.browserProfile.trim(),
           videoQuality: form.videoQuality.trim(),
           selectedEpisodes: hasMultipleEpisodes.value ? [...form.selectedEpisodes] : [],
-          selectedStreamUrl: distinctStreamCandidates.value.length > 1 ? form.selectedStreamUrl.trim() : '',
+          selectedStreamUrl: form.selectedStreamUrl.trim(),
         }
     await props.save(payload, props.source)
     emit('close')
@@ -480,12 +492,12 @@ async function submit() {
       <div class="media-stream-list" role="radiogroup" aria-label="选择要导入的媒体流">
         <button
           v-for="(cand, idx) in distinctStreamCandidates"
-          :key="cand.url"
+          :key="cand.formatId || cand.url"
           type="button"
           role="radio"
           class="media-stream-item"
-          :class="{ active: form.selectedStreamUrl === cand.url }"
-          :aria-checked="form.selectedStreamUrl === cand.url"
+          :class="{ active: streamSelected(cand) }"
+          :aria-checked="streamSelected(cand)"
           :data-stream-kind="cand.kind"
           @click="selectMediaStream(cand)"
         >

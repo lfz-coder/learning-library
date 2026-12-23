@@ -163,6 +163,8 @@ public final class Media3ExportHelper {
                 );
                 Transformer transformer = new Transformer.Builder(context)
                     .setAssetLoaderFactory(assetLoaderFactory)
+                    // Avoid native MPEG4Writer aborts on Annex B HLS samples (Android 14).
+                    .setMuxerFactory(new androidx.media3.transformer.InAppMuxer.Factory.Builder().build())
                     .addListener(new Transformer.Listener() {
                         @Override
                         public void onCompleted(Composition composition, ExportResult exportResult) {

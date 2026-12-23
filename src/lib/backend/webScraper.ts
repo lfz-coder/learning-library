@@ -142,6 +142,7 @@ export interface PublicPlatformVideoStream {
 }
 
 export interface PublicPlatformAudioStream {
+  hls?: boolean
   url: string
   mime: string
   ext: string

@@ -46,6 +46,7 @@ public final class HlsPlaylistParser {
         public final List<String> segmentUrls;
         public final boolean hasSeparateAudio;
         public final List<Variant> variants;
+        public final List<String> renditionUrls = new ArrayList<>();
 
         public ParsedPlaylist(
             boolean isMaster,
@@ -105,6 +106,7 @@ public final class HlsPlaylistParser {
         boolean expectVariantUrl = false;
         List<String> segments = new ArrayList<>();
         List<Variant> variants = new ArrayList<>();
+        List<String> renditions = new ArrayList<>();
 
         String[] lines = playlistText.replace("\r\n", "\n").replace('\r', '\n').split("\n");
         for (String rawLine : lines) {
@@ -113,7 +115,7 @@ public final class HlsPlaylistParser {
 
             if (line.startsWith("#")) {
                 String upper = line.toUpperCase(Locale.ROOT);
-                if (upper.startsWith("#EXT-X-KEY:")) {
+                if (upper.startsWith("#EXT-X-KEY:") || upper.startsWith("#EXT-X-SESSION-KEY:")) {
                     Matcher m = METHOD_PATTERN.matcher(line);
                     if (m.find()) {
                         String method = m.group(1).trim().toUpperCase(Locale.ROOT);
@@ -126,8 +128,10 @@ public final class HlsPlaylistParser {
                         encryptionMethod = "UNKNOWN";
                     }
                 } else if (upper.startsWith("#EXT-X-MEDIA:")) {
-                    if (MEDIA_TYPE_AUDIO_PATTERN.matcher(line).find() && URI_PATTERN.matcher(line).find()) {
-                        hasSeparateAudio = true;
+                    Matcher uri = URI_PATTERN.matcher(line);
+                    if (uri.find()) {
+                        renditions.add(resolveHttpUrl(base, uri.group(1)));
+                        if (MEDIA_TYPE_AUDIO_PATTERN.matcher(line).find()) hasSeparateAudio = true;
                     }
                 } else if (upper.startsWith("#EXT-X-STREAM-INF:")) {
                     isMaster = true;
@@ -168,7 +172,7 @@ public final class HlsPlaylistParser {
             }
         }
 
-        return new ParsedPlaylist(
+        ParsedPlaylist result = new ParsedPlaylist(
             isMaster,
             encrypted,
             encryptionMethod,
@@ -178,6 +182,8 @@ public final class HlsPlaylistParser {
             hasSeparateAudio,
             variants
         );
+        result.renditionUrls.addAll(renditions);
+        return result;
     }
 
     private static long parseLongSafe(String raw) {

@@ -24,7 +24,7 @@ function escapeHtmlAttr(s: string): string {
     .replaceAll("'", '&#39;')
 }
 
-function buildVideoLinkCardHtml(iframeUrl: string, title: string, pageUrl: string): string {
+export function buildVideoLinkCardHtml(iframeUrl: string, title: string, pageUrl: string): string {
   let host = ''
   let pageHost = ''
   try {

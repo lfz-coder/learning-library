@@ -342,6 +342,10 @@ public class WebScraperPlugin extends Plugin {
                         }
                         fos.flush();
                     }
+                    long expected = conn.getContentLengthLong();
+                    if (written == 0 || (encoding == null && expected > 0 && written != expected)) {
+                        throw new IOException("下载文件为空或不完整");
+                    }
                     MediaMuxerHelper.copyOrMoveAtomically(tmpFile, destFile, cancelled);
                     deleteQuietly(tmpFile);
                     tmpFile = null;
@@ -675,6 +679,7 @@ public class WebScraperPlugin extends Plugin {
                     item.put("codec", opt.codec);
                     item.put("bitrate", opt.bitrate);
                     item.put("label", opt.label);
+                    item.put("hls", opt.hls);
                     aArr.put(item);
                 }
                 res.put("audioStreams", aArr);
@@ -870,6 +875,22 @@ public class WebScraperPlugin extends Plugin {
                     break;
                 }
 
+                // Media3 may select any rendition when given a master with separate audio.
+                if (topParsed != null && topParsed.hasSeparateAudio) {
+                    java.util.Set<String> playlists = new java.util.LinkedHashSet<>(topParsed.renditionUrls);
+                    for (HlsPlaylistParser.Variant variant : topParsed.variants) playlists.add(variant.url);
+                    playlists.remove(currentUrl);
+                    if (playlists.size() > 32) throw new IOException("HLS 子清单数量过多");
+                    for (String child : playlists) {
+                        if (child.isEmpty()) throw new IOException("无效的 HLS 子清单地址");
+                        String body = fetchTextSync(child, headersObj, referer, 20000, taskId, cancelled);
+                        HlsPlaylistParser.ParsedPlaylist rendition = HlsPlaylistParser.parse(body, child);
+                        if (rendition.encrypted || rendition.isMaster || !body.trim().startsWith("#EXTM3U")) {
+                            throw new IOException("子清单加密或格式不受支持，无法离线保存");
+                        }
+                    }
+                }
+
                 // Prefer Media3 Transformer for multi-bitrate / separate-audio / fMP4 HLS streams.
                 // When master playlist has separate audio tracks (#EXT-X-MEDIA:TYPE=AUDIO), pass the master URL so Media3 muxes A+V.
                 // Otherwise pass the resolved variant URL (preserving user-selected quality URL when provided directly).
@@ -904,7 +925,8 @@ public class WebScraperPlugin extends Plugin {
                 } catch (Exception media3Err) {
                     // Fallback to legacy single-track public HLS segment downloader + MediaMuxer
                     deleteQuietly(media3Tmp);
-                    if (mediaParsed == null || mediaParsed.segmentUrls.isEmpty()) {
+                    // Concatenating the video variant alone would silently discard separate audio.
+                    if ((topParsed != null && topParsed.hasSeparateAudio) || mediaParsed == null || mediaParsed.segmentUrls.isEmpty()) {
                         throw media3Err;
                     }
                 }
@@ -1269,14 +1291,27 @@ public class WebScraperPlugin extends Plugin {
                 if (status != 200 && status != 206) {
                     throw new IOException("下载流失败 (HTTP " + status + ")");
                 }
+                if (status == 206) {
+                    String range = conn.getHeaderField("Content-Range");
+                    if (range == null || !range.startsWith("bytes " + downloaded + "-")) {
+                        throw new IOException("断点续传偏移不匹配");
+                    }
+                    try {
+                        long reportedTotal = Long.parseLong(range.substring(range.lastIndexOf('/') + 1));
+                        if (reportedTotal <= 0 || (totalBytes > 0 && reportedTotal != totalBytes)) {
+                            throw new IOException("分段下载总长度不匹配");
+                        }
+                        totalBytes = reportedTotal;
+                    } catch (NumberFormatException invalid) {
+                        throw new IOException("无法确认分段下载总长度", invalid);
+                    }
+                }
                 boolean append = (status == 206 && downloaded > 0);
                 if (!append) {
                     downloaded = 0;
                 }
                 long contentLen = conn.getContentLengthLong();
-                if (contentLen > 0) {
-                    totalBytes = append ? downloaded + contentLen : contentLen;
-                }
+                if (status == 200) totalBytes = contentLen;
 
                 long lastEmitMs = 0L;
                 try (InputStream in = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(targetFile, append)) {
@@ -1297,6 +1332,9 @@ public class WebScraperPlugin extends Plugin {
                         }
                     }
                     fos.flush();
+                }
+                if (totalBytes > 0 && downloaded != totalBytes) {
+                    throw new IOException("下载流长度不完整");
                 }
                 listener.onProgress(downloaded, totalBytes > 0 ? totalBytes : downloaded);
                 if (downloaded <= 0) {

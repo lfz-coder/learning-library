@@ -1,3 +1,4 @@
+import { fetchMobileRemoteMedia } from '../src/lib/backend/mobileMediaInspect.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
@@ -968,6 +969,11 @@ test('mobile v0.9.0: multi-stream ranking, DASH (.mpd) detection & ContentProtec
   assert.ok(scraper.calls.dashCalls && scraper.calls.dashCalls.length === 1)
   assert.equal(scraper.calls.dashCalls[0].manifestUrl, 'https://dash.example.com/public.mpd')
 
+  const hosted = await fetchMobileRemoteMedia({ url: dashSource.homepage, scraper })
+  assert.equal(scraper.calls.dashCalls.length, 2)
+  assert.equal(hosted.mime, 'video/mp4')
+  assert.ok(hosted.url.endsWith('.mp4'))
+
   // 3. Encrypted DASH (<ContentProtection>) is cleanly rejected as protected
   const dashDrm = await router.handle('/api/media/inspect', 'POST', {
     url: 'https://dash.example.com/drm.mpd',
@@ -999,6 +1005,9 @@ test('mobile v0.9.0: multi-stream ranking, DASH (.mpd) detection & ContentProtec
   const audioHtml = await fs.readText(`podcast-pick-src/${audioPages[0].local_path}`)
   assert.match(audioHtml, /<audio\b[^>]+controls/)
   assert.match(audioHtml, /\.m4a/)
+  const expired = router.importQueue.startImport({ ...audioSource, selectedStreamUrl: 'https://media.example.com/gone.m4a' })
+  assert.equal((await router.importQueue.waitForTask(expired.id)).status, 'failed')
+  assert.equal(await fs.readText(`podcast-pick-src/${audioPages[0].local_path}`), audioHtml)
 })
 
 test('mobile NewPipeExtractor inspects YouTube separated streams, muxes 1080P, attaches public subtitles, and supports SoundCloud audio & protected fallback', async () => {
@@ -1232,6 +1241,26 @@ test('mobile NewPipeExtractor inspects YouTube separated streams, muxes 1080P, a
   assert.equal(restricted.kind, 'article')
   assert.equal(restricted.protectedMedia, true)
   assert.match(restricted.reason || '', /年龄限制/)
+
+  const linkTask = router.importQueue.startImport({ ...scSource, id: 'restricted', homepage: restricted.url })
+  assert.equal((await router.importQueue.waitForTask(linkTask.id)).status, 'succeeded')
+  const [link] = await db.query('SELECT local_path FROM imported_pages WHERE source_id = ?', ['restricted'])
+  const card = await fs.readText(`restricted/${link.local_path}`)
+  assert.match(card, /koma-video-link-card/)
+  assert.ok(card.includes(restricted.url))
+  assert.doesNotMatch(card, /<video|<iframe/)
+
+  // HLS-only audio URLs can have no .m3u8 suffix. Never store the playlist as audio.
+  const originalInspect = scraper.inspectPublicPlatformMedia
+  scraper.inspectPublicPlatformMedia = async (opts) => ({
+    ...await originalInspect(opts),
+    audioStreams: [{ url: 'https://cdn.example/playlist', hls: true, ext: '.mp3', mime: 'audio/mpeg' }],
+  })
+  const hlsAudio = await fetchMobileRemoteMedia({ url: scInspect.url, scraper })
+  assert.equal(hlsAudio.mime, 'audio/mp4')
+  assert.ok(hlsAudio.url.endsWith('.m4a'))
+  assert.equal(scraper.calls.hlsCalls.at(-1).playlistUrl, 'https://cdn.example/playlist')
+  scraper.inspectPublicPlatformMedia = originalInspect
 
   // 6. Non-protected NewPipeExtractor failure falls back cleanly to generic HTML5 inspect
   const fallback = await router.handle('/api/media/inspect', 'POST', {

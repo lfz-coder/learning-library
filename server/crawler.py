@@ -89,6 +89,7 @@ class Crawler:
             or (is_public_platform_media_url(self.source.homepage) and has_yt_dlp())
             or self.source.adapter == "media"
             or bool((self.source.videoQuality or "").strip())
+            or bool(self.source.selectedFormatId)
             or bool((getattr(self.source, "selectedStreamUrl", "") or "").strip())
         ):
             importer = GenericMediaImporter(

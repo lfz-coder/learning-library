@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import {
+  BUNDLED_APP_INFO,
   cancelUpdateDownload,
   checkGithubUpdate,
   checkLanApkUpdate,
@@ -50,12 +51,7 @@ onMounted(async () => {
   try {
     appInfo.value = await getInstalledAppInfo()
   } catch {
-    appInfo.value = {
-      applicationId: 'com.lfzcoder.learninglibrary',
-      versionName: '0.8.1',
-      versionCode: 13,
-      canRequestPackageInstalls: false,
-    }
+    appInfo.value = { ...BUNDLED_APP_INFO }
   }
 })
 
@@ -183,7 +179,7 @@ async function handleCleanupCache() {
     <div class="storage-card-header">
       <span class="storage-card-title">版本与更新</span>
       <span class="storage-mode-pill" data-mode="directory" data-testid="app-version-pill">
-        v{{ appInfo?.versionName || '0.8.1' }} ({{ appInfo?.versionCode || 13 }})
+        v{{ appInfo?.versionName || BUNDLED_APP_INFO.versionName }} ({{ appInfo?.versionCode || BUNDLED_APP_INFO.versionCode }})
       </span>
     </div>
 

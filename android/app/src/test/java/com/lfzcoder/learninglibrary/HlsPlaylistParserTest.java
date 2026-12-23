@@ -6,6 +6,11 @@ import static org.junit.Assert.*;
 
 public class HlsPlaylistParserTest {
     @Test
+    public void rejectsEncryptedSessionKey() {
+        assertTrue(HlsPlaylistParser.parse("#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"key\"", "https://example.org/master.m3u8").encrypted);
+    }
+
+    @Test
     public void parsesMasterPlaylistAndSelectsHighestBandwidth() {
         String master = "#EXTM3U\n"
             + "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n"
@@ -67,6 +72,7 @@ public class HlsPlaylistParserTest {
         HlsPlaylistParser.ParsedPlaylist parsed = HlsPlaylistParser.parse(master, "https://cdn.example.com/stream/master.m3u8");
         assertTrue(parsed.isMaster);
         assertTrue(parsed.hasSeparateAudio);
+        assertFalse(parsed.renditionUrls.isEmpty());
         assertFalse(parsed.encrypted);
         assertEquals(2, parsed.variants.size());
         assertEquals("1920x1080", parsed.variants.get(1).resolution);

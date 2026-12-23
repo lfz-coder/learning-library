@@ -571,7 +571,8 @@ def adapter_for(homepage: str, pattern: str = "", preferred: str = "auto") -> Si
         return MkDocsAdapter()
     if preferred == "d2l":
         return D2LAdapter()
-    if preferred in ("generic","generic-html"):
+    # Crawler dispatches media before HTML discovery. Preview still needs a page adapter.
+    if preferred in ("generic", "generic-html", "media"):
         return GenericHtmlAdapter()
     if preferred == "csdn" or (preferred in ("", "auto") and CsdnAdapter.supports(homepage)):
         return CsdnAdapter()

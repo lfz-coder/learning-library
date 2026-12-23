@@ -32,7 +32,7 @@ public final class MediaMuxerHelper {
 
     /**
      * Remux separate DASH video (.m4s) and audio (.m4s) files losslessly into a standard .mp4 file.
-     * If audioFile is null or does not exist, falls back to single-track copy/move.
+     * If audioFile is null, falls back to single-track copy/move.
      */
     public static void muxAudioVideo(
         File videoFile,
@@ -45,9 +45,13 @@ public final class MediaMuxerHelper {
         }
         checkCancelled(cancelled);
 
-        if (audioFile == null || !audioFile.isFile() || audioFile.length() == 0) {
+        if (audioFile == null) {
             copyOrMoveAtomically(videoFile, outputFile, cancelled);
             return;
+        }
+
+        if (!audioFile.isFile() || audioFile.length() == 0) {
+            throw new IOException("音频轨临时文件不存在或为空");
         }
 
         File parent = outputFile.getParentFile();
@@ -77,23 +81,21 @@ public final class MediaMuxerHelper {
 
             audioExtractor.setDataSource(audioFile.getAbsolutePath());
             int srcAudioTrack = findTrackIndex(audioExtractor, "audio/");
-            MediaFormat audioFormat = null;
-            if (srcAudioTrack >= 0) {
-                audioExtractor.selectTrack(srcAudioTrack);
-                audioFormat = audioExtractor.getTrackFormat(srcAudioTrack);
-            }
+            if (srcAudioTrack < 0) throw new IOException("未在音频流中检测到有效音频轨");
+            audioExtractor.selectTrack(srcAudioTrack);
+            MediaFormat audioFormat = audioExtractor.getTrackFormat(srcAudioTrack);
 
             checkCancelled(cancelled);
 
             muxer = new MediaMuxer(outputFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int dstVideoTrack = muxer.addTrack(videoFormat);
-            int dstAudioTrack = audioFormat != null ? muxer.addTrack(audioFormat) : -1;
+            int dstAudioTrack = muxer.addTrack(audioFormat);
 
             int bufSize = DEFAULT_BUFFER_SIZE;
             if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                 bufSize = Math.max(bufSize, videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
             }
-            if (audioFormat != null && audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+            if (audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                 bufSize = Math.max(bufSize, audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
             }
             bufSize = Math.min(bufSize, MAX_BUFFER_SIZE);
@@ -103,9 +105,7 @@ public final class MediaMuxerHelper {
 
             ByteBuffer buffer = ByteBuffer.allocateDirect(bufSize);
             copyTrackSamples(videoExtractor, muxer, dstVideoTrack, buffer, cancelled);
-            if (dstAudioTrack >= 0) {
-                copyTrackSamples(audioExtractor, muxer, dstAudioTrack, buffer, cancelled);
-            }
+            copyTrackSamples(audioExtractor, muxer, dstAudioTrack, buffer, cancelled);
 
             muxer.stop();
             muxerStarted = false;
@@ -279,12 +279,10 @@ public final class MediaMuxerHelper {
             if (size < 0) {
                 break;
             }
+            // B-frames have out-of-order presentation timestamps in decode order.
             long pts = extractor.getSampleTime();
             if (pts < 0) {
                 pts = lastPts >= 0 ? lastPts + 1 : 0;
-            } else if (lastPts >= 0 && pts < lastPts) {
-                // Guard against non-monotonic timestamps in malformed streams.
-                pts = lastPts;
             }
             lastPts = pts;
 
@@ -306,6 +304,7 @@ public final class MediaMuxerHelper {
             extractor.advance();
             sampleCount++;
         }
+        if (sampleCount == 0) throw new IOException("媒体轨道为空");
     }
 
     private static void syncParent(File parent) throws IOException {

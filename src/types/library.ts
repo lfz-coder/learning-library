@@ -8,7 +8,7 @@ export interface SourceGroup {
   readonly createdAt: string
   readonly updatedAt: string
 }
-export interface SourceConfig extends Source { readonly crawlPattern:string; readonly enabled:boolean; readonly imported?:boolean; readonly groupId?:string|null; readonly pinned?:boolean; readonly pinnedAt?:string|null; readonly createdAt:string; readonly updatedAt:string; readonly archivedAt?:string; readonly diskBytes?:number; readonly retentionDays?:number; readonly adapter?:string; readonly pageConcurrency?:number; readonly rateLimit?:number; readonly proxy?:string; readonly timeout?:number; readonly retries?:number; readonly importMode?:'auto'|'direct'|'browser'; readonly browserProfile?:string; readonly videoQuality?:string; readonly selectedEpisodes?:string[]; readonly selectedStreamUrl?:string }
+export interface SourceConfig extends Source { readonly crawlPattern:string; readonly enabled:boolean; readonly imported?:boolean; readonly groupId?:string|null; readonly pinned?:boolean; readonly pinnedAt?:string|null; readonly createdAt:string; readonly updatedAt:string; readonly archivedAt?:string; readonly diskBytes?:number; readonly retentionDays?:number; readonly adapter?:string; readonly pageConcurrency?:number; readonly rateLimit?:number; readonly proxy?:string; readonly timeout?:number; readonly retries?:number; readonly importMode?:'auto'|'direct'|'browser'; readonly browserProfile?:string; readonly videoQuality?:string; readonly selectedEpisodes?:string[]; readonly selectedStreamUrl?:string; readonly selectedFormatId?:string }
 export interface MediaToolsStatus {
   ytDlp: { available: boolean; version: string }
   ffmpeg?: { available: boolean }

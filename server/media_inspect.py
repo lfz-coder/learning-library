@@ -7,13 +7,16 @@ import importlib.util
 import ipaddress
 import json
 import mimetypes
+import os
 import re
+import signal
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -79,7 +82,7 @@ _PLAYER_SCRIPT_HINT_RE = re.compile(
     r"(?:video\.js|video-js|dplayer|artplayer|plyr(?:\.min)?\.js|jwplayer|hls(?:\.min)?\.js|dash\.all|flv(?:\.min)?\.js|xgplayer|ckplayer|shaka-player)",
     re.IGNORECASE,
 )
-_HLS_ENCRYPTED_KEY_RE = re.compile(r"#EXT-X-KEY:[^\r\n]*METHOD=(?!NONE\b)[A-Z0-9-]+", re.IGNORECASE)
+_HLS_ENCRYPTED_KEY_RE = re.compile(r"#EXT-X-(?:SESSION-)?KEY:[^\r\n]*METHOD=(?!NONE\b)[A-Z0-9-]+", re.IGNORECASE)
 _MAX_IFRAME_DEPTH = 2
 _MAX_IFRAME_FETCHES = 6
 
@@ -248,7 +251,7 @@ def _preflight_media_candidate(
             with opener.open(req, timeout=timeout) as resp:
                 ct = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 snippet = resp.read(65536).decode("utf-8", "replace")
-                if ct in ("text/html", "application/xhtml+xml", "application/xml", "text/xml") and "#EXTM3U" not in snippet:
+                if not snippet.lstrip("\ufeff \r\n\t").startswith("#EXTM3U"):
                     return False, PROTECTED_MEDIA_REASON
                 if _HLS_ENCRYPTED_KEY_RE.search(snippet):
                     return False, "该视频流已加密（受站点保护），暂无法离线保存"
@@ -266,7 +269,7 @@ def _preflight_media_candidate(
             with opener.open(req, timeout=timeout) as resp:
                 ct = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 snippet = resp.read(131072).decode("utf-8", "replace")
-                if ct in ("text/html", "application/xhtml+xml") and "<MPD" not in snippet.upper():
+                if not re.search(r"<(?:[\w.-]+:)?MPD\b", snippet):
                     return False, PROTECTED_MEDIA_REASON
                 if _DASH_ENCRYPTED_RE.search(snippet):
                     return False, "该视频流已加密（受站点保护），暂无法离线保存"
@@ -357,7 +360,7 @@ def _probe_with_yt_dlp(
     base_cmd = _yt_dlp_command()
     if not base_cmd:
         return None
-    cmd = [*base_cmd, "--dump-single-json", "--no-playlist", "--no-warnings", "--skip-download"]
+    cmd = [*base_cmd, "--ignore-config", "--dump-single-json", "--no-playlist", "--no-warnings", "--skip-download"]
     if proxy:
         cmd.extend(["--proxy", proxy])
     cmd.append(url)
@@ -393,12 +396,15 @@ def _probe_with_yt_dlp(
     by_height: dict[int, dict[str, Any]] = {}
     for fmt in formats:
         vcodec = str(fmt.get("vcodec") or "none")
+        # Generic HTML5 entries may carry video_ext but no codec metadata.
+        if not fmt.get("vcodec") and fmt.get("video_ext") in ("mp4", "webm", "mov"):
+            vcodec = "unknown"
         if vcodec == "none":
             continue
         height = int(fmt.get("height") or 0)
         width = int(fmt.get("width") or 0)
         ext = str(fmt.get("ext") or "mp4").lower()
-        has_audio = str(fmt.get("acodec") or "none") != "none"
+        has_audio = fmt.get("acodec") != "none"
         tbr = float(fmt.get("tbr") or 0)
         score = (1 if has_audio else 0, 1 if ext == "mp4" else 0, tbr)
         prev = by_height.get(height)
@@ -506,7 +512,13 @@ def _probe_with_yt_dlp(
             "reason": f"通过 {plat_label} 识别到 {len(audio_cands)} 条公开音频流",
         }
 
+    has_audio_track = any(f.get("vcodec") == "none" and f.get("acodec") not in (None, "none") for f in formats)
+    can_merge = has_ffmpeg() and has_audio_track
     sorted_fmts = sorted(by_height.values(), key=lambda x: x["height"], reverse=True)
+    if has_audio_track and not can_merge:
+        sorted_fmts = [f for f in sorted_fmts if f["has_audio"]]
+        if not sorted_fmts:
+            return None
     qualities: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
     for idx, fmt in enumerate(sorted_fmts, 1):
@@ -515,7 +527,7 @@ def _probe_with_yt_dlp(
         short = f"{h}P" if h > 0 else fmt["ext"].upper()[:8]
         est_bytes = int(fmt["filesize"]) if fmt.get("filesize") else None
         qn = h if h > 0 else idx
-        fmt_sel = f"{fmt['format_id']}+bestaudio/best" if (fmt["format_id"] and not fmt["has_audio"] and has_ffmpeg()) else (fmt["format_id"] or "best")
+        fmt_sel = f"{fmt['format_id']}+bestaudio" if (fmt["format_id"] and not fmt["has_audio"] and can_merge) else (fmt["format_id"] or "best")
         qualities.append({
             "qn": qn,
             "label": label,
@@ -528,7 +540,7 @@ def _probe_with_yt_dlp(
             "estimatedSizeText": format_size(est_bytes) if est_bytes else "",
             "access": "available",
             "accessLabel": _ACCESS_LABELS["available"],
-            "hasAudio": bool(fmt["has_audio"] or has_ffmpeg()),
+            "hasAudio": bool(fmt["has_audio"] or can_merge),
             "recommended": idx == 1,
             "src": url,
             "formatId": fmt_sel,
@@ -584,6 +596,45 @@ def _probe_with_yt_dlp(
     }
 
 
+def _run_media_command(
+    cmd: list[str], *, timeout: int, cancel_event: threading.Event | None, output_dir: Path | None = None,
+) -> subprocess.CompletedProcess:
+    if cancel_event is None:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if cancel_event.is_set():
+        raise ImportInterrupted("导入已取消")
+    # A large import may take longer than the idle timeout while still making progress.
+    deadline = time.monotonic() + timeout
+    last_size = 0
+    with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                          start_new_session=os.name == "posix") as proc:
+        try:
+            while not cancel_event.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    size = sum(f.stat().st_size for f in output_dir.iterdir() if f.is_file()) if output_dir else 0
+                    if size <= last_size:
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    last_size = size
+                    deadline = time.monotonic() + timeout
+                    remaining = timeout
+                try:
+                    _, stderr = proc.communicate(timeout=min(remaining, 0.25))
+                    return subprocess.CompletedProcess(cmd, proc.returncode, stderr=stderr)
+                except subprocess.TimeoutExpired:
+                    continue
+            raise ImportInterrupted("导入已取消")
+        finally:
+            if proc.poll() is None:
+                if os.name == "posix":
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    proc.kill()
+
+
 def _download_with_yt_dlp(
     url: str,
     dest: Path,
@@ -592,32 +643,35 @@ def _download_with_yt_dlp(
     audio_only: bool = False,
     proxy: str = "",
     timeout: int = 300,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     base_cmd = _yt_dlp_command()
     if not base_cmd:
         raise AssetUploadError("本地未安装 yt-dlp，无法使用通用引擎下载", status=422)
     with tempfile.TemporaryDirectory(prefix="ll-ytdlp-") as dl_tmp:
         out_tmpl = str(Path(dl_tmp) / "media.%(ext)s")
-        cmd = [*base_cmd, "--no-playlist", "--no-warnings", "--no-part", "-o", out_tmpl]
+        cmd = [*base_cmd, "--ignore-config", "--no-playlist", "--no-warnings", "--no-part", "-o", out_tmpl]
         if format_id:
             cmd.extend(["-f", format_id])
         elif audio_only:
             cmd.extend(["-f", "bestaudio/best"])
         if not audio_only and has_ffmpeg():
-            cmd.extend(["--merge-output-format", "mp4"])
+            cmd.extend(["--merge-output-format", "mp4", "--remux-video", "mp4"])
         if proxy:
             cmd.extend(["--proxy", proxy])
         cmd.append(url)
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = _run_media_command(cmd, timeout=timeout, cancel_event=cancel_event, output_dir=Path(dl_tmp))
         if proc.returncode != 0:
             raise AssetUploadError(f"yt-dlp 下载失败：{(proc.stderr or '').strip()[:240]}", status=502)
         files = sorted(
-            (p for p in Path(dl_tmp).iterdir() if p.is_file() and p.stat().st_size > 0),
+            (p for p in Path(dl_tmp).glob("media.*") if p.stem == "media" and p.is_file() and p.stat().st_size > 0),
             key=lambda p: p.stat().st_size,
             reverse=True,
         )
         if not files:
             raise AssetUploadError("yt-dlp 未产出有效的媒体文件", status=502)
+        if len(files) != 1 or files[0].suffix.lower() != dest.suffix.lower():
+            raise AssetUploadError("yt-dlp 输出格式与所选媒体不一致，请检查 ffmpeg", status=502)
         shutil.copy2(files[0], dest)
 
 
@@ -686,6 +740,7 @@ def _fetch_yt_dlp_subtitles(
             out_tmpl = str(sub_dir / "sub.%(ext)s")
             cmd = [
                 *base_cmd,
+                "--ignore-config",
                 "--skip-download",
                 "--no-playlist",
                 "--no-warnings",
@@ -1191,6 +1246,14 @@ def inspect_media_url(
             "sourceHint": "直链",
             "confidence": 98,
         }
+        if stream_type in ("hls", "dash"):
+            reachable, reason = _preflight_media_candidate(cand, proxy=proxy, timeout=min(timeout, 8.0))
+            if not reachable:
+                return {
+                    "url": cleaned, "finalUrl": cand["url"], "title": name, "kind": "article",
+                    "platform": "web", "mime": cand["mime"], "candidates": [], "videoProbe": None,
+                    "canHostLocally": False, "protectedMedia": True, "embedUrl": cleaned, "reason": reason,
+                }
         return {
             "url": cleaned,
             "finalUrl": cleaned,
@@ -1218,6 +1281,14 @@ def inspect_media_url(
             "label": f"直链{'图片' if detected_kind == 'image' else '音频' if detected_kind == 'audio' else '视频'} ({resolved_ext.lstrip('.').upper()})",
             "streamType": stream_type,
         }
+        if stream_type in ("hls", "dash"):
+            reachable, reason = _preflight_media_candidate(cand, proxy=proxy, timeout=min(timeout, 8.0))
+            if not reachable:
+                return {
+                    "url": cleaned, "finalUrl": cand["url"], "title": name, "kind": "article",
+                    "platform": "web", "mime": cand["mime"], "candidates": [], "videoProbe": None,
+                    "canHostLocally": False, "protectedMedia": True, "embedUrl": cleaned, "reason": reason,
+                }
         return {
             "url": cleaned,
             "finalUrl": final_url,
@@ -1227,7 +1298,7 @@ def inspect_media_url(
             "mime": ct,
             "candidates": [cand],
             "videoProbe": _build_simple_video_probe(final_url, name, [cand], platform=stream_type) if detected_kind == "video" else None,
-            "canHostLocally": True,
+            "canHostLocally": stream_type == "direct" or has_ffmpeg(),
             "reason": f"通过 Content-Type ({ct}) 识别为{'图片' if detected_kind == 'image' else '音频' if detected_kind == 'audio' else '视频'}",
         }
 
@@ -1496,27 +1567,54 @@ def inspect_media_url(
     }
 
 
-def _download_hls_to_mp4(
+def _download_manifest_to_mp4(
     url: str,
     dest: Path,
     *,
+    stream_type: str,
     referer: str = "",
     extra_headers: dict[str, str] | None = None,
     proxy: str = "",
     timeout: int = 300,
+    cancel_event: threading.Event | None = None,
 ) -> None:
+    label = stream_type.upper()
     if not has_ffmpeg():
-        raise AssetUploadError("本地未检测到 ffmpeg，无法离线封装 HLS (.m3u8) 视频流", status=422)
-    # Check playlist encryption before invoking ffmpeg; never bypass DRM/encryption
-    try:
-        raw_pl, _ = _http_get_bytes(url, referer=referer, extra_headers=extra_headers, proxy=proxy, timeout=15.0, max_bytes=1024 * 1024)
-        if raw_pl and _HLS_ENCRYPTED_KEY_RE.search(raw_pl.decode("utf-8", "replace")):
+        raise AssetUploadError(f"本地未检测到 ffmpeg，无法离线封装 {label} 视频流", status=422)
+    # Check the complete manifest, including HLS variant and rendition playlists.
+    pending = [url]
+    checked: set[str] = set()
+    while pending:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ImportInterrupted("导入已取消")
+        current = pending.pop()
+        if current in checked:
+            continue
+        if len(checked) >= 32 or urllib.parse.urlsplit(current).scheme not in ("http", "https"):
+            raise AssetUploadError("媒体清单层级或地址不受支持", status=422)
+        checked.add(current)
+        try:
+            raw, _ = _http_get_bytes(current, referer=referer, extra_headers=extra_headers,
+                                     proxy=proxy, timeout=15.0, max_bytes=4 * 1024 * 1024)
+        except Exception as exc:
+            raise AssetUploadError(f"无法检查 {label} 清单", status=502) from exc
+        manifest = raw.decode("utf-8-sig", "replace").strip()
+        if stream_type == "dash":
+            valid = re.search(r"<(?:[\w.-]+:)?MPD\b", manifest)
+            encrypted = _DASH_ENCRYPTED_RE.search(manifest)
+        else:
+            valid = manifest.startswith("#EXTM3U")
+            encrypted = _HLS_ENCRYPTED_KEY_RE.search(manifest)
+            if "#EXT-X-STREAM-INF:" in manifest:
+                children = [line.strip() for line in manifest.splitlines() if line.strip() and not line.strip().startswith("#")]
+                children.extend(re.findall(r'^#EXT-X-MEDIA:.*?URI="([^"]+)"', manifest, re.MULTILINE))
+                pending.extend(urllib.parse.urljoin(current, child) for child in children)
+        if encrypted:
             raise AssetUploadError("该视频流已加密（受站点保护），暂无法离线保存", status=403)
-    except AssetUploadError:
-        raise
-    except Exception:
-        pass
-    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+        if not valid:
+            raise AssetUploadError(f"无效的 {label} 清单", status=422)
+    cmd = ["ffmpeg", "-nostdin", "-y", "-xerror", "-loglevel", "error",
+           "-protocol_whitelist", "http,https,tcp,tls"]
     hdr_lines: list[str] = []
     ua = (extra_headers or {}).get("User-Agent") or (extra_headers or {}).get("user-agent") or USER_AGENT
     hdr_lines.append(f"User-Agent: {ua}")
@@ -1526,10 +1624,10 @@ def _download_hls_to_mp4(
         cmd.extend(["-headers", "\r\n".join(hdr_lines) + "\r\n"])
     if proxy:
         cmd.extend(["-http_proxy", proxy])
-    cmd.extend(["-i", url, "-c", "copy", "-bsf:a", "aac_adtstoasc", str(dest)])
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    cmd.extend(["-i", url, "-c", "copy", str(dest)])
+    proc = _run_media_command(cmd, timeout=timeout, cancel_event=cancel_event, output_dir=dest.parent)
     if proc.returncode != 0 or not dest.exists() or dest.stat().st_size <= 0:
-        raise AssetUploadError(f"HLS 视频封装失败：{(proc.stderr or '').strip()[:240]}", status=502)
+        raise AssetUploadError(f"{label} 视频封装失败：{(proc.stderr or '').strip()[:240]}", status=502)
 
 
 def fetch_remote_media(
@@ -1571,12 +1669,16 @@ def fetch_remote_media(
             ext = str(chosen.get("ext") or (".m4a" if audio_only else ".mp4"))
             out_file = tmp_path / f"ytdlp{ext}"
             _download_with_yt_dlp(media_url, out_file, format_id=str(chosen.get("formatId") or ""), audio_only=audio_only, proxy=proxy)
+            if out_file.stat().st_size > 100 * 1024 * 1024:
+                raise AssetUploadError("媒体文件超过 100MB 上限", status=413)
             data = out_file.read_bytes()
             filename = f"{Path(title).stem or ('audio' if audio_only else 'video')}{ext}"
             mime = str(chosen.get("mime") or ("audio/mp4" if audio_only else "video/mp4"))
-        elif stream_type == "hls":
+        elif stream_type in ("hls", "dash"):
             out_file = tmp_path / "stream.mp4"
-            _download_hls_to_mp4(media_url, out_file, referer=eff_referer, extra_headers=cand_headers, proxy=proxy)
+            _download_manifest_to_mp4(media_url, out_file, stream_type=stream_type, referer=eff_referer, extra_headers=cand_headers, proxy=proxy)
+            if out_file.stat().st_size > 100 * 1024 * 1024:
+                raise AssetUploadError("媒体文件超过 100MB 上限", status=413)
             data = out_file.read_bytes()
             filename = f"{Path(title).stem or 'video'}.mp4"
             mime = "video/mp4"
@@ -1632,7 +1734,7 @@ def fetch_remote_media(
         media_dir.mkdir(parents=True, exist_ok=True)
         target = media_dir / f"{checksum[:16]}{ext}"
         if not target.exists():
-            target.write_bytes(data)
+            publish(target, data)
         result: dict[str, Any] = {
             "url": f"/content/_media/{target.name}",
             "name": filename,
@@ -1704,6 +1806,12 @@ class GenericMediaImporter:
         kind = info.get("kind")
         candidates = info.get("candidates") or []
         if kind not in ("image", "audio", "video") or not candidates:
+            if info.get("protectedMedia") and is_public_platform_media_url(url):
+                from .adapters import _build_video_link_card
+                title = self.source.name or info.get("title") or url
+                card = _build_video_link_card(BeautifulSoup("", "html.parser"), url, title, url)
+                self._save_chapter(url, title, str(card))
+                return {"pages": 1, "assets": 0, "title": title, "kind": "article", "subtitleAttached": False}
             if info.get("protectedMedia"):
                 raise ValueError(str(info.get("reason") or PROTECTED_MEDIA_REASON))
             raise ValueError("未在该链接中检测到可下载的视频、音频或图片")
@@ -1711,17 +1819,26 @@ class GenericMediaImporter:
         chosen = candidates[0]
         wanted_stream = (getattr(self.source, "selectedStreamUrl", "") or "").strip()
         wanted_qn = (self.source.videoQuality or "").strip()
-        if wanted_stream:
+        if self.source.selectedFormatId:
+            chosen = next((cand for cand in candidates if cand.get("formatId") == self.source.selectedFormatId), None)
+            if not chosen:
+                raise ValueError("所选媒体格式已失效，请重新识别并选择")
+        elif wanted_stream:
             norm_wanted = _normalize_candidate_url(wanted_stream)
             for cand in candidates:
                 if _normalize_candidate_url(str(cand.get("url") or "")) == norm_wanted:
                     chosen = cand
                     break
+            else:
+                raise ValueError("所选媒体流已失效，请重新识别并选择")
         elif wanted_qn:
             for cand in candidates:
                 if str(cand.get("qn") or "") == wanted_qn:
                     chosen = cand
                     break
+            else:
+                if any(c.get("streamType") == "ytdlp" for c in candidates):
+                    raise ValueError("所选清晰度已失效，请重新识别并选择")
         kind = str(chosen.get("kind") or kind)
         media_url = str(chosen.get("url") or url)
         stream_type = str(chosen.get("streamType") or "direct")
@@ -1733,12 +1850,13 @@ class GenericMediaImporter:
         self._set_status("running", f"正在下载{'视频' if kind == 'video' else '音频' if kind == 'audio' else '图片'}到本地…", 35)
 
         ext = str(chosen.get("ext") or Path(urllib.parse.urlsplit(media_url).path).suffix.lower() or "")
-        if stream_type == "hls" or (stream_type == "ytdlp" and kind == "video") or not ext:
+        if stream_type in ("hls", "dash") or (stream_type == "ytdlp" and kind == "video") or not ext:
             ext = ".mp4" if kind == "video" else ".mp3" if kind == "audio" else ".png"
 
         assets_dir = self.folder / "assets"
         assets_dir.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.sha256(media_url.encode("utf-8")).hexdigest()[:12]
+        identity = media_url + ("#" + chosen["formatId"] if chosen.get("formatId") else "")
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
         asset_name = f"media-{digest}{ext}"
         asset_rel = f"assets/{asset_name}"
         asset_path = assets_dir / asset_name
@@ -1749,14 +1867,17 @@ class GenericMediaImporter:
                 _download_with_yt_dlp(
                     media_url,
                     tmp_file,
+                    cancel_event=self.cancel_event,
                     format_id=str(chosen.get("formatId") or ""),
                     audio_only=(kind == "audio"),
                     proxy=self.source.proxy,
                 )
-            elif stream_type == "hls":
-                _download_hls_to_mp4(
+            elif stream_type in ("hls", "dash"):
+                _download_manifest_to_mp4(
                     media_url,
                     tmp_file,
+                    cancel_event=self.cancel_event,
+                    stream_type=stream_type,
                     referer=referer,
                     extra_headers=cand_headers,
                     proxy=self.source.proxy,
@@ -1773,7 +1894,9 @@ class GenericMediaImporter:
                     extra_headers=cand_headers,
                 )
             self._check_cancelled()
-            publish_file(asset_path, tmp_file)
+            if not tmp_file.is_file() or not tmp_file.stat().st_size:
+                raise AssetUploadError("下载媒体为空", status=502)
+            publish_file(asset_path, tmp_file, self._check_cancelled)
 
         size_bytes = asset_path.stat().st_size
         public_url = f"/content/{urllib.parse.quote(self.source.id, safe='')}/{asset_rel}"
@@ -1829,6 +1952,32 @@ class GenericMediaImporter:
             "</main>",
         ])
 
+        page_id = self._save_chapter(url, title, chapter_html)
+        # Best-effort public subtitle auto-fetch & attachment for yt-dlp video imports
+        subtitle_attached = False
+        if stream_type == "ytdlp" and kind == "video":
+            try:
+                sub_data = _fetch_yt_dlp_subtitles(media_url, proxy=self.source.proxy)
+                if sub_data is not None:
+                    sub_bytes, sub_name, sub_lang, sub_label = sub_data
+                    from .chapters import Chapters
+                    Chapters(self.store, self.output_root).set_chapter_subtitles(
+                        self.source.id,
+                        page_id,
+                        content=sub_bytes,
+                        filename=sub_name,
+                        label=sub_label,
+                        srclang=sub_lang,
+                    )
+                    subtitle_attached = True
+            except Exception:
+                subtitle_attached = False
+
+        self._set_status("running", "媒体导入完成", 95)
+        return {"pages": 1, "assets": 1, "title": title, "kind": kind, "subtitleAttached": subtitle_attached}
+
+    def _save_chapter(self, url: str, title: str, chapter_html: str) -> str:
+        self._check_cancelled()
         page_id = identifier(url)
         local_path = f"pages/{page_id}.html"
         publish(self.folder / local_path, chapter_html.encode("utf-8"))
@@ -1868,25 +2017,4 @@ class GenericMediaImporter:
                 "order": 1,
             },
         )
-        # Best-effort public subtitle auto-fetch & attachment for yt-dlp video imports
-        subtitle_attached = False
-        if stream_type == "ytdlp" and kind == "video":
-            try:
-                sub_data = _fetch_yt_dlp_subtitles(media_url, proxy=self.source.proxy)
-                if sub_data is not None:
-                    sub_bytes, sub_name, sub_lang, sub_label = sub_data
-                    from .chapters import Chapters
-                    Chapters(self.store, self.output_root).set_chapter_subtitles(
-                        self.source.id,
-                        page_id,
-                        content=sub_bytes,
-                        filename=sub_name,
-                        label=sub_label,
-                        srclang=sub_lang,
-                    )
-                    subtitle_attached = True
-            except Exception:
-                subtitle_attached = False
-
-        self._set_status("running", "媒体导入完成", 95)
-        return {"pages": 1, "assets": 1, "title": title, "kind": kind, "subtitleAttached": subtitle_attached}
+        return page_id

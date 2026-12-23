@@ -1226,15 +1226,15 @@ def _stream_download(
         try:
             with opener.open(req, timeout=read_timeout) as resp:
                 status = getattr(resp, "status", 200)
-                if written > 0 and status == 206:
-                    mode = "ab"
-                    cr_total = _parse_content_range_total(resp.headers.get("Content-Range"))
-                    if cr_total > 0:
-                        expected_total = cr_total
-                    elif expected_total <= 0:
-                        cl = int(resp.headers.get("Content-Length") or 0)
-                        if cl > 0:
-                            expected_total = written + cl
+                if status == 206:
+                    content_range = resp.headers.get("Content-Range", "")
+                    if not content_range.startswith(f"bytes {written}-"):
+                        raise OSError("断点续传偏移不匹配")
+                    mode = "ab" if written else "wb"
+                    cr_total = _parse_content_range_total(content_range)
+                    if not cr_total or (expected_total and cr_total != expected_total):
+                        raise OSError("分段下载总长度不匹配")
+                    expected_total = cr_total
                 else:
                     mode = "wb"
                     written = 0
@@ -1253,13 +1253,15 @@ def _stream_download(
                         if on_progress:
                             on_progress(written, expected_total)
 
+            if written == 0 or (expected_total and written > expected_total):
+                raise ValueError("下载流为空或长度不匹配")
             if expected_total > 0 and written < expected_total:
                 raise http.client.IncompleteRead(b"", expected_total - written)
             return written
         except ImportInterrupted:
             raise
         except urllib.error.HTTPError as exc:
-            if exc.code == 416 and written > 0 and expected_total > 0 and written >= expected_total:
+            if exc.code == 416 and written > 0 and expected_total > 0 and written == expected_total:
                 return written
             retryable = exc.code in {408, 429} or exc.code >= 500
             if not retryable or attempt >= max_retries:

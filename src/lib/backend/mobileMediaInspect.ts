@@ -27,7 +27,7 @@ const PLAYER_IFRAME_HINT_RE =
   /(?:player|video|embed|vod|stream|play|dplayer|artplayer|jwplayer|vimeo|youtube|youtu\.be|bilibili|dailymotion)/i
 const PLAYER_SCRIPT_HINT_RE =
   /(?:video\.js|video-js|dplayer|artplayer|plyr(?:\.min)?\.js|jwplayer|hls(?:\.min)?\.js|dash\.all|flv(?:\.min)?\.js|xgplayer|ckplayer|shaka-player)/i
-const HLS_ENCRYPTED_KEY_RE = /#EXT-X-KEY:[^\r\n]*METHOD=(?!NONE\b)[A-Z0-9-]+/i
+const HLS_ENCRYPTED_KEY_RE = /#EXT-X-(?:SESSION-)?KEY:[^\r\n]*METHOD=(?!NONE\b)[A-Z0-9-]+/i
 const DASH_ENCRYPTED_RE =
   /<(?:[a-zA-Z0-9_-]+:)?ContentProtection\b|cenc:default_KID|urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed|urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95|urn:uuid:94ce86fb-07ff-4f43-adb8-93d2fa968ca2/i
 const AD_OR_TRACKER_URL_RE =
@@ -192,12 +192,13 @@ function buildNewPipeInspectResult(
     const candidates: DetectedMediaCandidate[] = audioStreams.map((a, idx) => ({
       kind: 'audio',
       url: a.url,
-      mime: a.mime || 'audio/mp4',
-      ext: a.ext || '.m4a',
+      mime: a.hls ? 'audio/mp4' : a.mime || 'audio/mp4',
+      ext: a.hls ? '.m4a' : a.ext || '.m4a',
       label: a.label || `${platLabel} 音频 #${idx + 1}`,
-      streamType: 'newpipe',
+      streamType: a.hls ? 'hls' : 'newpipe',
       referer: finalUrl,
       qn: a.bitrate || idx + 1,
+      formatId: [platKey, a.hls ? 'hls' : 'direct', a.ext, a.bitrate || 0, idx].join(':'),
       sourceHint: platLabel,
       confidence: 96,
     }))
@@ -880,7 +881,15 @@ export async function inspectMobileMediaUrl(
     contentType = (res.contentType || '').split(';')[0].trim().toLowerCase()
     const guessed = guessKindFromMime(contentType)
     if (guessed.kind) {
-      const rExt = MIME_TO_EXT[contentType] || (guessed.streamType === 'hls' ? '.m3u8' : guessed.kind === 'image' ? '.png' : guessed.kind === 'audio' ? '.mp3' : '.mp4')
+      if ((guessed.streamType === 'hls' && HLS_ENCRYPTED_KEY_RE.test(res.body || '')) ||
+          (guessed.streamType === 'dash' && DASH_ENCRYPTED_RE.test(res.body || ''))) {
+        return {
+          url: cleaned, finalUrl, kind: 'article', title: urlFilename(finalUrl, '媒体文件'),
+          platform: 'web', mime: contentType, candidates: [], videoProbe: null,
+          canHostLocally: false, protectedMedia: true, embedUrl: cleaned, reason: PROTECTED_MEDIA_REASON,
+        }
+      }
+      const rExt = MIME_TO_EXT[contentType] || (guessed.streamType === 'dash' ? '.mpd' : guessed.streamType === 'hls' ? '.m3u8' : guessed.kind === 'image' ? '.png' : guessed.kind === 'audio' ? '.mp3' : '.mp4')
       const name = urlFilename(finalUrl, '媒体文件')
       const cand: DetectedMediaCandidate = {
         kind: guessed.kind,
@@ -1299,7 +1308,8 @@ export async function fetchMobileRemoteMedia(params: {
 
   const mediaUrl = chosen.url
   const isHls = chosen.streamType === 'hls'
-  const ext = isHls ? '.mp4' : (chosen.ext || (info.kind === 'image' ? '.png' : info.kind === 'audio' ? '.mp3' : '.mp4'))
+  const isDash = chosen.streamType === 'dash'
+  const ext = isHls || isDash ? (info.kind === 'audio' ? '.m4a' : '.mp4') : (chosen.ext || (info.kind === 'image' ? '.png' : info.kind === 'audio' ? '.mp3' : '.mp4'))
   const canonicalExt = ext === '.jpeg' ? '.jpg' : ext === '.m4v' ? '.mp4' : ext
   const rule = ASSET_RULES[canonicalExt] ?? {
     kind: info.kind,
@@ -1308,7 +1318,7 @@ export async function fetchMobileRemoteMedia(params: {
   }
 
   const hash = shortHash(mediaUrl)
-  const fileName = isHls ? `${info.title || `video-${hash}`}.mp4` : urlFilename(mediaUrl, `media-${hash}${canonicalExt}`)
+  const fileName = isHls || isDash ? `${info.title || `video-${hash}`}${canonicalExt}` : urlFilename(mediaUrl, `media-${hash}${canonicalExt}`)
   const effReferer = params.referer || chosen.referer || info.finalUrl || params.url
   const effHeaders = chosen.headers
   const taskId = `fetch-${Date.now().toString(36)}`
@@ -1331,8 +1341,19 @@ export async function fetchMobileRemoteMedia(params: {
 
   let size = 0
   let posterUrl: string | undefined
-  if (info.kind === 'video') {
-    if (isHls) {
+  if (info.kind === 'video' || isHls) {
+    if (isDash) {
+      if (!params.scraper.downloadDashToMp4) throw new Error('当前环境暂不支持离线封装 DASH (.mpd) 视频流')
+      const dl = await params.scraper.downloadDashToMp4({
+        taskId,
+        manifestUrl: mediaUrl,
+        destRelPath,
+        headers: effHeaders,
+        referer: effReferer,
+        title: info.title || fileName,
+      })
+      size = dl.bytes
+    } else if (isHls) {
       if (typeof params.scraper.downloadHlsToMp4 !== 'function') {
         throw new Error('当前环境暂不支持离线封装 HLS (.m3u8) 视频流')
       }
@@ -1358,46 +1379,48 @@ export async function fetchMobileRemoteMedia(params: {
       size = dl.bytes
     }
 
-    const posterRelPath = params.sourceId
-      ? `${params.sourceId.trim()}/assets/url-${hash}-poster.jpg`
-      : `_media/url-${hash}-poster.jpg`
-    const posterPublicUrl = params.sourceId
-      ? `/content/${encodeURIComponent(params.sourceId.trim())}/assets/url-${hash}-poster.jpg`
-      : `/content/_media/url-${hash}-poster.jpg`
+    if (info.kind === 'video') {
+      const posterRelPath = params.sourceId
+        ? `${params.sourceId.trim()}/assets/url-${hash}-poster.jpg`
+        : `_media/url-${hash}-poster.jpg`
+      const posterPublicUrl = params.sourceId
+        ? `/content/${encodeURIComponent(params.sourceId.trim())}/assets/url-${hash}-poster.jpg`
+        : `/content/_media/url-${hash}-poster.jpg`
 
-    const remotePoster = String(info.videoProbe?.poster || '').trim()
-    if (remotePoster && /^https?:\/\//i.test(remotePoster)) {
-      try {
-        const pRes = await params.scraper.httpGet({
-          url: remotePoster,
-          referer: effReferer,
-          responseType: 'file',
-          destRelPath: posterRelPath,
-          timeoutMs: 15000,
-          maxBytes: 10 * 1024 * 1024,
-          taskId,
-        })
-        const ct = String(pRes.contentType || '').toLowerCase()
-        if (pRes.status < 400 && pRes.bytes > 0 && (!ct || ct.startsWith('image/'))) {
-          posterUrl = posterPublicUrl
+      const remotePoster = String(info.videoProbe?.poster || '').trim()
+      if (remotePoster && /^https?:\/\//i.test(remotePoster)) {
+        try {
+          const pRes = await params.scraper.httpGet({
+            url: remotePoster,
+            referer: effReferer,
+            responseType: 'file',
+            destRelPath: posterRelPath,
+            timeoutMs: 15000,
+            maxBytes: 10 * 1024 * 1024,
+            taskId,
+          })
+          const ct = String(pRes.contentType || '').toLowerCase()
+          if (pRes.status < 400 && pRes.bytes > 0 && (!ct || ct.startsWith('image/'))) {
+            posterUrl = posterPublicUrl
+          }
+        } catch {
+          // fallback to native frame extraction
         }
-      } catch {
-        // fallback to native frame extraction
       }
-    }
-    if (!posterUrl && typeof params.scraper.extractVideoPoster === 'function') {
-      try {
-        const extracted = await params.scraper.extractVideoPoster({
-          videoRelPath: destRelPath,
-          posterRelPath,
-          timeUs: 1_000_000,
-          maxWidth: 960,
-        })
-        if (extracted?.ok && extracted.bytes > 0) {
-          posterUrl = posterPublicUrl
+      if (!posterUrl && typeof params.scraper.extractVideoPoster === 'function') {
+        try {
+          const extracted = await params.scraper.extractVideoPoster({
+            videoRelPath: destRelPath,
+            posterRelPath,
+            timeUs: 1_000_000,
+            maxWidth: 960,
+          })
+          if (extracted?.ok && extracted.bytes > 0) {
+            posterUrl = posterPublicUrl
+          }
+        } catch {
+          // Best-effort poster extraction
         }
-      } catch {
-        // Best-effort poster extraction
       }
     }
   } else {

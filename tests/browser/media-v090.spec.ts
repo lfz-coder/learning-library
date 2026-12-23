@@ -136,6 +136,20 @@ test.describe('v0.9.0 Media Selector, yt-dlp Status, and Public Audio Playback',
     await expect(radios.nth(1)).toHaveAttribute('aria-checked', 'true')
     await expect(radios.nth(1)).toContainText('音频')
     await expect(radios.nth(2)).toContainText('疑似片段')
+
+    const audioUrl = 'https://soundcloud.com/example/track'
+    await page.route('**/api/media/inspect', route => route.fulfill({ json: {
+      url: audioUrl, kind: 'audio', platform: 'soundcloud', title: '音频格式',
+      candidates: ['mp3', 'm4a'].map(formatId => ({
+        kind: 'audio', url: audioUrl, streamType: 'ytdlp', formatId, label: formatId,
+      })),
+    } }))
+    await urlInput.fill(audioUrl)
+    await page.getByRole('button', { name: /智能识别/ }).click()
+    await expect(radios).toHaveCount(2)
+    await radios.nth(1).click()
+    await expect(radios.nth(0)).toHaveAttribute('aria-checked', 'false')
+    await expect(radios.nth(1)).toHaveAttribute('aria-checked', 'true')
   })
 
   test('mobile viewport (390x844): audio player and multi-stream selector have zero horizontal overflow', async ({ page }) => {
