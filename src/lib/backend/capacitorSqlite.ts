@@ -56,8 +56,8 @@ export class CapacitorSqliteExecutor implements SqlExecutor {
       if (this.inTransaction) {
         return fn()
       }
-      this.inTransaction = true
       await db.beginTransaction()
+      this.inTransaction = true
       try {
         const result = await fn()
         await db.commitTransaction()

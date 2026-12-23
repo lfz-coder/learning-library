@@ -567,6 +567,7 @@ class LanTransferManager:
 
     def enable(self, ttl_seconds: int | None = None, port: int | None = None) -> dict[str, Any]:
         with self._lock:
+            self._check_expired_locked()
             ttl = DEFAULT_TTL_SECONDS if ttl_seconds is None else int(ttl_seconds)
             ttl = max(MIN_TTL_SECONDS, min(MAX_TTL_SECONDS, ttl))
             self._ttl_seconds = ttl

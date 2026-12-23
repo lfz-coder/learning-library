@@ -315,10 +315,44 @@ export async function importOfflinePackageZip(
     if (safe) cleanEntries.set(safe, data)
   }
 
-  if (cleanEntries.has('backup.json')) {
-    return importBackupZip(cleanEntries, db, fs)
+  // SQLite cannot roll back media and HTML. Journal each destination before
+  // the first write, including partial writes that throw before returning.
+  const originals = new Map<string, { restore(): Promise<void>; discard(): Promise<void> }>()
+  async function remember(path: string) {
+    if (originals.has(path)) return
+    if (!(await fs.exists(path))) {
+      originals.set(path, { restore: () => fs.deletePath(path), discard: async () => {} })
+    } else if (fs.snapshotFile) {
+      originals.set(path, await fs.snapshotFile(path))
+    } else {
+      const bytes = await fs.readBytes(path)
+      if (!bytes) throw new Error('无法备份现有文件，已中止导入')
+      originals.set(path, { restore: () => fs.writeBytes(path, bytes), discard: async () => {} })
+    }
   }
+  const files: FileStore = Object.create(fs)
+  files.writeText = async (path, text) => { await remember(path); await fs.writeText(path, text) }
+  files.writeBytes = async (path, bytes) => { await remember(path); await fs.writeBytes(path, bytes) }
+  let result: ZipImportSummary
+  try {
+    result = cleanEntries.has('backup.json')
+      ? await importBackupZip(cleanEntries, db, files)
+      : await importChapters(cleanEntries, filename, db, files)
+  } catch (err) {
+    const failures = []
+    for (const original of [...originals.values()].reverse()) {
+      try { await original.restore() } catch (error) { failures.push(error) }
+    }
+    if (failures.length) throw new AggregateError([err, ...failures], '导入失败，部分文件未能恢复')
+    throw err
+  }
+  for (const original of originals.values()) await original.discard().catch(() => {})
+  return result
+}
 
+async function importChapters(
+  cleanEntries: Map<string, Uint8Array>, filename: string, db: SqlExecutor, fs: FileStore,
+): Promise<ZipImportSummary> {
   const now = new Date().toISOString()
   const baseName = filename.replace(/\.zip$/i, '').trim() || '离线知识包'
   const readmeRaw = cleanEntries.get('README.md')
@@ -352,174 +386,153 @@ export async function importOfflinePackageZip(
     safeId(parsedChapters.find(ch => ch.meta.source_id)?.meta.source_id) ??
     `pkg-${slugifyId(sourceName, 'source')}-${shortHash(sourceName).slice(0, 6)}`
 
-  const existingSourceRows = await db.query<{ id: string }>('SELECT id FROM sources WHERE id = ?', [sourceId])
-  const isNewSource = existingSourceRows.length === 0
-  const writtenPaths: string[] = []
+  let assetsImported = 0
+  const vttTexts = new Map<string, string>()
+  for (const [relPath, bytes] of cleanEntries.entries()) {
+    if (!relPath.startsWith('assets/')) continue
+    const fullAsset = `${sourceId}/${relPath}`
+    await fs.writeBytes(fullAsset, bytes)
+    assetsImported++
+    if (relPath.toLowerCase().endsWith('.vtt')) vttTexts.set(relPath, strFromU8(bytes))
+  }
 
-  try {
-    // Re-import replaces the snapshot files, so clear stale chapter HTML first.
-    await fs.deletePath(`${sourceId}/pages`)
+  const parentStack: Array<{ depth: number; id: string }> = []
+  const pages: ContentPage[] = []
+  const pageHtmlMap = new Map<string, string>()
+  const pageNotesToSave: Array<{ pageId: string; progress: number; note: string }> = []
+  const stickyNotesToSave: Array<{ pageId: string; pageTitle: string; quote: string; content: string }> = []
+  const usedIds = new Set<string>()
 
-    let assetsImported = 0
-    const vttTexts = new Map<string, string>()
-    for (const [relPath, bytes] of cleanEntries.entries()) {
-      if (!relPath.startsWith('assets/')) continue
-      const fullAsset = `${sourceId}/${relPath}`
-      await fs.writeBytes(fullAsset, bytes)
-      writtenPaths.push(fullAsset)
-      assetsImported++
-      if (relPath.toLowerCase().endsWith('.vtt')) vttTexts.set(relPath, strFromU8(bytes))
-    }
+  for (let i = 0; i < parsedChapters.length; i++) {
+    const { item, meta, body } = parsedChapters[i]
+    const title = meta.title || item.title
+    const progress = Number.parseInt(String(meta.progress || '0').replace('%', ''), 10) || 0
 
-    const parentStack: Array<{ depth: number; id: string }> = []
-    const pages: ContentPage[] = []
-    const pageHtmlMap = new Map<string, string>()
-    const pageNotesToSave: Array<{ pageId: string; progress: number; note: string }> = []
-    const stickyNotesToSave: Array<{ pageId: string; pageTitle: string; quote: string; content: string }> = []
-    const usedIds = new Set<string>()
+    while (parentStack.length && parentStack[parentStack.length - 1].depth >= item.depth) parentStack.pop()
+    const parentId = parentStack.length ? parentStack[parentStack.length - 1].id : null
+    let pageId = safeId(meta.page_id) ?? `p-${shortHash(`${sourceId}:${item.relPath}`).slice(0, 10)}`
+    if (usedIds.has(pageId)) pageId = `${pageId}-${i}`
+    usedIds.add(pageId)
+    parentStack.push({ depth: item.depth, id: pageId })
 
-    for (let i = 0; i < parsedChapters.length; i++) {
-      const { item, meta, body } = parsedChapters[i]
-      const title = meta.title || item.title
-      const progress = Number.parseInt(String(meta.progress || '0').replace('%', ''), 10) || 0
+    const rewrittenMd = rewriteAssetUrlsInMarkdown(body, item.relPath, sourceId)
+    const { contentMd, pageNote, stickyNotes } = splitExportedNotesSection(rewrittenMd)
+    const strippedHeadingMd = contentMd.replace(/^#\s+[^\n]+\n+/, '')
+    const html = markdownWithMediaToHtml(strippedHeadingMd || contentMd)
 
-      while (parentStack.length && parentStack[parentStack.length - 1].depth >= item.depth) parentStack.pop()
-      const parentId = parentStack.length ? parentStack[parentStack.length - 1].id : null
-      let pageId = safeId(meta.page_id) ?? `p-${shortHash(`${sourceId}:${item.relPath}`).slice(0, 10)}`
-      if (usedIds.has(pageId)) pageId = `${pageId}-${i}`
-      usedIds.add(pageId)
-      parentStack.push({ depth: item.depth, id: pageId })
+    const localPath = `pages/${pageId}.html`
+    const fullHtmlPath = `${sourceId}/${localPath}`
+    await fs.writeText(fullHtmlPath, html)
+    pageHtmlMap.set(pageId, html)
 
-      const rewrittenMd = rewriteAssetUrlsInMarkdown(body, item.relPath, sourceId)
-      const { contentMd, pageNote, stickyNotes } = splitExportedNotesSection(rewrittenMd)
-      const strippedHeadingMd = contentMd.replace(/^#\s+[^\n]+\n+/, '')
-      const html = markdownWithMediaToHtml(strippedHeadingMd || contentMd)
-
-      const localPath = `pages/${pageId}.html`
-      const fullHtmlPath = `${sourceId}/${localPath}`
-      await fs.writeText(fullHtmlPath, html)
-      writtenPaths.push(fullHtmlPath)
-      pageHtmlMap.set(pageId, html)
-
-      pages.push({
-        id: pageId,
-        sourceId,
-        snapshotFolder: sourceId,
-        parentId,
-        title,
-        slug: item.relPath.replace(/\.md$/i, ''),
-        order: i,
-        pageType: 'article',
-        originalUrl: '',
-        localPath,
-      })
-
-      if (progress > 0 || pageNote) {
-        pageNotesToSave.push({ pageId, progress: Math.max(0, Math.min(100, progress)), note: pageNote })
-      }
-      for (const sn of stickyNotes) {
-        stickyNotesToSave.push({ pageId, pageTitle: title, quote: sn.quote, content: sn.content })
-      }
-    }
-
-    const manifestPath = `${sourceId}/manifest.json`
-    await fs.writeText(manifestPath, JSON.stringify({ sourceId, sourceUrl: '', importedAt: now, pages }, null, 2))
-    writtenPaths.push(manifestPath)
-
-    const sourceConfig: SourceConfig = {
-      id: sourceId,
-      name: sourceName,
-      homepage: '',
-      description: readmeInfo.description || `从离线知识包导入（${pages.length} 篇章节）`,
-      kind: 'file',
-      crawlPattern: '',
-      enabled: true,
-      imported: true,
-      createdAt: now,
-      updatedAt: now,
-    }
-
-    let notesImported = 0
-    let subtitlesIndexed = 0
-
-    await db.transaction(async () => {
-      // Keep the phone's own shelf state (group, pin, original created_at) on re-import.
-      await db.run(
-        `INSERT INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
-         VALUES (?, ?, 0, NULL, NULL, 0, NULL, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, archived = 0, archived_at = NULL, updated_at = excluded.updated_at`,
-        [sourceId, JSON.stringify(sourceConfig), now, now],
-      )
-      await db.run('DELETE FROM imported_pages WHERE source_id = ?', [sourceId])
-      await db.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [sourceId])
-
-      for (const page of pages) {
-        await db.run(
-          `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [sourceId, page.id, page.parentId, page.title, page.slug, page.pageType, page.originalUrl, page.localPath || '', page.order, now],
-        )
-        const html = pageHtmlMap.get(page.id) || ''
-        for (const tr of extractTrackPathsFromHtml(html)) {
-          const vtt = vttTexts.get(tr.relPath)
-          if (!vtt) continue
-          const cues = parseVttClient(vtt)
-          await db.run(
-            `INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [sourceId, page.id, tr.relPath, tr.label, tr.srclang, JSON.stringify(cues), now],
-          )
-          subtitlesIndexed += cues.length
-        }
-      }
-
-      // Progress / notes written on the phone win over the copy inside the package.
-      for (const st of pageNotesToSave) {
-        await db.run(
-          `INSERT INTO reading_states(source_id, page_id, note, progress, bookmarked, review_flag, plan_json, updated_at)
-           VALUES (?, ?, ?, ?, 0, 0, '[]', ?)
-           ON CONFLICT(source_id, page_id) DO NOTHING`,
-          [sourceId, st.pageId, st.note, st.progress, now],
-        )
-      }
-
-      for (let idx = 0; idx < stickyNotesToSave.length; idx++) {
-        const sn = stickyNotesToSave[idx]
-        const noteId = `note-${shortHash(`${sourceId}:${sn.pageId}:${idx}:${sn.quote}`)}`
-        const color: NoteColor = 'amber'
-        const style: NoteStyle = 'highlight'
-        const res = await db.run(
-          `INSERT INTO notes(id, source_id, page_id, page_title, quote, content, anchor_json, color, style, tags_json, cloze, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, '[]', 0, ?, ?)
-           ON CONFLICT(id) DO NOTHING`,
-          [noteId, sourceId, sn.pageId, sn.pageTitle, sn.quote, sn.content, color, style, now, now],
-        )
-        notesImported += res.changes > 0 ? 1 : 0
-      }
-
-      // Rebuild the source's index from what is actually stored, so removed chapters drop out
-      // and the phone's newer notes (kept above) are what search finds.
-      await reindexSource(db, fs, sourceId, now)
+    pages.push({
+      id: pageId,
+      sourceId,
+      snapshotFolder: sourceId,
+      parentId,
+      title,
+      slug: item.relPath.replace(/\.md$/i, ''),
+      order: i,
+      pageType: 'article',
+      originalUrl: '',
+      localPath,
     })
 
-    return {
-      format: 'offline-package',
-      sourceId,
-      sourceName,
-      pagesImported: pages.length,
-      assetsImported,
-      notesImported,
-      subtitlesIndexed,
+    if (progress > 0 || pageNote) {
+      pageNotesToSave.push({ pageId, progress: Math.max(0, Math.min(100, progress)), note: pageNote })
     }
-  } catch (err) {
-    if (isNewSource) {
-      await fs.deletePath(sourceId).catch(() => {})
-    } else {
-      for (let i = writtenPaths.length - 1; i >= 0; i--) {
-        await fs.deletePath(writtenPaths[i]).catch(() => {})
+    for (const sn of stickyNotes) {
+      stickyNotesToSave.push({ pageId, pageTitle: title, quote: sn.quote, content: sn.content })
+    }
+  }
+
+  const manifestPath = `${sourceId}/manifest.json`
+  await fs.writeText(manifestPath, JSON.stringify({ sourceId, sourceUrl: '', importedAt: now, pages }, null, 2))
+
+  const sourceConfig: SourceConfig = {
+    id: sourceId,
+    name: sourceName,
+    homepage: '',
+    description: readmeInfo.description || `从离线知识包导入（${pages.length} 篇章节）`,
+    kind: 'file',
+    crawlPattern: '',
+    enabled: true,
+    imported: true,
+    createdAt: now,
+    updatedAt: now,
+  }
+
+  let notesImported = 0
+  let subtitlesIndexed = 0
+
+  await db.transaction(async () => {
+    // Keep the phone's own shelf state (group, pin, original created_at) on re-import.
+    await db.run(
+      `INSERT INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
+       VALUES (?, ?, 0, NULL, NULL, 0, NULL, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, archived = 0, archived_at = NULL, updated_at = excluded.updated_at`,
+      [sourceId, JSON.stringify(sourceConfig), now, now],
+    )
+    await db.run('DELETE FROM imported_pages WHERE source_id = ?', [sourceId])
+    await db.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [sourceId])
+
+    for (const page of pages) {
+      await db.run(
+        `INSERT OR REPLACE INTO imported_pages(source_id, id, parent_id, title, slug, page_type, original_url, local_path, catalog_order, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [sourceId, page.id, page.parentId, page.title, page.slug, page.pageType, page.originalUrl, page.localPath || '', page.order, now],
+      )
+      const html = pageHtmlMap.get(page.id) || ''
+      for (const tr of extractTrackPathsFromHtml(html)) {
+        const vtt = vttTexts.get(tr.relPath)
+        if (!vtt) continue
+        const cues = parseVttClient(vtt)
+        await db.run(
+          `INSERT OR REPLACE INTO chapter_subtitles(source_id, page_id, rel_path, label, srclang, cues_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [sourceId, page.id, tr.relPath, tr.label, tr.srclang, JSON.stringify(cues), now],
+        )
+        subtitlesIndexed += cues.length
       }
     }
-    throw err
+
+    // Progress / notes written on the phone win over the copy inside the package.
+    for (const st of pageNotesToSave) {
+      await db.run(
+        `INSERT INTO reading_states(source_id, page_id, note, progress, bookmarked, review_flag, plan_json, updated_at)
+         VALUES (?, ?, ?, ?, 0, 0, '[]', ?)
+         ON CONFLICT(source_id, page_id) DO NOTHING`,
+        [sourceId, st.pageId, st.note, st.progress, now],
+      )
+    }
+
+    for (let idx = 0; idx < stickyNotesToSave.length; idx++) {
+      const sn = stickyNotesToSave[idx]
+      const noteId = `note-${shortHash(`${sourceId}:${sn.pageId}:${idx}:${sn.quote}`)}`
+      const color: NoteColor = 'amber'
+      const style: NoteStyle = 'highlight'
+      const res = await db.run(
+        `INSERT INTO notes(id, source_id, page_id, page_title, quote, content, anchor_json, color, style, tags_json, cloze, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, '[]', 0, ?, ?)
+         ON CONFLICT(id) DO NOTHING`,
+        [noteId, sourceId, sn.pageId, sn.pageTitle, sn.quote, sn.content, color, style, now, now],
+      )
+      notesImported += res.changes > 0 ? 1 : 0
+    }
+
+    // Rebuild the source's index from what is actually stored, so removed chapters drop out
+    // and the phone's newer notes (kept above) are what search finds.
+    await reindexSource(db, fs, sourceId, now)
+  })
+
+  return {
+    format: 'offline-package',
+    sourceId,
+    sourceName,
+    pagesImported: pages.length,
+    assetsImported,
+    notesImported,
+    subtitlesIndexed,
   }
 }
 
@@ -586,7 +599,9 @@ async function importBackupZip(
   let assetsImported = 0
   for (const [relPath, bytes] of cleanEntries.entries()) {
     if (!relPath.startsWith('content/')) continue
-    await fs.writeBytes(relPath.slice('content/'.length), bytes)
+    const path = relPath.slice('content/'.length)
+    if (!path.includes('/') || (!path.startsWith('_media/') && !sourceIds.has(path.split('/')[0]))) continue
+    await fs.writeBytes(path, bytes)
     assetsImported++
   }
 

@@ -91,6 +91,16 @@ class LanTransferTests(unittest.TestCase):
         except urllib.error.HTTPError as err:
             return err.code, err.read()
 
+    def test_reenable_after_expiry_rotates_code_without_status_poll(self) -> None:
+        from unittest.mock import patch
+        with patch("server.lan_transfer.detect_lan_ipv4_addresses", return_value=[]), \
+             patch.object(self.manager, "_generate_code", side_effect=["101010", "202020"]):
+            first = self.manager.enable(port=0)
+            self.manager._expires_at = 1
+            second = self.manager.enable(port=0)
+            self.assertNotEqual(first["pairCode"], second["pairCode"])
+            self.assertFalse(self.manager.verify_pair_code(first["pairCode"]))
+
     def test_default_off_enable_auth_refresh_and_disable(self) -> None:
         st0 = self.manager.status()
         self.assertFalse(st0["enabled"])

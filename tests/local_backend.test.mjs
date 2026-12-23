@@ -959,3 +959,65 @@ test('full Android backup restores video bytes, subtitle cues and subtitle searc
   assert.match((await targetDb.query('SELECT cues_json FROM chapter_subtitles'))[0].cues_json, /备份字幕回归/)
   assert.equal((await restored.handle('/api/search?q=备份字幕回归', 'GET')).items.length, 1)
 })
+
+test('failed ZIP replacements preserve existing chapters, manifest and media', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+  await router.importZip(buildPackage(), 'original.zip')
+  await fs.writeText('linalg-book/pages/other.html', 'old chapter')
+  const original = new Map(fs.files)
+  db.transaction = async () => { throw new Error('injected failure') }
+  for (const zip of [buildPackage({ withNewChapter: true }), zipSync({
+    'backup.json': strToU8(JSON.stringify({ sources: [{ id: 'linalg-book' }] })),
+    'content/linalg-book/manifest.json': strToU8('{}'),
+    'content/linalg-book/pages/other.html': strToU8('new chapter'),
+    'content/linalg-book/assets/new.bin': new Uint8Array([1]),
+  })]) {
+    await assert.rejects(router.importZip(zip, 'replace.zip'), /injected failure/)
+    assert.deepEqual(fs.files, original)
+  }
+})
+
+test('native SQLite resumes real transactions after a failed begin', async () => {
+  const { CapacitorSqliteExecutor } = await import('../src/lib/backend/capacitorSqlite.ts')
+  const executor = new CapacitorSqliteExecutor()
+  const calls = []
+  executor.db = {
+    async beginTransaction() {
+      calls.push('begin')
+      if (calls.length === 1) throw new Error('busy')
+    },
+    async commitTransaction() { calls.push('commit') },
+  }
+  await assert.rejects(executor.transaction(async () => calls.push('unexpected')), /busy/)
+  await executor.transaction(async () => calls.push('write'))
+  assert.deepEqual(calls, ['begin', 'begin', 'write', 'commit'])
+})
+
+test('a partial media write rolls back before the backup database transaction starts', async () => {
+  const db = new NodeSqliteExecutor()
+  const fs = new MemoryFileStore()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, fs)
+  await fs.writeText('_media/clip.mp4', 'original')
+  const write = fs.writeBytes.bind(fs)
+  let fail = true
+  fs.writeBytes = async (path, bytes) => {
+    if (fail && path === '_media/clip.mp4') {
+      fail = false
+      await write(path, bytes.slice(0, 2))
+      throw new Error('storage full')
+    }
+    await write(path, bytes)
+  }
+  const zip = zipSync({
+    'backup.json': strToU8(JSON.stringify({ sources: [{ id: 'demo' }] })),
+    'content/demo/new.html': strToU8('new chapter'),
+    'content/_media/clip.mp4': strToU8('replacement'),
+  })
+  await assert.rejects(router.importZip(zip, 'backup.zip'), /storage full/)
+  assert.equal(await fs.readText('_media/clip.mp4'), 'original')
+  assert.equal(await fs.exists('demo/new.html'), false)
+})

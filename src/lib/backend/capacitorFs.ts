@@ -47,6 +47,24 @@ export class CapacitorFileStore implements FileStore {
     return `${CONTENT_DIR}/${normalizeRel(relPath)}`
   }
 
+  async snapshotFile(relPath: string) {
+    const path = this.fullPath(relPath)
+    const directory = Directory.Data
+    const backup = 'import-' + crypto.randomUUID() + '.bak'
+    const info = await Filesystem.stat({ path, directory })
+    if (info.type !== 'file') throw new Error('导入文件与已有目录冲突')
+    // Keep the copy outside content/ so it cannot enter exports or the search index.
+    await Filesystem.copy({ from: path, to: backup, directory, toDirectory: directory })
+    return {
+      restore: async () => {
+        // Some Android providers reject moves over an existing destination.
+        await this.deletePath(relPath)
+        await Filesystem.rename({ from: backup, to: path, directory, toDirectory: directory })
+      },
+      discard: async () => { await Filesystem.deleteFile({ path: backup, directory }) },
+    }
+  }
+
   async writeText(relPath: string, content: string): Promise<void> {
     await Filesystem.writeFile({
       path: this.fullPath(relPath),

@@ -35,6 +35,8 @@ export interface FileStore {
    * Falls back to `writeBytes` when not implemented (e.g. in-memory test stores).
    */
   writeBlob?(relPath: string, blob: Blob): Promise<void>
+  /** Keep large originals on disk while an import can still roll back. */
+  snapshotFile?(path: string): Promise<{ restore(): Promise<void>; discard(): Promise<void> }>
   /** Read UTF-8 text relative to the content root, or null if not found. */
   readText(relPath: string): Promise<string | null>
   /** Read binary bytes relative to the content root, or null if not found. */
