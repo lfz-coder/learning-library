@@ -638,13 +638,16 @@
   --accent-ink: #fffdf8;
 
   --koma-ink-line: #3a322c;
+  --koma-panel-border: 1.5px solid rgba(58, 50, 44, 0.72);
   --koma-accent-primary: #8fa98e;
   --koma-accent-secondary: #e99a7d;
   --koma-accent-warm: #f7e3b5;
-  --koma-shadow: 3px 3px 0 rgba(58, 50, 44, 0.14);
-  --koma-shadow-sm: 2px 2px 0 rgba(58, 50, 44, 0.12);
-  --koma-paper-pattern: radial-gradient(rgba(58, 50, 44, 0.055) 1px, transparent 1px);
-  --koma-paper-size: 16px 16px;
+  --koma-shadow: 3px 3px 0 rgba(58, 50, 44, 0.16);
+  --koma-shadow-sm: 2px 2px 0 rgba(58, 50, 44, 0.14);
+  --koma-halftone-pattern: radial-gradient(rgba(58, 50, 44, 0.058) 1px, transparent 1px);
+  --koma-halftone-size: 11px 11px;
+  --koma-paper-pattern: radial-gradient(rgba(58, 50, 44, 0.058) 1px, transparent 1px);
+  --koma-paper-size: 11px 11px;
   --koma-bg-gradient: none;
 
   --danger: #c65343;
@@ -716,13 +719,16 @@
   --accent-ink: #ffffff;
 
   --koma-ink-line: #526a93;
+  --koma-panel-border: 1.5px solid rgba(82, 106, 147, 0.68);
   --koma-accent-primary: #7aa7e0;
   --koma-accent-secondary: #e79ab4;
   --koma-accent-warm: #fce7ef;
-  --koma-shadow: 3px 3px 0 rgba(82, 106, 147, 0.13);
-  --koma-shadow-sm: 2px 2px 0 rgba(82, 106, 147, 0.11);
-  --koma-paper-pattern: radial-gradient(rgba(82, 106, 147, 0.055) 1px, transparent 1px);
-  --koma-paper-size: 18px 18px;
+  --koma-shadow: 3px 3px 0 rgba(82, 106, 147, 0.16);
+  --koma-shadow-sm: 2px 2px 0 rgba(82, 106, 147, 0.13);
+  --koma-halftone-pattern: radial-gradient(rgba(82, 106, 147, 0.058) 1px, transparent 1px);
+  --koma-halftone-size: 12px 12px;
+  --koma-paper-pattern: radial-gradient(rgba(82, 106, 147, 0.058) 1px, transparent 1px);
+  --koma-paper-size: 12px 12px;
   --koma-bg-gradient: linear-gradient(180deg, #eef4fc 0%, #f8fafe 100%);
 
   --danger: #c6546e;
@@ -794,15 +800,19 @@
   --accent-ink: #ffffff;
 
   --koma-ink-line: #26262a;
+  --koma-panel-border: 1.5px solid rgba(38, 38, 42, 0.76);
   --koma-accent-primary: #f4a27e;
   --koma-accent-secondary: #fde992;
   --koma-accent-warm: #fde992;
-  --koma-shadow: 3px 3px 0 rgba(38, 38, 42, 0.16);
-  --koma-shadow-sm: 2px 2px 0 rgba(38, 38, 42, 0.14);
+  --koma-shadow: 3px 3px 0 rgba(38, 38, 42, 0.18);
+  --koma-shadow-sm: 2px 2px 0 rgba(38, 38, 42, 0.15);
+  --koma-halftone-pattern: radial-gradient(rgba(38, 38, 42, 0.052) 1px, transparent 1px);
+  --koma-halftone-size: 10px 10px;
   --koma-paper-pattern:
-    linear-gradient(to right, rgba(38, 38, 42, 0.032) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(38, 38, 42, 0.032) 1px, transparent 1px);
-  --koma-paper-size: 24px 24px;
+    radial-gradient(rgba(38, 38, 42, 0.048) 1px, transparent 1px),
+    linear-gradient(to right, rgba(38, 38, 42, 0.028) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(38, 38, 42, 0.028) 1px, transparent 1px);
+  --koma-paper-size: 10px 10px, 24px 24px, 24px 24px;
   --koma-bg-gradient: none;
 
   --danger: #c6453b;
@@ -874,14 +884,17 @@
   --accent-soft: rgba(149, 181, 148, 0.18);
   --accent-ink: #1c1917;
 
-  --koma-ink-line: rgba(235, 224, 210, 0.34);
+  --koma-ink-line: rgba(235, 224, 210, 0.42);
+  --koma-panel-border: 1.5px solid rgba(235, 224, 210, 0.34);
   --koma-accent-primary: #95b594;
   --koma-accent-secondary: #e6a389;
   --koma-accent-warm: rgba(230, 163, 137, 0.22);
-  --koma-shadow: 3px 3px 0 rgba(0, 0, 0, 0.38);
-  --koma-shadow-sm: 2px 2px 0 rgba(0, 0, 0, 0.32);
-  --koma-paper-pattern: radial-gradient(rgba(235, 224, 210, 0.045) 1px, transparent 1px);
-  --koma-paper-size: 18px 18px;
+  --koma-shadow: 3px 3px 0 rgba(0, 0, 0, 0.44);
+  --koma-shadow-sm: 2px 2px 0 rgba(0, 0, 0, 0.36);
+  --koma-halftone-pattern: radial-gradient(rgba(235, 224, 210, 0.05) 1px, transparent 1px);
+  --koma-halftone-size: 12px 12px;
+  --koma-paper-pattern: radial-gradient(rgba(235, 224, 210, 0.05) 1px, transparent 1px);
+  --koma-paper-size: 12px 12px;
   --koma-bg-gradient: none;
 
   --danger: #e48478;
@@ -912,6 +925,470 @@
   --backdrop: rgba(10, 8, 7, 0.68);
   --scrollbar-thumb: rgba(235, 224, 210, 0.24);
   --scrollbar-thumb-hover: rgba(235, 224, 210, 0.42);
+  --scrollbar-track: transparent;
+}
+
+/* =========================================================
+   New Style Families — Plush / Cartoon / Clear Glass / Frosted Glass
+   ========================================================= */
+
+/* Plush Light · 云朵奶绒 */
+:root[data-theme="plush-cream"] {
+  color-scheme: light;
+  --press-brightness: 0.94;
+  --bg: #fbf6f0;
+  --bg-elevated: #fffcf8;
+  --surface: #f4ebe1;
+  --surface-hover: #ecdfd2;
+  --surface-active: #f7e4d7;
+  --ink: #43352c;
+  --ink-strong: #2e231c;
+  --muted: #7c6b60;
+  --subtle: #a39388;
+  --line: #e7dad0;
+  --line-strong: #d4c1b3;
+
+  --accent: #c97b5d;
+  --accent-hover: #b3674a;
+  --accent-soft: #faeae2;
+  --accent-ink: #fffcf8;
+
+  --plush-shadow: 0 8px 22px rgba(138, 98, 72, 0.11), 0 2px 6px rgba(138, 98, 72, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --plush-shadow-sm: 0 4px 12px rgba(138, 98, 72, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  --plush-inset: inset 0 2px 5px rgba(138, 98, 72, 0.06), inset 0 -1px 0 rgba(255, 255, 255, 0.72);
+
+  --danger: #c65343;
+  --danger-soft: #fcece9;
+  --warn: #b67b24;
+  --warn-soft: #fcf2dc;
+  --success: #4d8560;
+  --success-soft: #e6f2ea;
+
+  --highlight-bg: rgba(246, 206, 118, 0.34);
+  --highlight-active: rgba(233, 154, 125, 0.44);
+  --highlight-border: #d4896a;
+  --code-bg: #f6efe7;
+  --code-border: #e6d8cc;
+  --code-accent: #c97b5d;
+  --code-out-bg: #efe6dc;
+  --syn-kw: #3f5d7a;
+  --syn-st: #457756;
+  --syn-num: #b8563d;
+  --syn-fn: #3c6588;
+  --syn-bu: #3a707a;
+  --syn-co: #8f7e73;
+  --syn-at: #845994;
+  --syn-op: #635349;
+  --shadow-sm: 0 4px 12px rgba(138, 98, 72, 0.08);
+  --shadow-md: 0 10px 26px rgba(138, 98, 72, 0.12);
+  --shadow-lg: 0 20px 48px rgba(138, 98, 72, 0.17);
+  --backdrop: rgba(54, 41, 32, 0.38);
+  --scrollbar-thumb: rgba(124, 107, 96, 0.28);
+  --scrollbar-thumb-hover: rgba(124, 107, 96, 0.46);
+  --scrollbar-track: transparent;
+}
+
+/* Plush Dark · 可可绒毯 */
+:root[data-theme="plush-cocoa"] {
+  color-scheme: dark;
+  --press-brightness: 1.14;
+  --bg: #221b18;
+  --bg-elevated: #2c231f;
+  --surface: #352b26;
+  --surface-hover: #40342e;
+  --surface-active: #493830;
+  --ink: #f0e6dc;
+  --ink-strong: #faf3ec;
+  --muted: #b8a69a;
+  --subtle: #8b7a6f;
+  --line: #433630;
+  --line-strong: #5a4941;
+
+  --accent: #e09e7d;
+  --accent-hover: #eab194;
+  --accent-soft: rgba(224, 158, 125, 0.18);
+  --accent-ink: #221b18;
+
+  --plush-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 240, 228, 0.09);
+  --plush-shadow-sm: 0 5px 14px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 240, 228, 0.08);
+  --plush-inset: inset 0 2px 6px rgba(0, 0, 0, 0.28), inset 0 -1px 0 rgba(255, 240, 228, 0.06);
+
+  --danger: #e58376;
+  --danger-soft: rgba(229, 131, 118, 0.16);
+  --warn: #e2b464;
+  --warn-soft: rgba(226, 180, 100, 0.16);
+  --success: #8ac29a;
+  --success-soft: rgba(138, 194, 154, 0.16);
+
+  --highlight-bg: rgba(235, 190, 102, 0.20);
+  --highlight-active: rgba(224, 158, 125, 0.34);
+  --highlight-border: #d89b6a;
+  --code-bg: #271f1b;
+  --code-border: #3f332d;
+  --code-accent: #e09e7d;
+  --code-out-bg: #1d1714;
+  --syn-kw: #9bbce0;
+  --syn-st: #98ca9f;
+  --syn-num: #f09e8a;
+  --syn-fn: #e5c07b;
+  --syn-bu: #86c7cb;
+  --syn-co: #8f7e73;
+  --syn-at: #c7a6e0;
+  --syn-op: #c2b0a4;
+  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.30);
+  --shadow-md: 0 12px 28px rgba(0, 0, 0, 0.44);
+  --shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.58);
+  --backdrop: rgba(12, 8, 6, 0.68);
+  --scrollbar-thumb: rgba(240, 230, 220, 0.24);
+  --scrollbar-thumb-hover: rgba(240, 230, 220, 0.42);
+  --scrollbar-track: transparent;
+}
+
+/* Cartoon Light · 蜜桃涂鸦 */
+:root[data-theme="cartoon-peach"] {
+  color-scheme: light;
+  --press-brightness: 0.94;
+  --bg: #fff8f3;
+  --bg-elevated: #ffffff;
+  --surface: #ffefe6;
+  --surface-hover: #ffe4d6;
+  --surface-active: #ffdcc9;
+  --ink: #362938;
+  --ink-strong: #231826;
+  --muted: #705f75;
+  --subtle: #99899e;
+  --line: #ecd3c8;
+  --line-strong: #d47b78;
+
+  --accent: #e56b6f;
+  --accent-hover: #cf565a;
+  --accent-soft: #fde8e9;
+  --accent-ink: #ffffff;
+
+  --cartoon-outline: #d47b78;
+  --cartoon-shadow: 0 3px 0 rgba(212, 123, 120, 0.28);
+  --cartoon-shadow-sm: 0 2px 0 rgba(212, 123, 120, 0.24);
+
+  --danger: #d44755;
+  --danger-soft: #fde8ea;
+  --warn: #c47d16;
+  --warn-soft: #fff4d6;
+  --success: #2f8a66;
+  --success-soft: #e3f6ee;
+
+  --highlight-bg: rgba(252, 206, 108, 0.38);
+  --highlight-active: rgba(229, 107, 111, 0.34);
+  --highlight-border: #e56b6f;
+  --code-bg: #fff3ec;
+  --code-border: #efd5c9;
+  --code-accent: #e56b6f;
+  --code-out-bg: #faeae0;
+  --syn-kw: #3b5998;
+  --syn-st: #2a7f5f;
+  --syn-num: #cf4c54;
+  --syn-fn: #3668a8;
+  --syn-bu: #2a758a;
+  --syn-co: #8d7c92;
+  --syn-at: #8a4fb8;
+  --syn-op: #5c4c61;
+  --shadow-sm: 0 2px 4px rgba(54, 41, 56, 0.07);
+  --shadow-md: 0 8px 22px rgba(54, 41, 56, 0.11);
+  --shadow-lg: 0 18px 44px rgba(54, 41, 56, 0.17);
+  --backdrop: rgba(44, 30, 46, 0.40);
+  --scrollbar-thumb: rgba(212, 123, 120, 0.32);
+  --scrollbar-thumb-hover: rgba(212, 123, 120, 0.52);
+  --scrollbar-track: transparent;
+}
+
+/* Cartoon Dark · 星夜绘本 */
+:root[data-theme="cartoon-starlight"] {
+  color-scheme: dark;
+  --press-brightness: 1.14;
+  --bg: #1b1e34;
+  --bg-elevated: #242845;
+  --surface: #2d3254;
+  --surface-hover: #363c64;
+  --surface-active: #3d4473;
+  --ink: #eceeff;
+  --ink-strong: #ffffff;
+  --muted: #a6acd4;
+  --subtle: #7980ab;
+  --line: #3d446e;
+  --line-strong: #6873b0;
+
+  --accent: #f4b860;
+  --accent-hover: #f7c77f;
+  --accent-soft: rgba(244, 184, 96, 0.18);
+  --accent-ink: #1b1e34;
+
+  --cartoon-outline: rgba(244, 184, 96, 0.56);
+  --cartoon-shadow: 0 3px 0 rgba(9, 11, 24, 0.56);
+  --cartoon-shadow-sm: 0 2px 0 rgba(9, 11, 24, 0.48);
+
+  --danger: #f07b8a;
+  --danger-soft: rgba(240, 123, 138, 0.18);
+  --warn: #f4c063;
+  --warn-soft: rgba(244, 192, 99, 0.18);
+  --success: #74d1a7;
+  --success-soft: rgba(116, 209, 167, 0.18);
+
+  --highlight-bg: rgba(244, 184, 96, 0.22);
+  --highlight-active: rgba(142, 164, 255, 0.34);
+  --highlight-border: #f4b860;
+  --code-bg: #20243d;
+  --code-border: #3a4168;
+  --code-accent: #f4b860;
+  --code-out-bg: #171a2e;
+  --syn-kw: #98b4ff;
+  --syn-st: #85d9b2;
+  --syn-num: #ff9a9e;
+  --syn-fn: #f6c978;
+  --syn-bu: #7ad6e0;
+  --syn-co: #7e85b0;
+  --syn-at: #d1a6ff;
+  --syn-op: #b4bae0;
+  --shadow-sm: 0 2px 6px rgba(8, 10, 24, 0.34);
+  --shadow-md: 0 10px 26px rgba(8, 10, 24, 0.48);
+  --shadow-lg: 0 20px 52px rgba(8, 10, 24, 0.62);
+  --backdrop: rgba(10, 12, 26, 0.68);
+  --scrollbar-thumb: rgba(166, 172, 212, 0.28);
+  --scrollbar-thumb-hover: rgba(166, 172, 212, 0.46);
+  --scrollbar-track: transparent;
+}
+
+/* Clear Glass Light · 冰川晶透 */
+:root[data-theme="glass-glacier"] {
+  color-scheme: light;
+  --press-brightness: 0.94;
+  --bg: #eef5fc;
+  --bg-elevated: #f8fbff;
+  --surface: #e4effa;
+  --surface-hover: #d8e7f7;
+  --surface-active: #cde0f5;
+  --ink: #1d2d42;
+  --ink-strong: #101e30;
+  --muted: #526782;
+  --subtle: #7f94ad;
+  --line: rgba(96, 134, 178, 0.24);
+  --line-strong: rgba(74, 118, 168, 0.42);
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --accent-ink: #ffffff;
+
+  --glass-bg: rgba(255, 255, 255, 0.74);
+  --glass-bg-strong: rgba(255, 255, 255, 0.86);
+  --glass-border: rgba(255, 255, 255, 0.84);
+  --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 8px 26px rgba(30, 64, 115, 0.08);
+  --glass-canvas-glow:
+    radial-gradient(circle at 12% 10%, rgba(125, 194, 255, 0.28), transparent 45%),
+    radial-gradient(circle at 88% 85%, rgba(167, 199, 255, 0.22), transparent 48%);
+
+  --danger: #d14358;
+  --danger-soft: rgba(209, 67, 88, 0.12);
+  --warn: #b47812;
+  --warn-soft: rgba(180, 120, 18, 0.12);
+  --success: #1f825b;
+  --success-soft: rgba(31, 130, 91, 0.12);
+
+  --highlight-bg: rgba(96, 165, 250, 0.24);
+  --highlight-active: rgba(37, 99, 235, 0.32);
+  --highlight-border: #3b82f6;
+  --code-bg: #f1f6fd;
+  --code-border: rgba(96, 134, 178, 0.22);
+  --code-accent: #3b82f6;
+  --code-out-bg: #e8f1fb;
+  --syn-kw: #1d4ed8;
+  --syn-st: #167a56;
+  --syn-num: #c83e4d;
+  --syn-fn: #2563eb;
+  --syn-bu: #0e7490;
+  --syn-co: #7489a3;
+  --syn-at: #7c3aed;
+  --syn-op: #475d78;
+  --shadow-sm: 0 2px 6px rgba(30, 64, 115, 0.06);
+  --shadow-md: 0 10px 28px rgba(30, 64, 115, 0.10);
+  --shadow-lg: 0 20px 50px rgba(30, 64, 115, 0.16);
+  --backdrop: rgba(20, 38, 66, 0.36);
+  --scrollbar-thumb: rgba(74, 118, 168, 0.28);
+  --scrollbar-thumb-hover: rgba(74, 118, 168, 0.46);
+  --scrollbar-track: transparent;
+}
+
+/* Clear Glass Dark · 黑曜晶透 */
+:root[data-theme="glass-obsidian"] {
+  color-scheme: dark;
+  --press-brightness: 1.14;
+  --bg: #0f141e;
+  --bg-elevated: #171f2e;
+  --surface: #1d2738;
+  --surface-hover: #253247;
+  --surface-active: #2a3b56;
+  --ink: #e5edf8;
+  --ink-strong: #f6f9ff;
+  --muted: #98abc4;
+  --subtle: #697d98;
+  --line: rgba(164, 198, 240, 0.16);
+  --line-strong: rgba(164, 198, 240, 0.32);
+
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-soft: rgba(96, 165, 250, 0.18);
+  --accent-ink: #0f141e;
+
+  --glass-bg: rgba(23, 31, 46, 0.74);
+  --glass-bg-strong: rgba(23, 31, 46, 0.86);
+  --glass-border: rgba(255, 255, 255, 0.16);
+  --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 10px 30px rgba(0, 0, 0, 0.40);
+  --glass-canvas-glow:
+    radial-gradient(circle at 14% 12%, rgba(56, 139, 253, 0.18), transparent 46%),
+    radial-gradient(circle at 86% 86%, rgba(129, 140, 248, 0.14), transparent 48%);
+
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.16);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.16);
+  --success: #4ade80;
+  --success-soft: rgba(74, 222, 128, 0.16);
+
+  --highlight-bg: rgba(96, 165, 250, 0.22);
+  --highlight-active: rgba(96, 165, 250, 0.38);
+  --highlight-border: #60a5fa;
+  --code-bg: #141c29;
+  --code-border: rgba(164, 198, 240, 0.15);
+  --code-accent: #60a5fa;
+  --code-out-bg: #0d121b;
+  --syn-kw: #7dd3fc;
+  --syn-st: #86efac;
+  --syn-num: #fca5a5;
+  --syn-fn: #93c5fd;
+  --syn-bu: #67e8f9;
+  --syn-co: #6f849f;
+  --syn-at: #c4b5fd;
+  --syn-op: #9cb0c9;
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.34);
+  --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.48);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.64);
+  --backdrop: rgba(4, 7, 14, 0.70);
+  --scrollbar-thumb: rgba(164, 198, 240, 0.24);
+  --scrollbar-thumb-hover: rgba(164, 198, 240, 0.44);
+  --scrollbar-track: transparent;
+}
+
+/* Frosted Glass Light · 晨雾磨砂 */
+:root[data-theme="frosted-mist"] {
+  color-scheme: light;
+  --press-brightness: 0.94;
+  --bg: #eef2f6;
+  --bg-elevated: #f7f9fc;
+  --surface: #e4eaf1;
+  --surface-hover: #d8e1eb;
+  --surface-active: #cedbe9;
+  --ink: #1f2b38;
+  --ink-strong: #121c26;
+  --muted: #566575;
+  --subtle: #82909f;
+  --line: rgba(100, 118, 138, 0.22);
+  --line-strong: rgba(82, 102, 124, 0.36);
+
+  --accent: #3d6b99;
+  --accent-hover: #30577e;
+  --accent-soft: rgba(61, 107, 153, 0.14);
+  --accent-ink: #ffffff;
+
+  --frosted-bg: rgba(247, 250, 253, 0.78);
+  --frosted-bg-strong: rgba(247, 250, 253, 0.88);
+  --frosted-blur: 12px;
+  --frosted-border: rgba(255, 255, 255, 0.72);
+  --frosted-canvas-glow: linear-gradient(135deg, rgba(208, 224, 240, 0.44) 0%, rgba(238, 242, 246, 0.18) 52%, rgba(224, 218, 236, 0.36) 100%);
+
+  --danger: #c64b5c;
+  --danger-soft: rgba(198, 75, 92, 0.12);
+  --warn: #b0781b;
+  --warn-soft: rgba(176, 120, 27, 0.12);
+  --success: #2f7d61;
+  --success-soft: rgba(47, 125, 97, 0.12);
+
+  --highlight-bg: rgba(235, 198, 96, 0.30);
+  --highlight-active: rgba(61, 107, 153, 0.28);
+  --highlight-border: #3d6b99;
+  --code-bg: #edf1f6;
+  --code-border: rgba(100, 118, 138, 0.22);
+  --code-accent: #3d6b99;
+  --code-out-bg: #e5ebf2;
+  --syn-kw: #28517d;
+  --syn-st: #266f55;
+  --syn-num: #b8424d;
+  --syn-fn: #2f5e8f;
+  --syn-bu: #246c7d;
+  --syn-co: #758494;
+  --syn-at: #744c9c;
+  --syn-op: #4c5c6c;
+  --shadow-sm: 0 2px 6px rgba(24, 38, 56, 0.06);
+  --shadow-md: 0 10px 26px rgba(24, 38, 56, 0.10);
+  --shadow-lg: 0 20px 48px rgba(24, 38, 56, 0.15);
+  --backdrop: rgba(26, 36, 48, 0.38);
+  --scrollbar-thumb: rgba(86, 101, 117, 0.26);
+  --scrollbar-thumb-hover: rgba(86, 101, 117, 0.44);
+  --scrollbar-track: transparent;
+}
+
+/* Frosted Glass Dark · 暮雾磨砂 */
+:root[data-theme="frosted-dusk"] {
+  color-scheme: dark;
+  --press-brightness: 1.14;
+  --bg: #181c24;
+  --bg-elevated: #212733;
+  --surface: #282f3d;
+  --surface-hover: #313a4b;
+  --surface-active: #374359;
+  --ink: #e5eaf2;
+  --ink-strong: #f5f8fc;
+  --muted: #9da8b8;
+  --subtle: #717d90;
+  --line: rgba(182, 198, 222, 0.15);
+  --line-strong: rgba(182, 198, 222, 0.28);
+
+  --accent: #8cb4e8;
+  --accent-hover: #a5c6f0;
+  --accent-soft: rgba(140, 180, 232, 0.18);
+  --accent-ink: #181c24;
+
+  --frosted-bg: rgba(33, 39, 51, 0.80);
+  --frosted-bg-strong: rgba(33, 39, 51, 0.90);
+  --frosted-blur: 12px;
+  --frosted-border: rgba(255, 255, 255, 0.13);
+  --frosted-canvas-glow: linear-gradient(135deg, rgba(64, 84, 118, 0.26) 0%, rgba(24, 28, 36, 0.10) 52%, rgba(78, 66, 104, 0.24) 100%);
+
+  --danger: #eb8491;
+  --danger-soft: rgba(235, 132, 145, 0.16);
+  --warn: #e8be6b;
+  --warn-soft: rgba(232, 190, 107, 0.16);
+  --success: #7cc9a4;
+  --success-soft: rgba(124, 201, 164, 0.16);
+
+  --highlight-bg: rgba(232, 190, 107, 0.19);
+  --highlight-active: rgba(140, 180, 232, 0.34);
+  --highlight-border: #8cb4e8;
+  --code-bg: #1d222c;
+  --code-border: rgba(182, 198, 222, 0.14);
+  --code-accent: #8cb4e8;
+  --code-out-bg: #141820;
+  --syn-kw: #98c1f0;
+  --syn-st: #90d1b0;
+  --syn-num: #f09c9f;
+  --syn-fn: #a4c8f2;
+  --syn-bu: #7fd0d6;
+  --syn-co: #788496;
+  --syn-at: #c7b0ec;
+  --syn-op: #a5b0c2;
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 12px 28px rgba(0, 0, 0, 0.46);
+  --shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.60);
+  --backdrop: rgba(8, 10, 15, 0.68);
+  --scrollbar-thumb: rgba(182, 198, 222, 0.24);
+  --scrollbar-thumb-hover: rgba(182, 198, 222, 0.42);
   --scrollbar-track: transparent;
 }
 
@@ -1662,6 +2139,10 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
 
 /* Theme-specific semantic highlight tuning for dark & eink themes */
 :root[data-theme="koma-night"] .highlight-layer,
+:root[data-theme="plush-cocoa"] .highlight-layer,
+:root[data-theme="cartoon-starlight"] .highlight-layer,
+:root[data-theme="glass-obsidian"] .highlight-layer,
+:root[data-theme="frosted-dusk"] .highlight-layer,
 :root[data-theme="dark"] .highlight-layer,
 :root[data-theme="midnight"] .highlight-layer,
 :root[data-theme="forest"] .highlight-layer,
@@ -1670,6 +2151,10 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   mix-blend-mode: screen;
 }
 :root[data-theme="koma-night"],
+:root[data-theme="plush-cocoa"],
+:root[data-theme="cartoon-starlight"],
+:root[data-theme="glass-obsidian"],
+:root[data-theme="frosted-dusk"],
 :root[data-theme="dark"],
 :root[data-theme="midnight"],
 :root[data-theme="forest"],
@@ -2286,12 +2771,20 @@ button:hover:not(:disabled) { background: var(--surface-hover); border-color: va
   border-radius: 3px;
 }
 :root[data-theme="koma-night"] .snapshot img,
+:root[data-theme="plush-cocoa"] .snapshot img,
+:root[data-theme="cartoon-starlight"] .snapshot img,
+:root[data-theme="glass-obsidian"] .snapshot img,
+:root[data-theme="frosted-dusk"] .snapshot img,
 :root[data-theme="dark"] .snapshot img,
 :root[data-theme="midnight"] .snapshot img,
 :root[data-theme="forest"] .snapshot img,
 :root[data-theme="mocha"] .snapshot img,
 :root[data-theme="dusk"] .snapshot img,
 :root[data-theme="koma-night"] .editable-body img,
+:root[data-theme="plush-cocoa"] .editable-body img,
+:root[data-theme="cartoon-starlight"] .editable-body img,
+:root[data-theme="glass-obsidian"] .editable-body img,
+:root[data-theme="frosted-dusk"] .editable-body img,
 :root[data-theme="dark"] .editable-body img,
 :root[data-theme="midnight"] .editable-body img,
 :root[data-theme="forest"] .editable-body img,
@@ -3883,6 +4376,10 @@ body.is-table-resizing-row * {
 
 /* Dark & E-ink theme refinements for Learning Plan */
 :root[data-theme="koma-night"] .weighted-seg:not(.done),
+:root[data-theme="plush-cocoa"] .weighted-seg:not(.done),
+:root[data-theme="cartoon-starlight"] .weighted-seg:not(.done),
+:root[data-theme="glass-obsidian"] .weighted-seg:not(.done),
+:root[data-theme="frosted-dusk"] .weighted-seg:not(.done),
 :root[data-theme="dark"] .weighted-seg:not(.done),
 :root[data-theme="midnight"] .weighted-seg:not(.done),
 :root[data-theme="forest"] .weighted-seg:not(.done),
@@ -9047,6 +9544,10 @@ button:active:not(:disabled) {
 
 /* Dark theme callout softening */
 :root[data-theme="koma-night"],
+:root[data-theme="plush-cocoa"],
+:root[data-theme="cartoon-starlight"],
+:root[data-theme="glass-obsidian"],
+:root[data-theme="frosted-dusk"],
 :root[data-theme="dark"],
 :root[data-theme="midnight"],
 :root[data-theme="forest"],
@@ -18028,4 +18529,918 @@ body {
 .chapter-order[aria-pressed=true] span { transform: rotate(180deg); }
 @media (prefers-reduced-motion: no-preference) {
   .chapter-order span { transition: transform 160ms ease-out; }
+}
+
+
+/* ==========================================================================
+   Theme System Upgrade — Collapsible Categories, Enhanced Koma & 4 New Styles
+   ========================================================================== */
+
+/* 1. Minimal Collapsible Theme Category Accordion (PC + Mobile) */
+.theme-accordion {
+  display: grid;
+  gap: 4px;
+}
+
+.theme-cat {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 62%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.theme-cat.is-open {
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  border-color: color-mix(in srgb, var(--line-strong) 78%, transparent);
+}
+
+.theme-cat.has-active {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+.theme-cat-header {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.theme-cat-header:hover {
+  background: color-mix(in srgb, var(--surface-hover) 56%, transparent);
+}
+
+.theme-cat.has-active > .theme-cat-header {
+  color: var(--ink-strong);
+}
+
+.theme-cat-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.theme-cat-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.theme-cat-active-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.theme-cat-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+}
+
+.theme-cat-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.theme-cat-dots i {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
+}
+
+.theme-cat-count {
+  min-width: 16px;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.theme-cat-chevron {
+  color: var(--muted);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
+}
+
+.theme-cat.is-open .theme-cat-chevron {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.theme-cat-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 170ms ease,
+    visibility 0s linear 200ms;
+}
+
+.theme-cat-body.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 170ms ease,
+    visibility 0s linear 0s;
+}
+
+.theme-cat-body-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.theme-cat-body.is-open > .theme-cat-body-inner {
+  padding: 2px 8px 8px;
+}
+
+/* Style-accurate preview tiles inside accordion */
+.koma-theme-preview.is-style-plush {
+  border-radius: 13px;
+  border-width: 1px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.koma-theme-preview.is-style-cartoon {
+  border-radius: 12px;
+  border-width: 1.5px;
+  box-shadow: 0 2.5px 0 rgba(0, 0, 0, 0.16);
+}
+
+.koma-theme-preview.is-style-glass {
+  border-radius: 11px;
+  border-width: 1px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 4px 10px rgba(30, 64, 115, 0.10);
+}
+
+.koma-theme-preview.is-style-frosted {
+  border-radius: 11px;
+  border-width: 1px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 3px 8px rgba(15, 23, 42, 0.08);
+}
+
+@media (max-width: 768px) {
+  .theme-accordion {
+    gap: 6px;
+  }
+
+  .theme-cat-header {
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: 13.5px;
+  }
+
+  .theme-cat-dots i {
+    width: 10px;
+    height: 10px;
+  }
+
+  .theme-cat-body.is-open > .theme-cat-body-inner {
+    padding: 2px 10px 10px;
+  }
+}
+
+/* 2. Enhanced Koma Comic Visual Language (PC + Android unified, clean reading body) */
+:root[data-theme^="koma-"] .reading-app {
+  background-color: var(--bg);
+  background-image: var(--koma-halftone-pattern), var(--koma-bg-gradient);
+  background-size: var(--koma-halftone-size), 100% 100%;
+}
+
+:root[data-theme^="koma-"] .app-bar {
+  background-color: color-mix(in srgb, var(--bg) 93%, transparent);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 42%, transparent);
+}
+
+:root[data-theme^="koma-"] .catalog-rail,
+:root[data-theme^="koma-"] .companion-rail {
+  background-color: var(--bg);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+}
+
+/* Keep the main reading canvas crisp, pure, and high-contrast */
+:root[data-theme^="koma-"] .center-stage,
+:root[data-theme^="koma-"] .reading-main,
+:root[data-theme^="koma-"] .reader,
+:root[data-theme^="koma-"] .snapshot,
+:root[data-theme^="koma-"] .editable-body {
+  background-image: none;
+}
+
+:root[data-theme^="koma-"] .center-stage,
+:root[data-theme^="koma-"] .reading-main {
+  background-color: var(--bg);
+}
+
+:root[data-theme^="koma-"] .app-bar .top-btn.active,
+:root[data-theme^="koma-"] .top-search-pill:hover,
+:root[data-theme^="koma-"] .btn-primary,
+:root[data-theme^="koma-"] .chapter-pill-btn {
+  border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 65%, transparent);
+  box-shadow: var(--koma-shadow-sm);
+}
+
+:root[data-theme^="koma-"] .tree-row.active,
+:root[data-theme^="koma-"] .toc-item.active {
+  border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 62%, transparent);
+  box-shadow: var(--koma-shadow-sm);
+}
+
+:root[data-theme^="koma-"] .settings-panel,
+:root[data-theme^="koma-"] .export-panel,
+:root[data-theme^="koma-"] .app-select-menu,
+:root[data-theme^="koma-"] .app-select-sheet,
+:root[data-theme^="koma-"] .cmdk-dialog,
+:root[data-theme^="koma-"] dialog.library-dialog .dialog-shell,
+:root[data-theme^="koma-"] dialog.review-dialog .dialog-shell,
+:root[data-theme^="koma-"] .selection-toolbar,
+:root[data-theme^="koma-"] .annotation-popover,
+:root[data-theme^="koma-"] .floating-sheet-card {
+  border: var(--koma-panel-border);
+  box-shadow: var(--koma-shadow), var(--shadow-md);
+}
+
+:root[data-theme^="koma-"] .companion-card,
+:root[data-theme^="koma-"] .annotation-item,
+:root[data-theme^="koma-"] .note-card,
+:root[data-theme^="koma-"] .review-card,
+:root[data-theme^="koma-"] .storage-card,
+:root[data-theme^="koma-"] .mcp-card,
+:root[data-theme^="koma-"] .chapter-pager button {
+  border: var(--koma-panel-border);
+  box-shadow: var(--koma-shadow-sm);
+}
+
+:root[data-theme^="koma-"] .settings-badge,
+:root[data-theme^="koma-"] .status-pill,
+:root[data-theme^="koma-"] .tag-pill {
+  border: 1px solid color-mix(in srgb, var(--koma-ink-line) 46%, transparent);
+  box-shadow: 1px 1px 0 color-mix(in srgb, var(--koma-ink-line) 14%, transparent);
+}
+
+/* 3. Plush Style Family (云朵奶绒 / 可可绒毯) */
+:root[data-theme^="plush-"] {
+  --radius-card: 18px;
+  --radius-control: 14px;
+  --radius-sheet: 24px;
+}
+
+:root[data-theme^="plush-"] .settings-panel,
+:root[data-theme^="plush-"] .export-panel,
+:root[data-theme^="plush-"] .app-select-menu,
+:root[data-theme^="plush-"] .app-select-sheet,
+:root[data-theme^="plush-"] .cmdk-dialog,
+:root[data-theme^="plush-"] dialog.library-dialog .dialog-shell,
+:root[data-theme^="plush-"] dialog.review-dialog .dialog-shell,
+:root[data-theme^="plush-"] .floating-sheet-card,
+:root[data-theme^="plush-"] .selection-toolbar,
+:root[data-theme^="plush-"] .annotation-popover,
+:root[data-theme^="plush-"] .koma-drawer-content {
+  border-color: color-mix(in srgb, var(--line) 85%, transparent);
+  box-shadow: var(--plush-shadow);
+}
+
+:root[data-theme^="plush-"] .companion-card,
+:root[data-theme^="plush-"] .annotation-item,
+:root[data-theme^="plush-"] .note-card,
+:root[data-theme^="plush-"] .review-card,
+:root[data-theme^="plush-"] .storage-card,
+:root[data-theme^="plush-"] .mcp-card,
+:root[data-theme^="plush-"] .source-card,
+:root[data-theme^="plush-"] .chapter-pager button,
+:root[data-theme^="plush-"] .theme-cat.is-open,
+:root[data-theme^="plush-"] .mobile-bottom-nav {
+  border-radius: 18px;
+  box-shadow: var(--plush-shadow-sm);
+}
+
+:root[data-theme^="plush-"] .tree-row.active,
+:root[data-theme^="plush-"] .toc-item.active,
+:root[data-theme^="plush-"] .app-bar .top-btn.active,
+:root[data-theme^="plush-"] .btn-primary,
+:root[data-theme^="plush-"] .chapter-pill-btn {
+  border-radius: 14px;
+  box-shadow: var(--plush-shadow-sm);
+}
+
+:root[data-theme^="plush-"] .snapshot pre,
+:root[data-theme^="plush-"] .editable-body pre,
+:root[data-theme^="plush-"] .snapshot table,
+:root[data-theme^="plush-"] .app-select-trigger,
+:root[data-theme^="plush-"] .segmented {
+  border-radius: 14px;
+  box-shadow: var(--plush-inset);
+}
+
+/* 4. Cartoon Style Family (蜜桃涂鸦 / 星夜绘本) */
+:root[data-theme^="cartoon-"] {
+  --radius-card: 16px;
+  --radius-control: 12px;
+  --radius-sheet: 22px;
+}
+
+:root[data-theme^="cartoon-"] .settings-panel,
+:root[data-theme^="cartoon-"] .export-panel,
+:root[data-theme^="cartoon-"] .app-select-menu,
+:root[data-theme^="cartoon-"] .app-select-sheet,
+:root[data-theme^="cartoon-"] .cmdk-dialog,
+:root[data-theme^="cartoon-"] dialog.library-dialog .dialog-shell,
+:root[data-theme^="cartoon-"] dialog.review-dialog .dialog-shell,
+:root[data-theme^="cartoon-"] .floating-sheet-card,
+:root[data-theme^="cartoon-"] .selection-toolbar,
+:root[data-theme^="cartoon-"] .annotation-popover,
+:root[data-theme^="cartoon-"] .koma-drawer-content,
+:root[data-theme^="cartoon-"] .mobile-bottom-nav {
+  border: 1.5px solid color-mix(in srgb, var(--cartoon-outline) 72%, transparent);
+  box-shadow: var(--cartoon-shadow), var(--shadow-md);
+}
+
+:root[data-theme^="cartoon-"] .companion-card,
+:root[data-theme^="cartoon-"] .annotation-item,
+:root[data-theme^="cartoon-"] .note-card,
+:root[data-theme^="cartoon-"] .review-card,
+:root[data-theme^="cartoon-"] .storage-card,
+:root[data-theme^="cartoon-"] .mcp-card,
+:root[data-theme^="cartoon-"] .chapter-pager button,
+:root[data-theme^="cartoon-"] .btn-primary,
+:root[data-theme^="cartoon-"] .chapter-pill-btn,
+:root[data-theme^="cartoon-"] .tree-row.active,
+:root[data-theme^="cartoon-"] .app-bar .top-btn.active {
+  border: 1.5px solid color-mix(in srgb, var(--cartoon-outline) 68%, transparent);
+  box-shadow: var(--cartoon-shadow-sm);
+}
+
+:root[data-theme^="cartoon-"] .theme-cat-header,
+:root[data-theme^="cartoon-"] .btn-primary,
+:root[data-theme^="cartoon-"] .chapter-pill-btn,
+:root[data-theme^="cartoon-"] .koma-theme-card,
+:root[data-theme^="cartoon-"] .theme-card {
+  transition: transform 150ms var(--spring-press), box-shadow 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+
+:root[data-theme^="cartoon-"] :where(.btn-primary, .chapter-pill-btn, .koma-theme-card, .theme-card, .theme-cat-header):is(:active, [data-touch-pressed]):not(:disabled) {
+  transform: translateY(1px) scale(0.98);
+}
+
+/* 5. Clear Glass Style Family (冰川晶透 / 黑曜晶透) */
+:root[data-theme^="glass-"] .reading-app {
+  background-color: var(--bg);
+  background-image: var(--glass-canvas-glow);
+}
+
+:root[data-theme^="glass-"] .center-stage,
+:root[data-theme^="glass-"] .reading-main {
+  background: color-mix(in srgb, var(--bg) 92%, var(--bg-elevated));
+}
+
+:root[data-theme^="glass-"] .app-bar,
+:root[data-theme^="glass-"] .catalog-rail,
+:root[data-theme^="glass-"] .companion-rail {
+  background: var(--glass-bg);
+  backdrop-filter: blur(8px) saturate(135%);
+  -webkit-backdrop-filter: blur(8px) saturate(135%);
+  border-color: var(--glass-border);
+}
+
+:root[data-theme^="glass-"] .settings-panel,
+:root[data-theme^="glass-"] .export-panel,
+:root[data-theme^="glass-"] .app-select-menu,
+:root[data-theme^="glass-"] .app-select-sheet,
+:root[data-theme^="glass-"] .cmdk-dialog,
+:root[data-theme^="glass-"] dialog.library-dialog .dialog-shell,
+:root[data-theme^="glass-"] dialog.review-dialog .dialog-shell,
+:root[data-theme^="glass-"] .floating-sheet-card,
+:root[data-theme^="glass-"] .selection-toolbar,
+:root[data-theme^="glass-"] .annotation-popover,
+:root[data-theme^="glass-"] .koma-drawer-content,
+:root[data-theme^="glass-"] .mobile-bottom-nav {
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-rim);
+}
+
+:root[data-theme^="glass-"] .companion-card,
+:root[data-theme^="glass-"] .annotation-item,
+:root[data-theme^="glass-"] .note-card,
+:root[data-theme^="glass-"] .review-card,
+:root[data-theme^="glass-"] .storage-card,
+:root[data-theme^="glass-"] .mcp-card,
+:root[data-theme^="glass-"] .source-card {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-rim);
+}
+
+/* 6. Frosted Glass Style Family (晨雾磨砂 / 暮雾磨砂) */
+:root[data-theme^="frosted-"] .reading-app {
+  background-color: var(--bg);
+  background-image: var(--frosted-canvas-glow);
+}
+
+:root[data-theme^="frosted-"] .center-stage,
+:root[data-theme^="frosted-"] .reading-main {
+  background: color-mix(in srgb, var(--bg) 94%, var(--bg-elevated));
+}
+
+:root[data-theme^="frosted-"] .app-bar,
+:root[data-theme^="frosted-"] .catalog-rail,
+:root[data-theme^="frosted-"] .companion-rail {
+  background: var(--frosted-bg);
+  backdrop-filter: blur(var(--frosted-blur, 12px)) saturate(125%);
+  -webkit-backdrop-filter: blur(var(--frosted-blur, 12px)) saturate(125%);
+  border-color: var(--frosted-border);
+}
+
+:root[data-theme^="frosted-"] .settings-panel,
+:root[data-theme^="frosted-"] .export-panel,
+:root[data-theme^="frosted-"] .app-select-menu,
+:root[data-theme^="frosted-"] .app-select-sheet,
+:root[data-theme^="frosted-"] .cmdk-dialog,
+:root[data-theme^="frosted-"] dialog.library-dialog .dialog-shell,
+:root[data-theme^="frosted-"] dialog.review-dialog .dialog-shell,
+:root[data-theme^="frosted-"] .floating-sheet-card,
+:root[data-theme^="frosted-"] .selection-toolbar,
+:root[data-theme^="frosted-"] .annotation-popover,
+:root[data-theme^="frosted-"] .koma-drawer-content,
+:root[data-theme^="frosted-"] .mobile-bottom-nav {
+  background: var(--frosted-bg-strong);
+  backdrop-filter: blur(var(--frosted-blur, 12px)) saturate(130%);
+  -webkit-backdrop-filter: blur(var(--frosted-blur, 12px)) saturate(130%);
+  border: 1px solid var(--frosted-border);
+  box-shadow: inset 0 1px 0 var(--frosted-border), var(--shadow-md);
+}
+
+:root[data-theme^="frosted-"] .companion-card,
+:root[data-theme^="frosted-"] .annotation-item,
+:root[data-theme^="frosted-"] .note-card,
+:root[data-theme^="frosted-"] .review-card,
+:root[data-theme^="frosted-"] .storage-card,
+:root[data-theme^="frosted-"] .mcp-card,
+:root[data-theme^="frosted-"] .source-card {
+  background: var(--frosted-bg);
+  border: 1px solid var(--frosted-border);
+  box-shadow: inset 0 1px 0 var(--frosted-border), var(--shadow-sm);
+}
+
+
+/* =========================================================
+   draw.io Offline Vector Diagram Viewer & Fullscreen Editor
+   ========================================================= */
+
+figure.rich-drawio {
+  margin: 1.5rem 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rich-drawio-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.rich-drawio-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--ink-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rich-drawio-badge {
+  font-size: 0.75rem;
+  color: var(--muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.rich-drawio-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.rich-drawio-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 2px 9px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rich-drawio-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.rich-drawio-btn:active {
+  transform: scale(0.96);
+}
+
+.rich-drawio-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.rich-drawio-zoom-readout {
+  min-width: 50px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rich-drawio-edit-btn {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.rich-drawio-edit-btn:hover {
+  background: var(--accent-hover, var(--accent));
+  border-color: var(--accent-hover, var(--accent));
+  color: var(--accent-ink);
+}
+
+.rich-drawio-canvas {
+  position: relative;
+  background: var(--bg-elevated);
+}
+
+.rich-drawio-viewport {
+  overflow: auto;
+  padding: 14px;
+  max-height: 70vh;
+  touch-action: pan-y;
+}
+
+.rich-drawio-vector-layer {
+  display: inline-block;
+  min-width: 100%;
+  text-align: center;
+}
+
+.rich-drawio-vector-layer > img,
+.rich-drawio-vector-layer > svg.rich-drawio-svg {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.rich-drawio-vector-layer > img {
+  max-width: 100%;
+  height: auto;
+}
+
+.rich-drawio.is-dark-invert .rich-drawio-vector-layer,
+.rich-drawio-lightbox-viewport.is-dark-invert .rich-drawio-vector-layer {
+  filter: invert(0.88) hue-rotate(180deg);
+}
+
+.rich-drawio-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.rich-drawio-tab {
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rich-drawio-tab.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.rich-drawio-caption {
+  padding: 6px 12px 10px;
+  font-size: 0.82rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.rich-drawio-editor-preview {
+  padding: 12px;
+  text-align: center;
+}
+
+.rich-drawio-editor-preview img {
+  max-width: 100%;
+  max-height: 360px;
+  height: auto;
+}
+
+/* Fullscreen Reading Lightbox */
+.rich-drawio-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  flex-direction: column;
+  background: var(--backdrop, rgba(15, 20, 25, 0.78));
+  backdrop-filter: blur(8px);
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: contain;
+}
+
+.rich-drawio-lightbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: calc(10px + max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px))) 16px 10px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rich-drawio-lightbox-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ink-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rich-drawio-lightbox-viewport {
+  flex: 1;
+  overflow: auto;
+  padding: 24px 24px calc(24px + max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)));
+  background: var(--bg);
+  cursor: grab;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rich-drawio-lightbox-viewport.is-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.rich-drawio-lightbox-tabs {
+  padding-bottom: calc(10px + max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)));
+}
+
+/* Fullscreen draw.io Editor Modal */
+.drawio-editor-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9600;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: contain;
+}
+
+.drawio-editor-modal.is-keyboard-open {
+  bottom: auto;
+  padding-bottom: 0;
+}
+
+.drawio-editor-modal *,
+.drawio-editor-modal *::before,
+.drawio-editor-modal *::after {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.drawio-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: calc(8px + max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px))) 14px 8px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.drawio-editor-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.drawio-editor-badge {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.drawio-editor-title-input {
+  min-width: 120px;
+  max-width: 320px;
+  width: 100%;
+  padding: 4px 10px;
+  font-size: 0.88rem;
+  color: var(--ink-strong);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.drawio-editor-status {
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.drawio-editor-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.drawio-editor-action-btn {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: transform 0.12s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.drawio-editor-action-btn:active {
+  transform: scale(0.96);
+}
+
+.drawio-editor-frame-wrap {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+}
+
+.drawio-editor-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: var(--bg);
+}
+
+/* Mobile / Touch & Android Optimizations for draw.io Viewer, Lightbox & Editor */
+@media (max-width: 768px) {
+  .rich-drawio-toolbar {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .rich-drawio-title {
+    flex: 1 1 100%;
+    font-size: 0.9rem;
+  }
+
+  .rich-drawio-actions {
+    width: 100%;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .rich-drawio-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .rich-drawio-btn {
+    min-height: 38px;
+    min-width: 38px;
+    padding: 6px 12px;
+    font-size: 0.82rem;
+    flex-shrink: 0;
+    touch-action: manipulation;
+  }
+
+  .rich-drawio-edit-btn {
+    padding: 6px 14px;
+    font-weight: 600;
+  }
+
+  .rich-drawio-tabs {
+    padding: 10px 12px;
+    gap: 8px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .rich-drawio-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .rich-drawio-tab {
+    min-height: 36px;
+    padding: 6px 14px;
+    font-size: 0.82rem;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition: transform 0.12s ease, background-color 0.14s ease;
+  }
+
+  .rich-drawio-tab:active {
+    transform: scale(0.96);
+  }
+
+  .rich-drawio-lightbox-header {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: calc(10px + max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px))) 12px 10px;
+  }
+
+  .rich-drawio-lightbox-title {
+    flex: 1 1 100%;
+    font-size: 0.92rem;
+  }
+
+  .rich-drawio-lightbox-viewport {
+    padding: 16px 12px calc(16px + max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)));
+  }
+
+  .drawio-editor-modal.is-compact .drawio-editor-header {
+    padding: calc(8px + max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px))) 10px 8px;
+    gap: 8px;
+  }
+
+  .drawio-editor-modal.is-compact .drawio-editor-title-input {
+    min-width: 0;
+    max-width: none;
+    min-height: 38px;
+    font-size: 0.9rem;
+  }
+
+  .drawio-editor-modal.is-compact .drawio-editor-action-btn {
+    min-height: 38px;
+    padding: 0 12px;
+    font-size: 0.84rem;
+  }
 }

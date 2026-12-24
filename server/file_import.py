@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+from html import escape as escape_html
 import json
 import logging
 import mimetypes
@@ -431,7 +432,58 @@ class FileImportService:
         staged = self._stage(filename, data)
         md_staging: Path | None = None
         try:
-            document, markdown, md_staging = self._convert_chapter_document(filename, staged, ext, target)
+            if ext == "drawio":
+                from .asset_upload import save_diagram_pair
+                from .mcp_server import build_drawio_figure_html
+
+                xml_text = staged.read_text(encoding="utf-8", errors="replace")
+                chapter_title = (
+                    explicit_title.strip()
+                    if isinstance(explicit_title, str) and explicit_title.strip()
+                    else (Path(filename).stem.strip() or "draw.io 架构图")
+                )
+                saved = save_diagram_pair(
+                    self.store,
+                    self.root,
+                    source_id,
+                    xml=xml_text,
+                    title=chapter_title,
+                )
+                fig_html = build_drawio_figure_html(
+                    diagram_id=saved["diagramId"],
+                    title=saved["title"],
+                    src=saved["drawioUrl"],
+                    svg=saved["svgUrl"],
+                    pages=saved["pages"],
+                    page_svgs=saved["pageSvgs"],
+                    page_names=saved["pageNames"],
+                    page_ids=saved["pageIds"],
+                    needs_render=saved["needsClientRender"],
+                )
+                chapter_body = f"<main><h1>{escape_html(chapter_title)}</h1>{fig_html}</main>"
+                effective_after_id = after_id
+                if effective_after_id is None:
+                    visible = chapters.list(source_id)["pages"]
+                    siblings = [page for page in visible if page.get("parentId") == parent_id]
+                    if siblings:
+                        effective_after_id = siblings[-1]["id"]
+                created = chapters.change(source_id, None, "create", {
+                    "title": chapter_title,
+                    "parentId": parent_id,
+                    "afterId": effective_after_id,
+                    "body": chapter_body,
+                })
+                return {
+                    "pageId": created["id"],
+                    "id": created["id"],
+                    "sourceId": source_id,
+                    "title": chapter_title,
+                    "parentId": parent_id,
+                    "format": "html",
+                    "assetCount": 2,
+                }
+
+            document, markdown, md_staging = self._convert_chapter_document(filename, staged, ext, target, source_id=source_id)
             raw_html = document.html.decode("utf-8", "replace") if isinstance(document.html, bytes) else str(document.html)
             soup = BeautifulSoup(raw_html, "html.parser")
             chapter_title = self._extract_chapter_title(explicit_title, filename, markdown=markdown, soup=soup)
@@ -482,7 +534,88 @@ class FileImportService:
                 shutil.rmtree(md_staging, ignore_errors=True)
             self._discard(staged)
 
-    def _convert_chapter_document(self, filename: str, staged: Path, ext: str, target: str
+    def _materialize_drawio_in_markdown(self, source_id: str, markdown: str) -> tuple[str, str]:
+        """Materialize ```drawio fences to :::drawio directives (for stored Markdown)
+        and expand :::drawio directives to raw <figure class="rich-drawio"> HTML (for HTML rendering).
+        """
+        if not markdown or "drawio" not in markdown.lower():
+            return markdown, markdown
+        from .asset_upload import save_diagram_pair
+        from .mcp_server import (
+            _parse_drawio_directive_attrs,
+            _render_drawio_directive,
+            build_drawio_markdown_snippet,
+        )
+
+        normalized = markdown.replace("\r\n", "\n").replace("\r", "\n")
+        raw_lines = normalized.split("\n")
+        open_fence_re = re.compile(r"^[ \t]*(```|~~~)[ \t]*drawio(?:[ \t]+(.*))?$", re.IGNORECASE)
+        close_fence_re = re.compile(r"^[ \t]*(```|~~~)[ \t]*$")
+
+        stored_lines: list[str] = []
+        li = 0
+        while li < len(raw_lines):
+            m = open_fence_re.match(raw_lines[li])
+            if m:
+                meta_tail = (m.group(2) or "").strip()
+                body_lines: list[str] = []
+                li += 1
+                while li < len(raw_lines) and not close_fence_re.match(raw_lines[li]):
+                    body_lines.append(raw_lines[li])
+                    li += 1
+                if li < len(raw_lines) and close_fence_re.match(raw_lines[li]):
+                    li += 1
+                raw_xml = "\n".join(body_lines).strip()
+                fence_attrs = _parse_drawio_directive_attrs(meta_tail)
+                title_hint = fence_attrs.get("title") or (meta_tail if meta_tail and "=" not in meta_tail else "") or "draw.io 架构图"
+                diagram_id_hint = fence_attrs.get("id") or fence_attrs.get("diagramId") or None
+                saved = save_diagram_pair(
+                    self.store,
+                    self.root,
+                    source_id,
+                    xml=raw_xml,
+                    title=title_hint,
+                    diagram_id=diagram_id_hint,
+                )
+                stored_lines.append(build_drawio_markdown_snippet(saved))
+                continue
+            stored_lines.append(raw_lines[li])
+            li += 1
+
+        stored_md = "\n".join(stored_lines)
+
+        # Expand :::drawio{...}::: into raw <figure class="rich-drawio"> HTML for mistune/pandoc stage
+        drawio_single_re = re.compile(r"^[ \t]*:::drawio\{([^}]*)\}:::[ \t]*$")
+        drawio_open_re = re.compile(r"^[ \t]*:::drawio\{([^}]*)\}[ \t]*$")
+        drawio_close_re = re.compile(r"^[ \t]*:::[ \t]*$")
+        render_lines: list[str] = []
+        s_lines = stored_md.split("\n")
+        si = 0
+        while si < len(s_lines):
+            sm = drawio_single_re.match(s_lines[si])
+            if sm:
+                render_lines.append(_render_drawio_directive(sm.group(1), []))
+                si += 1
+                continue
+            om = drawio_open_re.match(s_lines[si])
+            if om:
+                attr_str = om.group(1)
+                inner: list[str] = []
+                si += 1
+                while si < len(s_lines) and not drawio_close_re.match(s_lines[si]):
+                    inner.append(s_lines[si])
+                    si += 1
+                if si < len(s_lines) and drawio_close_re.match(s_lines[si]):
+                    si += 1
+                render_lines.append(_render_drawio_directive(attr_str, inner))
+                continue
+            render_lines.append(s_lines[si])
+            si += 1
+
+        return stored_md, "\n".join(render_lines)
+
+    def _convert_chapter_document(self, filename: str, staged: Path, ext: str, target: str,
+                                  *, source_id: str | None = None
                                   ) -> tuple[ConvertedDocument, str | None, Path | None]:
         if ext in _HTML_EXTENSIONS and target == "html":
             return ConvertedDocument(staged.read_bytes(), {}, {}), None, None
@@ -500,7 +633,10 @@ class FileImportService:
                     resources = converted.resources
             if not markdown.strip():
                 raise ValueError("转换结果没有正文内容")
-            rendered, staging = self._render_markdown_stage(filename, markdown, resources)
+            render_md = markdown
+            if source_id and ext in _MARKDOWN_EXTENSIONS:
+                markdown, render_md = self._materialize_drawio_in_markdown(source_id, markdown)
+            rendered, staging = self._render_markdown_stage(filename, render_md, resources)
             return rendered, markdown, staging
         if ext == "pdf":
             pdf_result = self._try_convert_pdf_markdown(staged)
@@ -736,6 +872,32 @@ class FileImportService:
     def _document(self, task: ImportProgress, filename: str, staged: Path, target: str
                   ) -> tuple[ConvertedDocument, str | None, Path | None]:
         ext = extension_of(filename)
+        if ext == "drawio":
+            from .asset_upload import save_diagram_pair
+            from .mcp_server import build_drawio_figure_html
+
+            xml_text = staged.read_text(encoding="utf-8", errors="replace")
+            title = Path(filename).stem.strip() or "draw.io 架构图"
+            saved = save_diagram_pair(
+                self.store,
+                self.root,
+                task.source_id,
+                xml=xml_text,
+                title=title,
+            )
+            fig_html = build_drawio_figure_html(
+                diagram_id=saved["diagramId"],
+                title=saved["title"],
+                src=saved["drawioUrl"],
+                svg=saved["svgUrl"],
+                pages=saved["pages"],
+                page_svgs=saved["pageSvgs"],
+                page_names=saved["pageNames"],
+                page_ids=saved["pageIds"],
+                needs_render=saved["needsClientRender"],
+            )
+            html_bytes = f"<html><body><main><h1>{escape_html(title)}</h1>{fig_html}</main></body></html>".encode("utf-8")
+            return ConvertedDocument(html_bytes, {}, {}), None, None
         if ext in _HTML_EXTENSIONS and target == "html":
             # html -> html has no engine, so the upload is parsed directly.
             return ConvertedDocument(staged.read_bytes(), {}, analyse_layout(staged.read_bytes(), ext)), None, None
@@ -773,8 +935,11 @@ class FileImportService:
                 resources = converted.resources
         # Preserve complexity classification from the uploaded source, not the
         # flattened HTML intermediate produced for the reader.
+        render_md = markdown
+        if ext in _MARKDOWN_EXTENSIONS:
+            markdown, render_md = self._materialize_drawio_in_markdown(task.source_id, markdown)
         rendered, staging = self._render_markdown_stage(
-            filename, markdown, resources, staged=staged, ext=ext, task=task,
+            filename, render_md, resources, staged=staged, ext=ext, task=task,
         )
         return rendered, markdown, staging
 

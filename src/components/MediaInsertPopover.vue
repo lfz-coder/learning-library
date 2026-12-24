@@ -25,6 +25,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   insert: [asset: HostedMediaAsset]
+  'insert-drawio': []
   close: []
 }>()
 
@@ -253,6 +254,17 @@ async function submitUrl() {
       <button type="button" class="media-menu-btn" :disabled="busy || disabled" @click="triggerFile('audio')">
         <AppIcon name="music" :size="14" />
         <span>本地音频</span>
+      </button>
+      <button
+        v-if="mode === 'source'"
+        type="button"
+        class="media-menu-btn"
+        data-insert-drawio-btn="1"
+        :disabled="busy || disabled"
+        @click="emit('insert-drawio'); emit('close')"
+      >
+        <AppIcon name="edit" :size="14" />
+        <span>架构图 (draw.io)</span>
       </button>
     </div>
 

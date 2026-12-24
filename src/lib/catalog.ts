@@ -109,6 +109,28 @@ export function sanitizeSnapshot(html:string, folder:string, originalUrl?:string
     const srcset=el.getAttribute('srcset')
     if(srcset) el.setAttribute('srcset',srcset.replace(/(^|,\s*)((?:\.\.\/)?assets\/[^\s,]+)/g,(_,sep,rel)=>sep+localAsset(rel)))
   }
+  for (const fig of container.querySelectorAll('figure.rich-drawio')) {
+    const rawSrc = fig.getAttribute('data-drawio-raw-src') || fig.getAttribute('data-drawio-src')
+    if (rawSrc) {
+      fig.setAttribute('data-drawio-raw-src', rawSrc)
+      fig.setAttribute('data-drawio-src', localAsset(rawSrc))
+    }
+    const rawSvg = fig.getAttribute('data-drawio-raw-svg') || fig.getAttribute('data-drawio-svg')
+    if (rawSvg) {
+      fig.setAttribute('data-drawio-raw-svg', rawSvg)
+      fig.setAttribute('data-drawio-svg', localAsset(rawSvg))
+    }
+    const rawPageSvgs = fig.getAttribute('data-drawio-raw-page-svgs') || fig.getAttribute('data-drawio-page-svgs')
+    if (rawPageSvgs) {
+      fig.setAttribute('data-drawio-raw-page-svgs', rawPageSvgs)
+      const resolvedList = rawPageSvgs
+        .split(',')
+        .map(item => item.trim())
+        .filter(Boolean)
+        .map(item => localAsset(item))
+      fig.setAttribute('data-drawio-page-svgs', resolvedList.join(','))
+    }
+  }
   if (originalUrl) {
     for (const link of container.querySelectorAll<HTMLAnchorElement>('a[href]')) {
       try { link.href = new URL(link.getAttribute('href')!, originalUrl).href }

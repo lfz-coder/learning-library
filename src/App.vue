@@ -18,13 +18,17 @@ import { formatBlockquote } from './lib/selectionMarkdown'
 import { useChapterOrder } from './composables/useChapterOrder'
 import { buildTreeRows, chapterIndex, type TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
-import { importLocalFile, isLocalBackend, SUPPORTED_LOCAL_IMPORT_ACCEPT } from './lib/backend'
+import { importLocalFile, isLocalBackend, readLocalContentText, SUPPORTED_LOCAL_IMPORT_ACCEPT } from './lib/backend'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App as CapacitorApp } from '@capacitor/app'
 import { StatusBar, Style as StatusBarStyle } from '@capacitor/status-bar'
 import { clearDiagnostics as clearDiagnosticsApi } from './lib/importApi'
 import { catalogUpdate } from './lib/importStatus'
-import { chapterUrl } from './lib/catalog'
+import { chapterUrl, fetchCatalog } from './lib/catalog'
+import { buildDrawioFigureHtml, buildDrawioMarkdownSnippet, fetchDrawioText, type SavedDiagramResult } from './lib/drawioApi'
+import { enqueueSilentDrawioRender } from './lib/drawioSilentRender'
+import type { DrawioEditRequest } from './lib/snapshotDrawio'
+import DrawioEditorModal from './components/DrawioEditorModal.vue'
 import { purgeChapter as purgeChapterApi } from './lib/sourceStorage'
 import { downloadExport, exportChapterUrl, exportSourceUrl } from './lib/exportDownload'
 import { fetchFormats, importChapterFile, type ImportedChapterResult } from './lib/convertApi'
@@ -471,7 +475,15 @@ const THEME_PALETTE_ITEMS: Array<{
   { value: 'koma-paper', label: '治愈轻漫', tagline: '暖奶油纸本风', bg: '#faf5ec', accent: '#8fa98e', border: '#3a322c', keywords: ['koma', 'comic', '漫画', '治愈', '轻漫', '纸本', '奶油'] },
   { value: 'koma-sky', label: '清透轻漫', tagline: '晴空都市轻漫风', bg: '#eef4fc', accent: '#7aa7e0', border: '#526a93', keywords: ['koma', 'comic', '漫画', '清透', '都市', '晴空', '雾蓝'] },
   { value: 'koma-grid', label: '漫格杂志', tagline: '现代漫格杂志风', bg: '#f6f5f1', accent: '#f4a27e', border: '#26262a', keywords: ['koma', 'comic', '漫画', '漫格', '杂志', '珊瑚'] },
-  { value: 'koma-night', label: '轻漫午夜', tagline: '护眼暖墨暗色', bg: '#1c1917', accent: '#92b491', border: '#6b6057', keywords: ['koma', 'comic', '漫画', '午夜轻漫', '暗色', '夜间', 'dark'] },
+  { value: 'koma-night', label: '轻漫午夜', tagline: '护眼暖墨暗色', bg: '#1c1917', accent: '#92b491', border: '#6b6057', keywords: ['koma', 'comic', '漫画', '午夜轻漫', '轻漫午夜', '暗色', '夜间', 'dark'] },
+  { value: 'plush-cream', label: '云朵奶绒', tagline: '蓬松暖绒亮色', bg: '#fbf6f0', accent: '#c97b5d', border: '#d4c1b3', keywords: ['plush', '毛绒', '软糯', '云朵', '奶绒', '暖色'] },
+  { value: 'plush-cocoa', label: '可可绒毯', tagline: '暖褐绒面暗色', bg: '#221b18', accent: '#e09e7d', border: '#5a4941', keywords: ['plush', '毛绒', '软糯', '可可', '绒毯', '暗色', '夜间', 'dark'] },
+  { value: 'cartoon-peach', label: '蜜桃涂鸦', tagline: '马卡龙绘本亮色', bg: '#fff8f3', accent: '#e56b6f', border: '#d47b78', keywords: ['cartoon', '卡通', '明快', '蜜桃', '涂鸦', '绘本'] },
+  { value: 'cartoon-starlight', label: '星夜绘本', tagline: '星空插画暗色', bg: '#1b1e34', accent: '#f4b860', border: '#6873b0', keywords: ['cartoon', '卡通', '明快', '星夜', '绘本', '暗色', '夜间', 'dark'] },
+  { value: 'glass-glacier', label: '冰川晶透', tagline: '清透镜面亮色', bg: '#eef5fc', accent: '#2563eb', border: '#8cb4e8', keywords: ['glass', '透明', '玻璃', '冰川', '晶透', '亮色'] },
+  { value: 'glass-obsidian', label: '黑曜晶透', tagline: '曜石流光暗色', bg: '#0f141e', accent: '#60a5fa', border: '#384c6b', keywords: ['glass', '透明', '玻璃', '黑曜', '晶透', '暗色', '夜间', 'dark'] },
+  { value: 'frosted-mist', label: '晨雾磨砂', tagline: '轻雾毛玻璃亮色', bg: '#eef2f6', accent: '#3d6b99', border: '#b8c6d6', keywords: ['frosted', '磨砂', '毛玻璃', '晨雾', '亮色'] },
+  { value: 'frosted-dusk', label: '暮雾磨砂', tagline: '夜雾毛玻璃暗色', bg: '#181c24', accent: '#8cb4e8', border: '#465268', keywords: ['frosted', '磨砂', '毛玻璃', '暮雾', '暗色', '夜间', 'dark'] },
   { value: 'light', label: '浅色', tagline: '纯净素白', bg: '#ffffff', accent: '#2a6049', border: '#dde2de', keywords: ['light', '浅色', '白', '日间'] },
   { value: 'eink', label: '墨水屏', tagline: '纸感灰白', bg: '#f4f4f1', accent: '#323230', border: '#d4d4ce', keywords: ['eink', '墨水屏', 'kindle', '灰白'] },
   { value: 'paper', label: '护眼', tagline: '宣纸米白', bg: '#faf8f3', accent: '#2f5d46', border: '#dfd9cc', keywords: ['paper', '护眼', '宣纸', '米白'] },
@@ -806,6 +818,133 @@ async function onChapterSaved(id: string) {
 function openChapterHistory() {
   if (!selected.value || !activeId.value) return
   historyDialogRef.value?.open()
+}
+
+const readingDrawioEdit = ref<{
+  sourceId: string
+  pageId: string
+  req: DrawioEditRequest
+} | null>(null)
+
+function openReadingDrawioEditor(req: DrawioEditRequest) {
+  if (!selected.value || !activeId.value) return
+  readingDrawioEdit.value = {
+    sourceId: activeId.value,
+    pageId: selected.value.id,
+    req,
+  }
+}
+
+async function persistDiagramIntoChapter(
+  sourceId: string,
+  pageId: string,
+  req: DrawioEditRequest,
+  result: SavedDiagramResult,
+  silent = false,
+) {
+  // Read the revision first so changes during either read invalidate the PUT.
+  const current = (await fetchCatalog(sourceId)).pages.find(page => page.id === pageId)
+  if (!current) throw new Error('图表所在章节已删除')
+  let existingHtml: string
+  if (!current.edited && current.localPath) {
+    const folder = current.snapshotFolder || sourceId
+    const path = current.localPath
+    if (path.startsWith('/') || path.includes('..') || path.includes('\\')) throw new Error('无效的章节路径')
+    existingHtml = localMode
+      ? (await readLocalContentText(folder + '/' + path)) || ''
+      : await fetchDrawioText('/content/' + encodeURIComponent(folder) + '/' + path)
+  } else {
+    existingHtml = (await api<{body: string}>(chapterUrl(sourceId, pageId), 'GET')).body
+  }
+  const parser = new DOMParser()
+  const doc = parser.parseFromString(`<div id="__koma_root">${existingHtml}</div>`, 'text/html')
+  const root = doc.getElementById('__koma_root')
+  if (!root) throw new Error('无法解析章节内容')
+
+  const figures = Array.from(root.querySelectorAll('figure.rich-drawio'))
+  // A render can finish after another editor replaced or deleted the figure.
+  // Never fall back to an unrelated index or append to the newer document.
+  const candidates = figures.filter(el => {
+    const id = el.getAttribute('data-drawio-id')
+    const src = el.getAttribute('data-drawio-raw-src') || el.getAttribute('data-drawio-src')
+    return (!id || id === req.diagramId) && src === (req.rawSrc || req.src)
+  })
+  const targetFig = candidates.length === 1 ? candidates[0] : undefined
+  if (!targetFig || (silent && (targetFig.getAttribute('data-drawio-needs-render') !== '1' ||
+      (targetFig.getAttribute('data-drawio-raw-svg') || targetFig.getAttribute('data-drawio-svg')) !== req.rawSvg))) {
+    if (silent) return
+    throw new Error('原图表已变化，请重新打开章节后再编辑')
+  }
+
+  const nextFigHtml = buildDrawioFigureHtml({
+    diagramId: result.diagramId,
+    title: result.title,
+    src: result.drawioUrl,
+    svg: result.svgUrl,
+    pages: result.pages,
+    pageSvgs: result.pageSvgs,
+    pageNames: result.pageNames,
+    pageIds: result.pageIds,
+    needsRender: result.needsClientRender,
+  })
+
+  const tpl = doc.createElement('template')
+  tpl.innerHTML = nextFigHtml
+  targetFig.replaceWith(tpl.content.firstElementChild!)
+
+  // Keep personal-markdown data-markdown source in sync when present
+  const mdWrapper = root.firstElementChild
+  if (
+    root.children.length === 1 &&
+    mdWrapper instanceof HTMLElement &&
+    mdWrapper.classList.contains('personal-markdown') &&
+    mdWrapper.hasAttribute('data-markdown')
+  ) {
+    const rawMd = mdWrapper.getAttribute('data-markdown') || ''
+    if (rawMd && req.diagramId) {
+      const escapedId = req.diagramId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const blockRe = new RegExp(
+        `^[ \\t]*:::drawio\\{[^}]*?\\bid\\s*=\\s*(?:"${escapedId}"|'${escapedId}'|${escapedId})[^}]*\\}(?::::|[ \\t]*\\n[\\s\\S]*?\\n[ \\t]*:::)[ \\t]*$`,
+        'm',
+      )
+      const nextSnippet = buildDrawioMarkdownSnippet(result)
+      if (blockRe.test(rawMd)) {
+        mdWrapper.setAttribute('data-markdown', rawMd.replace(blockRe, () => nextSnippet))
+      }
+    }
+  }
+
+  await api(chapterUrl(sourceId, pageId), 'PUT', {
+    body: root.innerHTML,
+    revision: current.revision ?? 0,
+  })
+
+  exportPopover.invalidateFrameworks(sourceId)
+  if (activeId.value === sourceId && selected.value?.id === pageId) {
+    await library.reloadCurrent(sourceId, pageId)
+  }
+}
+
+async function handleReadingDrawioSaved(result: SavedDiagramResult) {
+  const ctx = readingDrawioEdit.value
+  if (!ctx) throw new Error('图表编辑已关闭')
+  await persistDiagramIntoChapter(ctx.sourceId, ctx.pageId, ctx.req, result)
+  readingDrawioEdit.value = null
+  showToast('图表已保存并热更新当前章节', 'success')
+}
+
+function handleReadingDrawioNeedsRender(req: DrawioEditRequest) {
+  if (!activeId.value || !selected.value) return
+  const sourceId = activeId.value
+  const pageId = selected.value.id
+  enqueueSilentDrawioRender({
+    sourceId,
+    pageId,
+    req,
+    onRendered: async result => {
+      await persistDiagramIntoChapter(sourceId, pageId, req, result, true)
+    },
+  })
 }
 
 async function onHistoryRestored(payload: { pageId: string; title: string; revision: number }) {
@@ -1378,11 +1517,11 @@ const importingChapters = ref(false)
 const chapterImportStatus = ref('')
 const chapterImportAccept = computed(() =>
   localMode
-    ? '.md,.markdown,.txt,.epub,.docx,.pdf,.mp4,.webm,.m4v'
+    ? '.md,.markdown,.txt,.epub,.docx,.pdf,.drawio,.mp4,.webm,.m4v'
     : acceptFromSources(
         convertSources.value.length
           ? convertSources.value
-          : ['docx', 'pdf', 'epub', 'hwpx', 'md', 'markdown', 'html', 'htm'],
+          : ['docx', 'pdf', 'epub', 'hwpx', 'md', 'markdown', 'html', 'htm', 'drawio'],
       ),
 )
 
@@ -1399,8 +1538,8 @@ const chapterAddMenuItems = computed<ActionMenuItem[]>(() => [
     id: 'import-local-chapter',
     label: importingChapters.value ? (chapterImportStatus.value || '正在导入文档…') : '导入本地文档/视频为章节',
     description: localMode
-      ? '支持 MD / TXT / EPUB / DOCX / PDF / MP4 / WEBM，可多选'
-      : '支持 PDF / DOCX / EPUB / MD / HTML 等，可多选',
+      ? '支持 MD / TXT / EPUB / DOCX / PDF / draw.io / MP4 / WEBM，可多选'
+      : '支持 PDF / DOCX / EPUB / MD / HTML / draw.io 等，可多选',
     icon: 'upload',
     disabled: importingChapters.value,
     onSelect: () => { void triggerChapterImport() },
@@ -2376,7 +2515,7 @@ watch(tasks, (next, previous) => {
                 <AppIcon name="upload" :size="16" />
                 <span>{{ importingZip ? '正在解析导入…' : '导入本地文档 / 视频 / 知识包' }}</span>
               </button>
-              <p class="mobile-welcome-hint">支持 .md / .txt / .epub / .docx / .pdf / .mp4 / .webm 与离线知识包 (.zip)。</p>
+              <p class="mobile-welcome-hint">支持 .md / .txt / .epub / .docx / .pdf / .drawio / .mp4 / .webm 与离线知识包 (.zip)。</p>
             </section>
           </div>
           <div v-else :key="'read-' + activeId + '/' + selected?.id">
@@ -2419,6 +2558,8 @@ watch(tasks, (next, previous) => {
               @anchor-status-change="anchorStatuses = $event"
               @reanchor-select="handleReanchorSelect"
               @cancel-reanchor="cancelReanchorNote"
+              @edit-drawio="openReadingDrawioEditor"
+              @needs-render-drawio="handleReadingDrawioNeedsRender"
               @select-page="choosePage"
               @toggle-bookmark="toggleBookmark"
               @toggle-review="toggleReviewFlag"
@@ -2642,6 +2783,15 @@ watch(tasks, (next, previous) => {
     />
     <FileDropCard :controller="fileDrop" />
     <ImageLightbox />
+    <DrawioEditorModal
+      :open="!!readingDrawioEdit"
+      :source-id="readingDrawioEdit?.sourceId || activeId"
+      :initial-title="readingDrawioEdit?.req.title || '系统架构图'"
+      :initial-diagram-id="readingDrawioEdit?.req.diagramId || ''"
+      :initial-drawio-url="readingDrawioEdit?.req.src || ''"
+      @close="readingDrawioEdit = null"
+      :commit-chapter="handleReadingDrawioSaved"
+    />
     <ToastStack />
   </div>
   </TooltipProvider>

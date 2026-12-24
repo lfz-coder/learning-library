@@ -58,6 +58,42 @@ export function htmlToSimpleMarkdown(html: string): string {
     .replace(/<script\b[\s\S]*?<\/script>/gi, '')
     .replace(/<style\b[\s\S]*?<\/style>/gi, '')
 
+  // Preserve <figure class="rich-drawio"> blocks as :::drawio{...}::: directives for lossless round-trip
+  const drawioBlocks: string[] = []
+  out = out.replace(/<figure\b([^>]*\bclass\s*=\s*["'][^"']*\brich-drawio\b[^"']*["'][^>]*)>([\s\S]*?)<\/figure>/gi, (_m, figAttrs: string, innerHtml: string) => {
+    const readAttr = (name: string) => {
+      const m = figAttrs.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i'))
+      return decodeHtmlEntities((m?.[1] ?? m?.[2] ?? '').trim())
+    }
+    const dId = readAttr('data-drawio-id')
+    const capMatch = innerHtml.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i)
+    const dTitle = (readAttr('data-drawio-title') || (capMatch ? decodeHtmlEntities(capMatch[1].replace(/<[^>]+>/g, '').trim()) : '') || '架构图').replace(/"/g, "'")
+    const dSrc = readAttr('data-drawio-raw-src') || readAttr('data-drawio-src')
+    const imgSrc = innerHtml.match(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/i)?.[1] || ''
+    const dSvg = readAttr('data-drawio-raw-svg') || readAttr('data-drawio-svg') || decodeHtmlEntities(imgSrc)
+    const dPages = readAttr('data-drawio-pages') || '1'
+    const dPageSvgs = readAttr('data-drawio-raw-page-svgs') || readAttr('data-drawio-page-svgs')
+    const dPageNames = readAttr('data-drawio-page-names').replace(/"/g, "'")
+    const dPageIds = readAttr('data-drawio-page-ids').replace(/"/g, "'")
+    const dNeedsRender = readAttr('data-drawio-needs-render') === '1'
+
+    if (!dSrc && !dSvg) return ''
+    const parts: string[] = []
+    if (dId) parts.push(`id="${dId}"`)
+    parts.push(`title="${dTitle}"`)
+    if (dSrc) parts.push(`src="${dSrc}"`)
+    if (dSvg) parts.push(`svg="${dSvg}"`)
+    if (dPages && dPages !== '1') parts.push(`pages="${dPages}"`)
+    if (dPageSvgs) parts.push(`pageSvgs="${dPageSvgs}"`)
+    if (dPageNames) parts.push(`pageNames="${dPageNames}"`)
+    if (dPageIds) parts.push(`pageIds="${dPageIds}"`)
+    if (dNeedsRender) parts.push('needsRender="1"')
+    const fallbackImg = dSvg ? `![${dTitle}](${dSvg})` : ''
+    const idx = drawioBlocks.length
+    drawioBlocks.push(`:::drawio{${parts.join(' ')}}\n${fallbackImg}\n:::`)
+    return `\n\n__LL_EXP_DRAWIO_${idx}__\n\n`
+  })
+
   // Preserve <video> / <audio> blocks verbatim so ZIP re-import retains media & subtitles
   const mediaBlocks: string[] = []
   out = out.replace(/<(video|audio)\b[\s\S]*?<\/\1>/gi, m => {
@@ -111,6 +147,9 @@ export function htmlToSimpleMarkdown(html: string): string {
 
   out = decodeHtmlEntities(out).replace(/\n{3,}/g, '\n\n').trim()
 
+  for (let i = 0; i < drawioBlocks.length; i++) {
+    out = out.replace(`__LL_EXP_DRAWIO_${i}__`, () => drawioBlocks[i])
+  }
   for (let i = 0; i < mediaBlocks.length; i++) {
     out = out.replace(`__LL_EXP_MEDIA_${i}__`, () => mediaBlocks[i])
   }
@@ -309,6 +348,23 @@ export async function exportLocalSourceZip(
     bodyMd = bodyMd.replace(/(!\[[^\]]*\]\()([^)\s]+)(\))/g, (_m, pre, url, suf) => `${pre}${rewriteAssetUrl(url)}${suf}`)
     bodyMd = bodyMd.replace(/(<(?:img|video|audio|source|track)\b[^>]*?\b(?:src|poster)\s*=\s*["'])([^"']+)(["'])/gi, (_m, pre, url, suf) => {
       return `${pre}${rewriteAssetUrl(url)}${suf}`
+    })
+    // Rewrite :::drawio{...} directives (src, svg, pageSvgs) and any HTML data-drawio-* attributes
+    bodyMd = bodyMd.replace(/(:::drawio\{)([^}]*)(\})/g, (_m, pre: string, attrs: string, suf: string) => {
+      const nextAttrs = attrs
+        .replace(/(\b(?:src|svg)\s*=\s*["'])([^"']+)(["'])/gi, (_am, ap, u, asuf) => `${ap}${rewriteAssetUrl(u)}${asuf}`)
+        .replace(/(\bpageSvgs\s*=\s*["'])([^"']+)(["'])/gi, (_am, ap, list: string, asuf) => {
+          const rewritten = list.split(',').map(s => rewriteAssetUrl(s.trim())).join(',')
+          return `${ap}${rewritten}${asuf}`
+        })
+      return `${pre}${nextAttrs}${suf}`
+    })
+    bodyMd = bodyMd.replace(/(\bdata-drawio-(?:raw-)?(?:src|svg)\s*=\s*["'])([^"']+)(["'])/gi, (_m, pre, url, suf) => {
+      return `${pre}${rewriteAssetUrl(url)}${suf}`
+    })
+    bodyMd = bodyMd.replace(/(\bdata-drawio-(?:raw-)?page-svgs\s*=\s*["'])([^"']+)(["'])/gi, (_m, pre, list: string, suf) => {
+      const rewritten = list.split(',').map(s => rewriteAssetUrl(s.trim())).join(',')
+      return `${pre}${rewritten}${suf}`
     })
 
     const num = String(i + 1).padStart(3, '0')

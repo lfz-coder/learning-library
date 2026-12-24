@@ -7,6 +7,14 @@ export type ThemeMode =
   | 'koma-sky'
   | 'koma-grid'
   | 'koma-night'
+  | 'plush-cream'
+  | 'plush-cocoa'
+  | 'cartoon-peach'
+  | 'cartoon-starlight'
+  | 'glass-glacier'
+  | 'glass-obsidian'
+  | 'frosted-mist'
+  | 'frosted-dusk'
   | 'light'
   | 'eink'
   | 'paper'
@@ -54,6 +62,14 @@ export const THEME_BG_COLORS: Record<ThemeMode, string> = {
   'koma-sky': '#eef4fc',
   'koma-grid': '#f6f5f1',
   'koma-night': '#1c1917',
+  'plush-cream': '#fbf6f0',
+  'plush-cocoa': '#221b18',
+  'cartoon-peach': '#fff8f3',
+  'cartoon-starlight': '#1b1e34',
+  'glass-glacier': '#eef5fc',
+  'glass-obsidian': '#0f141e',
+  'frosted-mist': '#eef2f6',
+  'frosted-dusk': '#181c24',
   light: '#ffffff',
   eink: '#f4f4f1',
   paper: '#faf8f3',
@@ -70,6 +86,10 @@ export const THEME_BG_COLORS: Record<ThemeMode, string> = {
 
 export const DARK_THEME_MODES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
   'koma-night',
+  'plush-cocoa',
+  'cartoon-starlight',
+  'glass-obsidian',
+  'frosted-dusk',
   'forest',
   'dark',
   'mocha',
@@ -94,6 +114,14 @@ const VALID_THEMES: ReadonlySet<string> = new Set<ThemeMode>([
   'koma-sky',
   'koma-grid',
   'koma-night',
+  'plush-cream',
+  'plush-cocoa',
+  'cartoon-peach',
+  'cartoon-starlight',
+  'glass-glacier',
+  'glass-obsidian',
+  'frosted-mist',
+  'frosted-dusk',
   'light',
   'eink',
   'paper',

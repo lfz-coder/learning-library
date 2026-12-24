@@ -9,12 +9,13 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup
 
-from .asset_upload import AssetUploadError, save_source_asset
+from .asset_upload import AssetUploadError, save_diagram_pair, save_source_asset
 from .chapters import ChapterConflict, Chapters
+from .diagram_sanitize import DiagramValidationError, sanitize_drawio_xml
 from .exporter import (
     export_chapter_markdown,
     export_source_markdown,
@@ -112,6 +113,41 @@ stateDiagram-v2
   Reviewing --> Mastered: 标记掌握
   Reviewing --> Draft: 需要复习
 ```
+
+## 1.5 draw.io 交互式架构图（与 Mermaid 分工）
+
+- **Mermaid 适用场景**：简单线性流程图、时序图、状态机、类图（纯文本轻量、秒渲染）。
+- **draw.io 适用场景**：复杂系统架构图、多页分层图、网络拓扑、需要节点点击下钻，或用户后续会在阅格内置离线 draw.io 编辑器中手动精调布局与样式的图表。
+
+### 方式 A：调用 `save_diagram` 工具（推荐，支持幂等更新与章节挂载）
+- 传入 `source_id`、`xml`（标准 `<mxfile>` 或 `<mxGraphModel>`）、`title`，可选传 `diagram_id`（稳定 ID，重复调用可原地更新）、`svg`（不传时服务端自动生成轻量占位 SVG 并标记 `data-drawio-needs-render="1"`，阅格前端打开章节后自动静默补全高清矢量 SVG）、`page_id` 与 `insert_mode`（`replace` | `append`）。
+- 用户在阅格中手动精调图表后，AI 可通过 `list_chapter_diagrams` 与 `get_diagram` 读回最新 `.drawio` XML 源码继续迭代。
+
+### 方式 B：在 Markdown 中直接写 ` ```drawio ` 围栏块（自动清洗并落盘）
+````markdown
+```drawio
+<mxfile host="koma" version="1.1.0">
+  <diagram id="p-overview" name="系统总览">
+    <mxGraphModel>
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <UserObject id="n1" label="API 网关" link="koma://chapter/chapter-gateway">
+          <mxCell style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+            <mxGeometry x="40" y="40" width="140" height="60" as="geometry"/>
+          </mxCell>
+        </UserObject>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
+```
+````
+
+### 节点点击下钻链接写法（写在 `<UserObject link="...">` 中）
+- **跨章节下钻**：`koma://chapter/<pageId>` 或 `koma://chapter/<pageId>#<anchor>`
+- **多页图表内切换**：`data:page/id,<diagramPageId>`
+- **当前章节锚点跳转**：`#<anchor>`
 
 ## 2. KaTeX 数学公式
 
@@ -222,6 +258,188 @@ def _esc_attr(text: str) -> str:
     return _esc_html(text).replace("\n", "&#10;").replace("\r", "&#13;")
 
 
+def build_drawio_figure_html(
+    *,
+    diagram_id: str,
+    title: str,
+    src: str,
+    svg: str,
+    pages: int = 1,
+    page_svgs: list[str] | None = None,
+    page_names: list[str] | None = None,
+    page_ids: list[str] | None = None,
+    needs_render: bool = False,
+) -> str:
+    clean_title = (title or "draw.io 架构图").strip() or "draw.io 架构图"
+    safe_src = _safe_url(src)
+    safe_svg = _safe_url(svg)
+    resolved_page_svgs = [_safe_url(u) for u in (page_svgs or []) if (u or "").strip()] or ([safe_svg] if safe_svg else [])
+    declared = int(pages or 1)
+    resolved_pages = max(1, declared if declared <= 1000 else 1, len(resolved_page_svgs))
+    resolved_page_names = [
+        (n or "").strip() or f"Page-{i + 1}"
+        for i, n in enumerate((page_names or [])[:resolved_pages])
+    ]
+    while len(resolved_page_names) < resolved_pages:
+        resolved_page_names.append(f"Page-{len(resolved_page_names) + 1}")
+    resolved_page_ids = [
+        (pid or "").strip() or f"page-{i + 1}"
+        for i, pid in enumerate((page_ids or [])[:resolved_pages])
+    ]
+    while len(resolved_page_ids) < resolved_pages:
+        resolved_page_ids.append(f"page-{len(resolved_page_ids) + 1}")
+
+    attrs = [
+        'class="rich-drawio"',
+        f'data-drawio-id="{_esc_attr(diagram_id)}"',
+        f'data-drawio-title="{_esc_attr(clean_title)}"',
+        f'data-drawio-src="{_esc_attr(safe_src)}"',
+        f'data-drawio-svg="{_esc_attr(safe_svg)}"',
+        f'data-drawio-pages="{resolved_pages}"',
+        f'data-drawio-page-svgs="{_esc_attr(",".join(resolved_page_svgs))}"',
+        f'data-drawio-page-names="{_esc_attr("|".join(resolved_page_names))}"',
+        f'data-drawio-page-ids="{_esc_attr("|".join(resolved_page_ids))}"',
+    ]
+    if needs_render:
+        attrs.append('data-drawio-needs-render="1"')
+
+    return (
+        f'<figure {" ".join(attrs)}>'
+        f'<div class="rich-drawio-canvas">'
+        f'<img src="{_esc_attr(safe_svg)}" alt="{_esc_attr(clean_title)}" loading="lazy" />'
+        f"</div>"
+        f'<figcaption class="rich-drawio-caption">{_esc_html(clean_title)}</figcaption>'
+        f"</figure>"
+    )
+
+
+def build_drawio_markdown_snippet(saved: dict[str, Any]) -> str:
+    d_id = str(saved.get("diagramId") or "").strip()
+    d_title = str(saved.get("title") or "draw.io 架构图").strip().replace('"', "'")
+    d_src = str(saved.get("drawioUrl") or "").strip()
+    d_svg = str(saved.get("svgUrl") or "").strip()
+    d_pages = max(1, int(saved.get("pages") or 1))
+    d_page_svgs = [str(u).strip() for u in (saved.get("pageSvgs") or []) if str(u).strip()]
+    d_page_names = [str(n).strip().replace('"', "'") for n in (saved.get("pageNames") or []) if str(n).strip()]
+    d_page_ids = [str(pid).strip().replace('"', "'") for pid in (saved.get("pageIds") or []) if str(pid).strip()]
+    needs_render = bool(saved.get("needsClientRender"))
+
+    parts: list[str] = []
+    if d_id:
+        parts.append(f'id="{d_id}"')
+    parts.append(f'title="{d_title}"')
+    if d_src:
+        parts.append(f'src="{d_src}"')
+    if d_svg:
+        parts.append(f'svg="{d_svg}"')
+    if d_pages > 1:
+        parts.append(f'pages="{d_pages}"')
+    if d_page_svgs:
+        parts.append(f'pageSvgs="{",".join(d_page_svgs)}"')
+    if d_page_names:
+        parts.append(f'pageNames="{"|".join(d_page_names)}"')
+    if d_page_ids:
+        parts.append(f'pageIds="{"|".join(d_page_ids)}"')
+    if needs_render:
+        parts.append('needsRender="1"')
+
+    attr_str = " ".join(parts)
+    fallback_img = f"![{d_title}]({d_svg})" if d_svg else ""
+    return f":::drawio{{{attr_str}}}\n{fallback_img}\n:::"
+
+
+_DRAWIO_ATTR_RE = re.compile(r'([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s}]+))')
+
+
+def _parse_drawio_directive_attrs(raw_attrs: str) -> dict[str, str]:
+    attrs: dict[str, str] = {}
+    for m in _DRAWIO_ATTR_RE.finditer(raw_attrs or ""):
+        key = m.group(1)
+        val = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else (m.group(4) or ""))
+        attrs[key] = html_lib.unescape(val)
+    return attrs
+
+
+def _render_drawio_directive(raw_attrs: str, inner_lines: list[str]) -> str:
+    attrs = _parse_drawio_directive_attrs(raw_attrs)
+    fallback_title = ""
+    fallback_svg = ""
+    for line in inner_lines:
+        m = re.search(r"!\[([^\]]*)\]\(([^)\s]+)\)", line)
+        if m:
+            fallback_title = m.group(1).strip()
+            fallback_svg = m.group(2).strip()
+            break
+
+    d_id = (attrs.get("id") or attrs.get("diagramId") or "drawio-1").strip()
+    d_title = (attrs.get("title") or fallback_title or "draw.io 架构图").strip()
+    d_src = (attrs.get("src") or "").strip()
+    d_svg = (attrs.get("svg") or fallback_svg or "").strip()
+    page_svgs = [s.strip() for s in (attrs.get("pageSvgs") or "").split(",") if s.strip()]
+    page_names = [s.strip() for s in (attrs.get("pageNames") or "").split("|") if s.strip()]
+    page_ids = [s.strip() for s in (attrs.get("pageIds") or "").split("|") if s.strip()]
+    try:
+        pages = max(1, int(attrs.get("pages") or len(page_svgs) or 1))
+    except ValueError:
+        pages = max(1, len(page_svgs) or 1)
+    needs_render = (attrs.get("needsRender") or "").strip().lower() in ("1", "true", "yes")
+
+    return build_drawio_figure_html(
+        diagram_id=d_id,
+        title=d_title,
+        src=d_src,
+        svg=d_svg,
+        pages=pages,
+        page_svgs=page_svgs or ([d_svg] if d_svg else []),
+        page_names=page_names or None,
+        page_ids=page_ids or None,
+        needs_render=needs_render,
+    )
+
+
+def _materialize_drawio_fences(source: str, rt: McpRuntime, source_id: str) -> str:
+    """Persist any ```drawio fenced XML blocks via save_diagram_pair and rewrite them to :::drawio directives."""
+    if not source or "drawio" not in source.lower():
+        return source
+    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    raw_lines = normalized.split("\n")
+    open_fence_re = re.compile(r"^[ \t]*(```|~~~)[ \t]*([a-zA-Z0-9_+-]*)(?:[ \t]+(.*))?$")
+    close_fence_re = re.compile(r"^[ \t]*(```|~~~)[ \t]*$")
+
+    out_lines: list[str] = []
+    li = 0
+    while li < len(raw_lines):
+        m = open_fence_re.match(raw_lines[li])
+        if m:
+            lang = (m.group(2) or "").strip().lower()
+            meta_tail = (m.group(3) or "").strip()
+            if lang == "drawio":
+                body_lines: list[str] = []
+                li += 1
+                while li < len(raw_lines) and not close_fence_re.match(raw_lines[li]):
+                    body_lines.append(raw_lines[li])
+                    li += 1
+                if li < len(raw_lines) and close_fence_re.match(raw_lines[li]):
+                    li += 1
+                raw_xml = "\n".join(body_lines).strip()
+                fence_attrs = _parse_drawio_directive_attrs(meta_tail)
+                title_hint = fence_attrs.get("title") or (meta_tail if meta_tail and "=" not in meta_tail else "") or "draw.io 架构图"
+                diagram_id_hint = fence_attrs.get("id") or fence_attrs.get("diagramId") or None
+                saved = save_diagram_pair(
+                    rt.store,
+                    rt.root,
+                    source_id,
+                    xml=raw_xml,
+                    title=title_hint,
+                    diagram_id=diagram_id_hint,
+                )
+                out_lines.append(build_drawio_markdown_snippet(saved))
+                continue
+        out_lines.append(raw_lines[li])
+        li += 1
+    return "\n".join(out_lines)
+
+
 def _normalize_callout_type(raw: str) -> str | None:
     key = (raw or "").strip().lower()
     return _CALLOUT_ALIASES.get(key)
@@ -242,9 +460,35 @@ def render_markdown_to_html(source: str) -> str:
     processed_lines: list[str] = []
     open_fence_re = re.compile(r"^[ \t]*(```|~~~)[ \t]*([a-zA-Z0-9_+-]*)[ \t]*$")
     close_fence_re = re.compile(r"^[ \t]*(```|~~~)[ \t]*$")
+    drawio_single_re = re.compile(r"^[ \t]*:::drawio\{([^}]*)\}:::[ \t]*$")
+    drawio_open_re = re.compile(r"^[ \t]*:::drawio\{([^}]*)\}[ \t]*$")
+    drawio_close_re = re.compile(r"^[ \t]*:::[ \t]*$")
 
     li = 0
     while li < len(raw_lines):
+        single_drawio = drawio_single_re.match(raw_lines[li])
+        if single_drawio:
+            idx = len(code_blocks)
+            code_blocks.append(_render_drawio_directive(single_drawio.group(1), []))
+            processed_lines.append(f"\uE000CODE{idx}\uE001")
+            li += 1
+            continue
+
+        open_drawio = drawio_open_re.match(raw_lines[li])
+        if open_drawio:
+            attr_str = open_drawio.group(1)
+            inner_lines: list[str] = []
+            li += 1
+            while li < len(raw_lines) and not drawio_close_re.match(raw_lines[li]):
+                inner_lines.append(raw_lines[li])
+                li += 1
+            if li < len(raw_lines) and drawio_close_re.match(raw_lines[li]):
+                li += 1
+            idx = len(code_blocks)
+            code_blocks.append(_render_drawio_directive(attr_str, inner_lines))
+            processed_lines.append(f"\uE000CODE{idx}\uE001")
+            continue
+
         open_match = open_fence_re.match(raw_lines[li])
         if open_match:
             lang = (open_match.group(2) or "").strip().lower()
@@ -525,7 +769,13 @@ def render_markdown_to_html(source: str) -> str:
     return render_blocks(protected.split("\n"))
 
 
-def encode_chapter_body(content: str | None, fmt: str = "markdown") -> str:
+def encode_chapter_body(
+    content: str | None,
+    fmt: str = "markdown",
+    *,
+    rt: McpRuntime | None = None,
+    source_id: str | None = None,
+) -> str:
     if content is not None and not isinstance(content, str):
         raise ValueError("content 必须是字符串")
     fmt_clean = (fmt or "markdown").strip().lower()
@@ -533,8 +783,11 @@ def encode_chapter_body(content: str | None, fmt: str = "markdown") -> str:
         raise ValueError("format 参数仅支持 'markdown' 或 'html'")
     if fmt_clean == "html":
         return content or ""
-    rendered = render_markdown_to_html(content or "")
-    return markdown_wrapper(content or "", rendered)
+    md_source = content or ""
+    if rt is not None and source_id:
+        md_source = _materialize_drawio_fences(md_source, rt, source_id)
+    rendered = render_markdown_to_html(md_source)
+    return markdown_wrapper(md_source, rendered)
 
 
 def _extract_chapter_raw_html(chapters: Chapters, source_id: str, page: dict[str, Any]) -> str:
@@ -982,7 +1235,7 @@ def _tool_create_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]
     title = args["title"]
     content = args.get("content", "")
     fmt = args.get("format", "markdown")
-    body = encode_chapter_body(content, fmt)
+    body = encode_chapter_body(content, fmt, rt=rt, source_id=source_id)
     payload: dict[str, Any] = {
         "title": title,
         "body": body,
@@ -1056,7 +1309,7 @@ def _tool_batch_create_chapters(rt: McpRuntime, args: dict[str, Any]) -> dict[st
     def _create_one(item: dict[str, Any], inherited_parent: str | None) -> None:
         title = item["title"]
         fmt = item.get("format") or default_format
-        body = encode_chapter_body(item.get("content") or "", fmt)
+        body = encode_chapter_body(item.get("content") or "", fmt, rt=rt, source_id=source_id)
 
         parent_id = inherited_parent
         if "parent_key" in item and item["parent_key"] is not None and str(item["parent_key"]).strip():
@@ -1106,7 +1359,7 @@ def _tool_update_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]
     if "title" in args and args["title"] is not None:
         payload["title"] = args["title"]
     if "content" in args and args["content"] is not None:
-        payload["body"] = encode_chapter_body(args["content"], args.get("format", "markdown"))
+        payload["body"] = encode_chapter_body(args["content"], args.get("format", "markdown"), rt=rt, source_id=source_id)
     if "parent_id" in args:
         payload["parentId"] = args["parent_id"]
     if "after_id" in args and args["after_id"] is not None:
@@ -1137,7 +1390,7 @@ def _tool_append_chapter(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]
     existing_md, existing_fmt = _extract_markdown_and_format(raw_html)
     if fmt == "markdown":
         combined_md = f"{existing_md}{separator}{addition}" if existing_md.strip() else addition
-        new_body = encode_chapter_body(combined_md, "markdown")
+        new_body = encode_chapter_body(combined_md, "markdown", rt=rt, source_id=source_id)
     elif fmt == "html":
         base_html = raw_html if existing_fmt == "html" else render_markdown_to_html(existing_md)
         new_body = f"{base_html}\n{addition}" if base_html.strip() else addition
@@ -1579,11 +1832,241 @@ def _tool_export_source_markdown(rt: McpRuntime, args: dict[str, Any]) -> dict[s
     }
 
 
+def _extract_chapter_diagrams(raw_html: str) -> list[dict[str, Any]]:
+    if not raw_html or not raw_html.strip():
+        return []
+    soup = BeautifulSoup(raw_html, "html.parser")
+    items: list[dict[str, Any]] = []
+    for idx, fig in enumerate(soup.select("figure.rich-drawio")):
+        d_id = str(fig.get("data-drawio-id") or f"drawio-{idx + 1}").strip()
+        d_title = str(fig.get("data-drawio-title") or "").strip()
+        if not d_title:
+            cap = fig.find("figcaption")
+            d_title = cap.get_text().strip() if cap else "draw.io 架构图"
+        d_src = str(fig.get("data-drawio-raw-src") or fig.get("data-drawio-src") or "").strip()
+        d_svg = str(fig.get("data-drawio-raw-svg") or fig.get("data-drawio-svg") or "").strip()
+        if not d_svg:
+            img = fig.find("img")
+            d_svg = str(img.get("src") or "").strip() if img else ""
+        page_svgs = [s.strip() for s in str(fig.get("data-drawio-raw-page-svgs") or fig.get("data-drawio-page-svgs") or "").split(",") if s.strip()]
+        if not page_svgs and d_svg:
+            page_svgs = [d_svg]
+        page_names = [s.strip() for s in str(fig.get("data-drawio-page-names") or "").split("|") if s.strip()]
+        page_ids = [s.strip() for s in str(fig.get("data-drawio-page-ids") or "").split("|") if s.strip()]
+        try:
+            pages = max(1, int(str(fig.get("data-drawio-pages") or len(page_svgs) or 1).strip()))
+        except ValueError:
+            pages = max(1, len(page_svgs))
+        needs_render = str(fig.get("data-drawio-needs-render") or "").strip() == "1"
+        items.append(
+            {
+                "diagramId": d_id,
+                "title": d_title,
+                "drawioUrl": d_src,
+                "svgUrl": d_svg,
+                "pages": pages,
+                "pageSvgs": page_svgs,
+                "pageNames": page_names or [f"Page-{i + 1}" for i in range(pages)],
+                "pageIds": page_ids or [f"page-{i + 1}" for i in range(pages)],
+                "needsClientRender": needs_render,
+            }
+        )
+    return items
+
+
+def _resolve_drawio_asset_path(root: Path, source_id: str, drawio_url: str) -> Path:
+    raw = (drawio_url or "").strip()
+    if not raw:
+        raise ValueError("drawio_url 不能为空")
+    parsed_path = unquote(urlsplit(raw).path).strip()
+    # Accept /content/<source_id>/assets/<file>.drawio or assets/<file>.drawio
+    prefix = f"/content/{source_id}/assets/"
+    if parsed_path.startswith(prefix):
+        rel_name = parsed_path[len(prefix) :]
+    elif parsed_path.startswith("assets/"):
+        rel_name = parsed_path[len("assets/") :]
+    elif parsed_path.startswith("../assets/"):
+        rel_name = parsed_path[len("../assets/") :]
+    else:
+        raise ValueError("drawio_url 必须指向当前资料源 assets/ 目录下的 .drawio 文件")
+    if not rel_name or "/" in rel_name or "\\" in rel_name or ".." in rel_name or not rel_name.lower().endswith(".drawio"):
+        raise ValueError("无效的 .drawio 文件路径")
+    assets_dir = (root.resolve() / source_id / "assets").resolve()
+    target = (assets_dir / rel_name).resolve()
+    if not target.is_relative_to(assets_dir) or not target.is_file():
+        raise LookupError("图表源文件不存在")
+    return target
+
+
+def _upsert_diagram_in_markdown(existing_md: str, diagram_id: str, snippet: str, insert_mode: str) -> str:
+    if insert_mode == "replace" and diagram_id:
+        pattern = re.compile(
+            r"^[ \t]*:::drawio\{[^}]*?\bid\s*=\s*(?:\"" + re.escape(diagram_id) + r"\"|'" + re.escape(diagram_id) + r"'|" + re.escape(diagram_id) + r")[^}]*\}(?::::|[ \t]*\n[\s\S]*?\n[ \t]*:::)[ \t]*$",
+            re.MULTILINE,
+        )
+        replaced, count = pattern.subn(lambda _m: snippet, existing_md, count=1)
+        if count > 0:
+            return replaced
+    return f"{existing_md.rstrip()}\n\n{snippet}" if existing_md.strip() else snippet
+
+
+def _upsert_diagram_in_html(existing_html: str, diagram_id: str, figure_html: str, insert_mode: str) -> str:
+    soup = BeautifulSoup(existing_html or "", "html.parser")
+    new_node = BeautifulSoup(figure_html, "html.parser").find("figure")
+    if new_node is None:
+        return f"{existing_html}\n{figure_html}" if existing_html.strip() else figure_html
+    if insert_mode == "replace" and diagram_id:
+        for fig in soup.select("figure.rich-drawio"):
+            if str(fig.get("data-drawio-id") or "").strip() == diagram_id:
+                fig.replace_with(new_node)
+                return str(soup)
+    # Append to <main> if present, else root
+    container = soup.find("main") or soup
+    container.append(new_node)
+    return str(soup)
+
+
+def _tool_save_diagram(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = str(args.get("source_id") or "").strip()
+    _require_active_source(rt, source_id)
+    xml = args.get("xml")
+    if not isinstance(xml, str) or not xml.strip():
+        raise ValueError("xml 必须是非空字符串")
+    title = str(args.get("title") or "").strip() or "draw.io 架构图"
+    diagram_id = str(args.get("diagram_id") or "").strip() or None
+    svg = args.get("svg")
+    if svg is not None and not isinstance(svg, str):
+        raise ValueError("svg 必须是字符串")
+    page_svgs = args.get("page_svgs")
+    if page_svgs is not None:
+        if not isinstance(page_svgs, list) or not all(isinstance(s, str) for s in page_svgs):
+            raise ValueError("page_svgs 必须是字符串数组")
+    page_id = str(args.get("page_id") or "").strip() or None
+    insert_mode = str(args.get("insert_mode") or "replace").strip().lower()
+    if insert_mode not in ("replace", "append"):
+        raise ValueError("insert_mode 仅支持 'replace' 或 'append'")
+
+    saved = save_diagram_pair(
+        rt.store,
+        rt.root,
+        source_id,
+        xml=xml,
+        svg=svg,
+        page_svgs=page_svgs,
+        title=title,
+        diagram_id=diagram_id,
+    )
+    md_snippet = build_drawio_markdown_snippet(saved)
+    fig_html = build_drawio_figure_html(
+        diagram_id=saved["diagramId"],
+        title=saved["title"],
+        src=saved["drawioUrl"],
+        svg=saved["svgUrl"],
+        pages=saved["pages"],
+        page_svgs=saved["pageSvgs"],
+        page_names=saved["pageNames"],
+        page_ids=saved["pageIds"],
+        needs_render=saved["needsClientRender"],
+    )
+
+    page_updated = False
+    if page_id:
+        catalog = rt.chapters.list(source_id)["pages"]
+        page = next((p for p in catalog if p["id"] == page_id), None)
+        if not page:
+            raise LookupError("章节不存在")
+        raw_html = _extract_chapter_raw_html(rt.chapters, source_id, page)
+        existing_md, existing_fmt = _extract_markdown_and_format(raw_html)
+        if existing_fmt == "markdown":
+            next_md = _upsert_diagram_in_markdown(existing_md, saved["diagramId"], md_snippet, insert_mode)
+            new_body = encode_chapter_body(next_md, "markdown")
+        else:
+            new_body = _upsert_diagram_in_html(raw_html, saved["diagramId"], fig_html, insert_mode)
+        rt.chapters.change(source_id, page_id, "update", {"body": new_body, "revision": page.get("revision", 0)}, origin="mcp")
+        invalidate_source_frameworks_cache(source_id)
+        page_updated = True
+
+    return {
+        **saved,
+        "markdownSnippet": md_snippet,
+        "pageId": page_id,
+        "pageUpdated": page_updated,
+    }
+
+
+def _tool_get_diagram(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = str(args.get("source_id") or "").strip()
+    _require_active_source(rt, source_id)
+    drawio_url = str(args.get("drawio_url") or "").strip()
+    page_id = str(args.get("page_id") or "").strip()
+    diagram_id = str(args.get("diagram_id") or "").strip()
+
+    meta: dict[str, Any] | None = None
+    if not drawio_url:
+        if not page_id:
+            raise ValueError("请提供 drawio_url，或提供 page_id（及可选 diagram_id）")
+        catalog = rt.chapters.list(source_id)["pages"]
+        page = next((p for p in catalog if p["id"] == page_id), None)
+        if not page:
+            raise LookupError("章节不存在")
+        diagrams = _extract_chapter_diagrams(_extract_chapter_raw_html(rt.chapters, source_id, page))
+        if not diagrams:
+            raise LookupError("该章节中未找到 draw.io 图表")
+        if diagram_id:
+            meta = next((d for d in diagrams if d["diagramId"] == diagram_id), None)
+            if not meta:
+                raise LookupError(f"未在章节中找到 diagram_id='{diagram_id}' 的图表")
+        else:
+            meta = diagrams[0]
+        drawio_url = meta["drawioUrl"]
+
+    target_path = _resolve_drawio_asset_path(rt.root, source_id, drawio_url)
+    xml_text = target_path.read_text(encoding="utf-8")
+    parsed = sanitize_drawio_xml(xml_text)
+    return {
+        "diagramId": (meta or {}).get("diagramId") or diagram_id or target_path.stem[:12],
+        "title": (meta or {}).get("title") or "draw.io 架构图",
+        "drawioUrl": drawio_url,
+        "svgUrl": (meta or {}).get("svgUrl") or "",
+        "pages": parsed.pages,
+        "pageNames": parsed.page_names,
+        "pageIds": parsed.page_ids,
+        "nodeCount": parsed.node_count,
+        "xml": xml_text,
+    }
+
+
+def _tool_list_chapter_diagrams(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
+    source_id = str(args.get("source_id") or "").strip()
+    page_id = str(args.get("page_id") or "").strip()
+    _require_active_source(rt, source_id)
+    if not page_id:
+        raise ValueError("page_id 不能为空")
+    catalog = rt.chapters.list(source_id)["pages"]
+    page = next((p for p in catalog if p["id"] == page_id), None)
+    if not page:
+        raise LookupError("章节不存在")
+    raw_html = _extract_chapter_raw_html(rt.chapters, source_id, page)
+    diagrams = _extract_chapter_diagrams(raw_html)
+    return {
+        "sourceId": source_id,
+        "pageId": page_id,
+        "count": len(diagrams),
+        "diagrams": diagrams,
+    }
+
+
 def _tool_get_authoring_guide(_rt: McpRuntime, _args: dict[str, Any]) -> dict[str, Any]:
     return {
         "guide": AUTHORING_GUIDE_MARKDOWN,
         "supportedFeatures": {
             "mermaid": ["flowchart", "sequenceDiagram", "classDiagram", "stateDiagram-v2", "erDiagram", "mindmap"],
+            "drawio": {
+                "tools": ["save_diagram", "get_diagram", "list_chapter_diagrams"],
+                "fencedBlock": "```drawio\\n<mxfile>...</mxfile>\\n```",
+                "directive": ":::drawio{id=... title=... src=... svg=...}:::",
+                "drilldownLinks": ["koma://chapter/<pageId>", "data:page/id,<diagramPageId>", "#<anchor>"],
+            },
             "katex": ["inline ($...$, \\(...\\))", "display ($$...$$, \\[...\\])"],
             "callouts": ["theorem", "proof", "tip", "note", "warning"],
             "details": "<details><summary>...</summary>...</details>",
@@ -2265,6 +2748,64 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         handler=_tool_upload_asset_base64,
     ),
     ToolSpec(
+        name="save_diagram",
+        category="media_io",
+        description="保存或幂等更新 draw.io 交互式架构图（自动安全清洗 XML/SVG 并落盘 .drawio + .svg 双文件），可选直接替换或追加到指定章节。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "xml"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "xml": {"type": "string", "description": "draw.io 标准 <mxfile> 或 <mxGraphModel> XML 字符串"},
+                "title": {"type": "string", "description": "图表标题"},
+                "diagram_id": {"type": "string", "description": "可选稳定图表 ID，用于幂等替换已有图表"},
+                "svg": {"type": "string", "description": "可选预渲染 SVG；缺省时服务端自动生成轻量占位 SVG 并由客户端静默补全高清矢量图"},
+                "page_svgs": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选多页预渲染 SVG 列表",
+                },
+                "page_id": {"type": "string", "description": "可选目标章节 ID，提供后自动挂载或更新到该章节"},
+                "insert_mode": {
+                    "type": "string",
+                    "enum": ["replace", "append"],
+                    "description": "挂载模式：replace（默认，按 diagram_id 原地替换，未找到则追加）或 append（直接追加）",
+                },
+            },
+        },
+        handler=_tool_save_diagram,
+    ),
+    ToolSpec(
+        name="get_diagram",
+        category="media_io",
+        description="读回指定 draw.io 图表的最新 .drawio XML 源码与页数/节点元信息（便于在用户手动微调后继续迭代）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "drawio_url": {"type": "string", "description": "可选：图表 /content/<sourceId>/assets/<sha256>.drawio 地址"},
+                "page_id": {"type": "string", "description": "可选：从指定章节查找图表"},
+                "diagram_id": {"type": "string", "description": "可选：配合 page_id 精确定位图表 ID"},
+            },
+        },
+        handler=_tool_get_diagram,
+    ),
+    ToolSpec(
+        name="list_chapter_diagrams",
+        category="media_io",
+        description="列出指定章节中嵌入的全部 draw.io 图表元信息（diagramId、title、drawioUrl、svgUrl、pages）。",
+        input_schema={
+            "type": "object",
+            "required": ["source_id", "page_id"],
+            "properties": {
+                "source_id": {"type": "string"},
+                "page_id": {"type": "string"},
+            },
+        },
+        handler=_tool_list_chapter_diagrams,
+    ),
+    ToolSpec(
         name="probe_video_qualities",
         category="media_io",
         description="探测 B 站或 HTML5 视频链接的元数据、可用清晰度列表与登录/大会员权限要求。",
@@ -2472,6 +3013,7 @@ def _handle_single_rpc(rt: McpRuntime, payload: Any) -> dict[str, Any] | None:
             NoteConflict,
             ImportConflict,
             AssetUploadError,
+            DiagramValidationError,
             FrameworkSelectionRequired,
         ) as exc:
             err_payload: dict[str, Any] = {"error": str(exc)}

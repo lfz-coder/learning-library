@@ -2,7 +2,9 @@
 import { computed, nextTick, onMounted, ref, watch, watchEffect } from 'vue'
 import type { ContentPage, HostedMediaAsset } from '../types/library'
 import { formatMediaMarkdown } from '../lib/mediaApi'
+import { buildDrawioMarkdownSnippet, type SavedDiagramResult } from '../lib/drawioApi'
 import MediaInsertPopover from './MediaInsertPopover.vue'
+import DrawioEditorModal from './DrawioEditorModal.vue'
 import type { ViewportAnchor } from '../lib/viewportAnchor'
 import { api } from '../lib/request'
 import { chapterUrl } from '../lib/catalog'
@@ -90,6 +92,12 @@ const markdownBody = ref(initial.mode === 'markdown' ? initial.content : '')
 const richBody = ref(loadInitialRichBody())
 const showPreview = ref(false)
 const showMdMediaPopover = ref(false)
+const mdDrawioModalOpen = ref(false)
+
+function handleMdDrawioSaved(result: SavedDiagramResult) {
+  insertMd(`\n${buildDrawioMarkdownSnippet(result)}\n`)
+  showToast('已插入 draw.io 架构图', 'success')
+}
 
 function insertMdMedia(asset: HostedMediaAsset) {
   const snippet = `\n${formatMediaMarkdown(asset)}\n`
@@ -585,6 +593,7 @@ async function save() {
                 mode="source"
                 :source-id="sourceId"
                 @insert="insertMdMedia"
+                @insert-drawio="mdDrawioModalOpen = true"
                 @close="showMdMediaPopover = false"
               />
             </div>
@@ -623,6 +632,13 @@ async function save() {
     </template>
 
     <ChapterBodyEditor v-else ref="richEditorRef" :key="page?.id || 'new-rich'" v-model="richBody" :source-id="sourceId" />
+
+    <DrawioEditorModal
+      :open="mdDrawioModalOpen"
+      :source-id="sourceId"
+      @close="mdDrawioModalOpen = false"
+      @saved="handleMdDrawioSaved"
+    />
     <CommandDictionaryModal ref="dictRef" @insert="insertFromDictionary" />
   </form>
 </template>

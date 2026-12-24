@@ -14,9 +14,9 @@ from .task_store import TaskStore
 
 DEFAULT_GRACE_SECONDS = 600  # 10 minutes: protects unsaved editor draft uploads
 
-_MEDIA_REF_RE = re.compile(r"(?:/content/)?(_media/[^\s\"'<>()#?\\]+)")
-_FULL_ASSET_REF_RE = re.compile(r"/content/([^/\s\"'<>()#?\\]+)/(assets/[^\s\"'<>()#?\\]+)")
-_REL_ASSET_REF_RE = re.compile(r"(?:\.\./|\./|/)?(assets/[^\s\"'<>()#?\\]+)")
+_MEDIA_REF_RE = re.compile(r"(?:/content/)?(_media/[^\s\"'<>()#?\\,]+)")
+_FULL_ASSET_REF_RE = re.compile(r"/content/([^/\s\"'<>()#?\\,]+)/(assets/[^\s\"'<>()#?\\,]+)")
+_REL_ASSET_REF_RE = re.compile(r"(?:\.\./|\./|/)?(assets/[^\s\"'<>()#?\\,]+)")
 
 
 def _clean_ref(raw: str) -> str:

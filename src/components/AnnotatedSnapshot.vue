@@ -20,6 +20,7 @@ import { NOTE_COLORS, NOTE_STYLES, SUGGESTED_TAGS } from '../lib/noteMeta'
 import { serializeRangeToMarkdown } from '../lib/selectionMarkdown'
 import { enhanceSnapshotTables, wrapSnapshotTables, type SnapshotTableController } from '../lib/snapshotTables'
 import { enhanceSnapshotVideos, type SnapshotVideoController } from '../lib/snapshotVideos'
+import { enhanceSnapshotDrawio, type DrawioEditRequest, type SnapshotDrawioController } from '../lib/snapshotDrawio'
 import { typesetSnapshot } from '../lib/math'
 import { copyCodeFromButton, highlightCodeBlocks } from '../lib/codeHighlight'
 import { observeThemeChange, renderMermaidBlocks } from '../lib/mermaid'
@@ -64,6 +65,9 @@ const emit = defineEmits<{
   'anchor-status-change': [statuses: Record<string, AnchorStatus>]
   'reanchor-select': [payload: { note: SelectionNote; passage: Passage }]
   'cancel-reanchor': []
+  'edit-drawio': [req: DrawioEditRequest]
+  'needs-render-drawio': [req: DrawioEditRequest]
+  'select-page': [page: ContentPage]
 }>()
 
 const { showToast } = useToast()
@@ -158,6 +162,7 @@ let index: PassageIndex | undefined
 let locatedCache = new Map<string, LocateResult | null>()
 let tableResize: SnapshotTableController | undefined
 let videoPlayers: SnapshotVideoController | undefined
+let drawioViewer: SnapshotDrawioController | undefined
 let resize: ResizeObserver | undefined
 let frame = 0
 let hideHoverTimer: number | undefined
@@ -456,6 +461,8 @@ function prepare() {
   tableResize = undefined
   videoPlayers?.destroy()
   videoPlayers = undefined
+  drawioViewer?.destroy()
+  drawioViewer = undefined
   body.value.innerHTML = props.html
   const first = body.value.querySelector('h1')
   if (first?.textContent?.trim() === props.title.trim()) first.classList.add('article-title')
@@ -478,6 +485,31 @@ function prepare() {
     sourceId: props.sourceId ?? null,
     pageId: props.page?.id ?? null,
     onAppendNote: props.page ? (markdown: string) => emit('append-to-note', markdown) : undefined,
+  })
+  drawioViewer = enhanceSnapshotDrawio(body.value, {
+    sourceId: props.sourceId ?? null,
+    pageId: props.page?.id ?? null,
+    onEditDiagram: req => emit('edit-drawio', req),
+    onNeedsRender: req => emit('needs-render-drawio', req),
+    onFollowLink: (href, targetEl) => {
+      if (href.toLowerCase().startsWith('koma://chapter/')) {
+        const rest = href.slice('koma://chapter/'.length)
+        const [rawId] = rest.split('#')
+        const targetId = decodeURIComponent(rawId || '').trim()
+        const found = props.pages?.find(p => p.id === targetId || p.slug === targetId)
+        if (found) {
+          emit('select-page', found)
+          return true
+        }
+        return false
+      }
+      try {
+        return props.followLink(new URL(href, window.location.href), targetEl)
+      } catch {
+        return false
+      }
+    },
+    onLayoutChange: schedule,
   })
   index = new PassageIndex(body.value)
   locatedCache = new Map()
@@ -587,6 +619,7 @@ onMounted(() => {
   prepare()
   stopThemeObserver = observeThemeChange(() => {
     if (!body.value) return
+    drawioViewer?.syncTheme()
     const targetBody = body.value
     void renderMermaidBlocks(targetBody).then(changed => {
       if (changed && body.value === targetBody) {
@@ -623,6 +656,8 @@ onBeforeUnmount(() => {
   tableResize = undefined
   videoPlayers?.destroy()
   videoPlayers = undefined
+  drawioViewer?.destroy()
+  drawioViewer = undefined
   stopThemeObserver?.()
   previewObserver?.disconnect()
   resize?.disconnect()

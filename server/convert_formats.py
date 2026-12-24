@@ -15,7 +15,7 @@ from .runtime_tools import resolve_pandoc
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
-SOURCES = ["docx", "pdf", "epub", "md", "markdown", "html", "htm"]
+SOURCES = ["docx", "pdf", "epub", "md", "markdown", "html", "htm", "drawio"]
 INGEST_TARGETS = ["html", "md"]
 DOWNLOAD_TARGETS = ["pdf", "docx", "epub", "txt", "html", "md"]
 # Source export converts from staged Markdown; md/zip keep their own routes.
@@ -48,6 +48,7 @@ NAMES = {
     "markdown": "Markdown",
     "html": "HTML",
     "htm": "HTML",
+    "drawio": "draw.io",
 }
 # Ingest targets that keep their original source without format conversion.
 BYPASS_INGEST = {
@@ -55,6 +56,7 @@ BYPASS_INGEST = {
     "htm": ["html"],
     "md": ["md"],
     "markdown": ["md"],
+    "drawio": ["html"],
 }
 
 _SOURCE_TARGETS: dict[str, list[str]] = {
@@ -65,6 +67,7 @@ _SOURCE_TARGETS: dict[str, list[str]] = {
     "markdown": ["html", "pdf", "docx", "epub", "txt"],
     "html": ["md", "pdf", "docx", "epub", "txt"],
     "htm": ["md", "pdf", "docx", "epub", "txt"],
+    "drawio": ["html"],
 }
 
 _CACHE_LOCK = threading.RLock()
@@ -130,7 +133,7 @@ def _target_available(target: str, engines: dict[str, bool]) -> bool:
 
 
 def _source_supported(ext: str, engines: dict[str, bool]) -> bool:
-    if ext in ("md", "markdown", "html", "htm"):
+    if ext in ("md", "markdown", "html", "htm", "drawio"):
         return True
     if ext == "docx":
         return True  # python-docx + stdlib OOXML fallback

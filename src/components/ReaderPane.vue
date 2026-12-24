@@ -5,6 +5,7 @@ import type { DictionarySettings, ObjectAnnotateSettings } from '../composables/
 import { useLivePreview } from '../composables/useLivePreview'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
 import type { AnchorStatus, Passage } from '../lib/selectionAnchor'
+import type { DrawioEditRequest } from '../lib/snapshotDrawio'
 import type { TocItem } from '../lib/chapterTree'
 import AnnotatedSnapshot from './AnnotatedSnapshot.vue'
 import AppIcon from './AppIcon.vue'
@@ -50,6 +51,8 @@ const emit = defineEmits<{
   'anchor-status-change': [statuses: Record<string, AnchorStatus>]
   'reanchor-select': [payload: { note: SelectionNote; passage: Passage }]
   'cancel-reanchor': []
+  'edit-drawio': [req: DrawioEditRequest]
+  'needs-render-drawio': [req: DrawioEditRequest]
   'select-page': [page: ContentPage]
   'toggle-bookmark': []
   'toggle-review': []
@@ -341,6 +344,9 @@ defineExpose({ scrollToNote, scrollToHeading, highlightSearchTerm, getSnapshotEl
         @anchor-status-change="emit('anchor-status-change', $event)"
         @reanchor-select="emit('reanchor-select', $event)"
         @cancel-reanchor="emit('cancel-reanchor')"
+        @edit-drawio="emit('edit-drawio', $event)"
+        @needs-render-drawio="emit('needs-render-drawio', $event)"
+        @select-page="emit('select-page', $event)"
       />
       <p v-if="!reading && !html" class="companion-empty">尚未加载本页快照，可以点击顶部「编辑章节」开始撰写。</p>
 

@@ -35,7 +35,7 @@ export interface RichMathExtensionOptions {
 }
 
 const BARE_MATH_SKIP_SELECTOR =
-  'code, pre, script, noscript, style, textarea, kbd, samp, math, svg, .math, .katex, .katex-display, .no-math, .fw-hidden-slot, .rich-mermaid'
+  'code, pre, script, noscript, style, textarea, kbd, samp, math, svg, .math, .katex, .katex-display, .no-math, .fw-hidden-slot, .rich-mermaid, .rich-drawio'
 
 const BARE_MATH_RE = /\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|\$\$([\s\S]*?)\$\$/g
 
@@ -1609,6 +1609,173 @@ export const RichMermaid = Node.create({
           if (renderTimer !== null) window.clearTimeout(renderTimer)
           textarea.removeEventListener('input', onInput)
           stopThemeObserve()
+        },
+      }
+    }
+  },
+})
+
+/**
+ * Atomic draw.io diagram node (`<figure class="rich-drawio" data-drawio-...>...</figure>`).
+ */
+export const RichDrawio = Node.create({
+  name: 'richDrawio',
+  group: 'block',
+  atom: true,
+  draggable: true,
+  isolating: true,
+
+  addAttributes() {
+    return {
+      diagramId: { default: '' },
+      title: { default: 'draw.io 架构图' },
+      src: { default: '' },
+      svg: { default: '' },
+      pages: { default: 1 },
+      pageSvgs: { default: '' },
+      pageNames: { default: 'Page-1' },
+      pageIds: { default: 'page-1' },
+      needsRender: { default: false },
+    }
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'figure.rich-drawio',
+        getAttrs: element => {
+          const el = element as HTMLElement
+          const src = el.getAttribute('data-drawio-raw-src') || el.getAttribute('data-drawio-src') || ''
+          const svg =
+            el.getAttribute('data-drawio-raw-svg') ||
+            el.getAttribute('data-drawio-svg') ||
+            el.querySelector('img')?.getAttribute('src') ||
+            ''
+          const title =
+            el.getAttribute('data-drawio-title') ||
+            el.querySelector('figcaption')?.textContent?.trim() ||
+            'draw.io 架构图'
+          const pages = Math.max(1, Number(el.getAttribute('data-drawio-pages') || 1) || 1)
+          const pageSvgs =
+            el.getAttribute('data-drawio-raw-page-svgs') ||
+            el.getAttribute('data-drawio-page-svgs') ||
+            svg
+          const pageNames = el.getAttribute('data-drawio-page-names') || 'Page-1'
+          const pageIds = el.getAttribute('data-drawio-page-ids') || 'page-1'
+          const diagramId = el.getAttribute('data-drawio-id') || ''
+          return { diagramId, title, src, svg, pages, pageSvgs, pageNames, pageIds, needsRender: el.getAttribute('data-drawio-needs-render') === '1' }
+        },
+      },
+    ]
+  },
+
+  renderHTML({ node }) {
+    const diagramId = String(node.attrs.diagramId || '')
+    const title = String(node.attrs.title || 'draw.io 架构图')
+    const src = String(node.attrs.src || '')
+    const svg = String(node.attrs.svg || '')
+    const pages = Math.max(1, Number(node.attrs.pages || 1) || 1)
+    const pageSvgs = String(node.attrs.pageSvgs || svg)
+    const pageNames = String(node.attrs.pageNames || 'Page-1')
+    const pageIds = String(node.attrs.pageIds || 'page-1')
+
+    return [
+      'figure',
+      {
+        class: 'rich-drawio',
+        'data-drawio-id': diagramId,
+        'data-drawio-title': title,
+        'data-drawio-src': src,
+        'data-drawio-svg': svg,
+        'data-drawio-pages': String(pages),
+        'data-drawio-page-svgs': pageSvgs,
+        'data-drawio-page-names': pageNames,
+        'data-drawio-page-ids': pageIds,
+        ...(node.attrs.needsRender ? { 'data-drawio-needs-render': '1' } : {}),
+      },
+      [
+        'div',
+        { class: 'rich-drawio-canvas' },
+        ['img', { src: svg, alt: title, loading: 'lazy' }],
+      ],
+      ['figcaption', { class: 'rich-drawio-caption' }, title],
+    ]
+  },
+
+  addNodeView() {
+    return ({ node, getPos }) => {
+      let currentNode = node
+
+      const dom = document.createElement('figure')
+      dom.className = 'rich-drawio rich-drawio-editor-card'
+      dom.contentEditable = 'false'
+
+      const header = document.createElement('div')
+      header.className = 'rich-drawio-toolbar'
+
+      const titleEl = document.createElement('span')
+      titleEl.className = 'rich-drawio-title'
+
+      const rightBox = document.createElement('div')
+      rightBox.className = 'rich-drawio-actions'
+
+      const pageBadge = document.createElement('span')
+      pageBadge.className = 'rich-drawio-badge'
+
+      const editBtn = document.createElement('button')
+      editBtn.type = 'button'
+      editBtn.className = 'rich-drawio-btn rich-drawio-edit-btn'
+      editBtn.textContent = '编辑图表'
+      editBtn.addEventListener('click', e => {
+        e.preventDefault()
+        e.stopPropagation()
+        const pos = typeof getPos === 'function' ? getPos() : -1
+        dom.dispatchEvent(
+          new CustomEvent('koma-edit-drawio', {
+            bubbles: true,
+            detail: {
+              pos,
+              attrs: { ...currentNode.attrs },
+            },
+          }),
+        )
+      })
+
+      rightBox.append(pageBadge, editBtn)
+      header.append(titleEl, rightBox)
+
+      const canvas = document.createElement('div')
+      canvas.className = 'rich-drawio-canvas rich-drawio-editor-preview'
+      const img = document.createElement('img')
+      img.loading = 'lazy'
+      canvas.appendChild(img)
+
+      dom.append(header, canvas)
+
+      const syncDom = () => {
+        const title = String(currentNode.attrs.title || 'draw.io 架构图')
+        const svg = String(currentNode.attrs.svg || '')
+        const pages = Math.max(1, Number(currentNode.attrs.pages || 1) || 1)
+        titleEl.textContent = title
+        pageBadge.textContent = pages > 1 ? `draw.io · ${pages} 页` : 'draw.io'
+        img.src = svg
+        img.alt = title
+      }
+      syncDom()
+
+      return {
+        dom,
+        update(updatedNode) {
+          if (updatedNode.type.name !== 'richDrawio') return false
+          currentNode = updatedNode
+          syncDom()
+          return true
+        },
+        stopEvent(event) {
+          return event.target instanceof Element && Boolean(event.target.closest('button'))
+        },
+        ignoreMutation() {
+          return true
         },
       }
     }

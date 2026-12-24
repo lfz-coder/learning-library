@@ -154,6 +154,23 @@ function rewriteAssetUrlsInMarkdown(md: string, mdRelPath: string, sourceId: str
   out = out.replace(/(<(?:img|video|audio|source|track)\b[^>]*?\b(?:src|poster)\s*=\s*["'])([^"']+)(["'])/gi, (_m, pre, url, suf) => {
     return `${pre}${rewrite(url)}${suf}`
   })
+  // Rewrite :::drawio{...} directives (src, svg, pageSvgs) and HTML data-drawio-* attributes
+  out = out.replace(/(:::drawio\{)([^}]*)(\})/g, (_m, pre: string, attrs: string, suf: string) => {
+    const nextAttrs = attrs
+      .replace(/(\b(?:src|svg)\s*=\s*["'])([^"']+)(["'])/gi, (_am, ap, u, asuf) => `${ap}${rewrite(u)}${asuf}`)
+      .replace(/(\bpageSvgs\s*=\s*["'])([^"']+)(["'])/gi, (_am, ap, list: string, asuf) => {
+        const rewritten = list.split(',').map(s => rewrite(s.trim())).join(',')
+        return `${ap}${rewritten}${asuf}`
+      })
+    return `${pre}${nextAttrs}${suf}`
+  })
+  out = out.replace(/(\bdata-drawio-(?:raw-)?(?:src|svg)\s*=\s*["'])([^"']+)(["'])/gi, (_m, pre, url, suf) => {
+    return `${pre}${rewrite(url)}${suf}`
+  })
+  out = out.replace(/(\bdata-drawio-(?:raw-)?page-svgs\s*=\s*["'])([^"']+)(["'])/gi, (_m, pre, list: string, suf) => {
+    const rewritten = list.split(',').map(s => rewrite(s.trim())).join(',')
+    return `${pre}${rewritten}${suf}`
+  })
   return out
 }
 
@@ -206,20 +223,74 @@ function splitExportedNotesSection(bodyMd: string): {
  * Convert chapter Markdown (from desktop ZIP export) into HTML while preserving
  * raw HTML <video> / <audio> / <source> / <track> blocks verbatim.
  */
+function fallbackRenderDrawioDirective(rawAttrs: string): string {
+  const attrs: Record<string, string> = {}
+  const re = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s}]+))/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(rawAttrs || '')) !== null) {
+    attrs[m[1]] = decodeAttr(m[2] ?? m[3] ?? m[4] ?? '')
+  }
+  const esc = (s: string) =>
+    s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+  const dId = (attrs.id || 'drawio-1').trim()
+  const dTitle = (attrs.title || 'draw.io 架构图').trim()
+  const dSrc = (attrs.src || '').trim()
+  const dSvg = (attrs.svg || '').trim()
+  const pageSvgs = (attrs.pageSvgs || '').split(',').map(s => s.trim()).filter(Boolean)
+  const pageNames = (attrs.pageNames || '').split('|').map(s => s.trim()).filter(Boolean)
+  const pageIds = (attrs.pageIds || '').split('|').map(s => s.trim()).filter(Boolean)
+  const pages = Math.max(1, Number(attrs.pages || pageSvgs.length || 1) || 1)
+  const figAttrs = [
+    `class="rich-drawio"`,
+    `data-drawio-id="${esc(dId)}"`,
+    `data-drawio-title="${esc(dTitle)}"`,
+    `data-drawio-src="${esc(dSrc)}"`,
+    `data-drawio-svg="${esc(dSvg)}"`,
+    `data-drawio-pages="${pages}"`,
+    `data-drawio-page-svgs="${esc((pageSvgs.length ? pageSvgs : dSvg ? [dSvg] : []).join(','))}"`,
+    `data-drawio-page-names="${esc((pageNames.length ? pageNames : ['Page-1']).join('|'))}"`,
+    `data-drawio-page-ids="${esc((pageIds.length ? pageIds : ['page-1']).join('|'))}"`,
+  ]
+  if (/^(?:1|true|yes)$/i.test((attrs.needsRender || '').trim())) {
+    figAttrs.push(`data-drawio-needs-render="1"`)
+  }
+  return (
+    `<figure ${figAttrs.join(' ')}>` +
+    `<div class="rich-drawio-canvas"><img src="${esc(dSvg)}" alt="${esc(dTitle)}" loading="lazy" /></div>` +
+    `<figcaption class="rich-drawio-caption">${esc(dTitle)}</figcaption>` +
+    `</figure>`
+  )
+}
+
 function fallbackMarkdownToHtml(md: string): string {
   // Only used by Node unit tests (no DOM for DOMPurify); the app always uses renderMarkdownToHtml.
-  return md
+  const drawioBlocks: string[] = []
+  const withDrawio = md.replace(
+    /^[ \t]*:::drawio\{([^}]*)\}(?::::|[ \t]*\n[\s\S]*?\n[ \t]*:::)[ \t]*$/gm,
+    (_m, attrs: string) => {
+      const idx = drawioBlocks.length
+      drawioBlocks.push(fallbackRenderDrawioDirective(attrs))
+      return `\n\n__LL_DRAWIO_BLOCK_${idx}__\n\n`
+    },
+  )
+  let html = withDrawio
     .split(/\n{2,}/)
     .map(block => {
       const trimmed = block.trim()
       if (!trimmed) return ''
-      if (trimmed.startsWith('__LL_MEDIA_BLOCK_')) return `<p>${trimmed}</p>`
+      if (trimmed.startsWith('__LL_MEDIA_BLOCK_') || trimmed.startsWith('__LL_DRAWIO_BLOCK_')) return `<p>${trimmed}</p>`
       const hMatch = trimmed.match(/^(#{1,6})\s+(.+)$/)
       if (hMatch) return `<h${hMatch[1].length}>${hMatch[2]}</h${hMatch[1].length}>`
       return `<p>${trimmed.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img alt="$1" src="$2" />')}</p>`
     })
     .filter(Boolean)
     .join('\n')
+  for (let i = 0; i < drawioBlocks.length; i++) {
+    const block = drawioBlocks[i]
+    html = html.replace(`<p>__LL_DRAWIO_BLOCK_${i}__</p>`, () => block)
+    html = html.replace(`__LL_DRAWIO_BLOCK_${i}__`, () => block)
+  }
+  return html
 }
 
 function markdownWithMediaToHtml(md: string): string {

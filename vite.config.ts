@@ -11,6 +11,7 @@ const MEDIA_MIME: Record<string, string> = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
+  '.drawio': 'application/xml; charset=utf-8',
   '.pdf': 'application/pdf',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
@@ -111,8 +112,88 @@ function serveDynamicMediaPlugin(): Plugin {
   };
 }
 
+const VENDOR_MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.drawio': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm',
+};
+
+function vendorDrawioPlugin(): Plugin {
+  const drawioRoot = path.resolve(process.cwd(), '.tools', 'drawio-webapp');
+  let outDir = path.resolve(process.cwd(), 'dist');
+
+  return {
+    name: 'vendor-drawio-offline',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if ((req.method !== 'GET' && req.method !== 'HEAD') || !req.url) return next();
+        const urlPath = decodeURIComponent(req.url.split('?', 1)[0]);
+        if (urlPath !== '/vendor/drawio' && !urlPath.startsWith('/vendor/drawio/')) return next();
+        if (!fs.existsSync(drawioRoot)) {
+          res.statusCode = 503;
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.end('Offline draw.io assets not prepared. Run: npm run prepare:drawio');
+          return;
+        }
+        let rel = urlPath === '/vendor/drawio' ? 'index.html' : urlPath.slice('/vendor/drawio/'.length);
+        if (!rel || rel.endsWith('/')) rel = `${rel}index.html`;
+        if (rel.includes('..') || rel.includes('\\')) return next();
+        const filePath = path.resolve(drawioRoot, rel);
+        if (!filePath.startsWith(drawioRoot + path.sep)) return next();
+        try {
+          const stat = fs.statSync(filePath);
+          if (!stat.isFile()) return next();
+          const ext = path.extname(filePath).toLowerCase();
+          res.statusCode = 200;
+          res.setHeader('Content-Type', VENDOR_MIME[ext] || 'application/octet-stream');
+          res.setHeader('Content-Length', String(stat.size));
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          if (req.method === 'HEAD') {
+            res.end();
+            return;
+          }
+          fs.createReadStream(filePath).pipe(res);
+          return;
+        } catch {
+          return next();
+        }
+      });
+    },
+    writeBundle() {
+      if (!fs.existsSync(path.join(drawioRoot, 'index.html'))) {
+        this.error('Offline draw.io webapp missing at .tools/drawio-webapp. Run `npm run prepare:drawio` first.');
+        return;
+      }
+      const targetDir = path.join(outDir, 'vendor', 'drawio');
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+      fs.cpSync(drawioRoot, targetDir, { recursive: true });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [vue(), serveDynamicMediaPlugin()],
+  plugins: [vue(), serveDynamicMediaPlugin(), vendorDrawioPlugin()],
   build: {
     copyPublicDir: process.env.LEARNING_ANDROID_BUILD !== "1" && process.env.LEARNING_DESKTOP_BUILD !== "1",
     rolldownOptions: {

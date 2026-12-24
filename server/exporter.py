@@ -80,7 +80,25 @@ def _rewrite_markdown_assets(markdown: str, asset_rewriter: Callable[[str], str]
         localized = asset_rewriter(dest[1:-1] if wrapped else dest)
         return f'{match.group("prefix")}{f"<{localized}>" if wrapped else localized}{match.group("suffix")}'
 
-    return _MD_HTML_SRC.sub(swap, _MD_IMAGE.sub(swap, markdown))
+    def rewrite_drawio_block(match: re.Match[str]) -> str:
+        pre, attrs, suf = match.group(1), match.group(2), match.group(3)
+        attrs = re.sub(
+            r"""(\b(?:src|svg)\s*=\s*["'])([^"']+)(["'])""",
+            lambda m: f"{m.group(1)}{asset_rewriter(m.group(2))}{m.group(3)}",
+            attrs,
+            flags=re.IGNORECASE,
+        )
+        attrs = re.sub(
+            r"""(\bpageSvgs\s*=\s*["'])([^"']+)(["'])""",
+            lambda m: f"{m.group(1)}{','.join(asset_rewriter(u.strip()) for u in m.group(2).split(',') if u.strip())}{m.group(3)}",
+            attrs,
+            flags=re.IGNORECASE,
+        )
+        return f"{pre}{attrs}{suf}"
+
+    out = _MD_HTML_SRC.sub(swap, _MD_IMAGE.sub(swap, markdown))
+    out = re.sub(r"(:::drawio\{)([^}]*)(\})", rewrite_drawio_block, out)
+    return out
 
 
 def html_to_markdown(
@@ -296,6 +314,45 @@ def html_to_markdown(
             code_el = node.find("code")
             src = str(node.get("data-mermaid") or (code_el.get_text() if code_el else "")).strip()
             return f"```mermaid\n{src}\n```" if src else ""
+        if "rich-drawio" in classes:
+            d_id = str(node.get("data-drawio-id") or "").strip()
+            d_title = str(node.get("data-drawio-title") or "").strip()
+            if not d_title:
+                cap = node.find("figcaption")
+                d_title = cap.get_text().strip() if cap else "架构图"
+            d_src = rewrite_url(str(node.get("data-drawio-raw-src") or node.get("data-drawio-src") or "").strip())
+            d_svg = str(node.get("data-drawio-raw-svg") or node.get("data-drawio-svg") or "").strip()
+            if not d_svg:
+                img_el = node.find("img")
+                d_svg = str(img_el.get("src") or "").strip() if img_el else ""
+            d_svg = rewrite_url(d_svg)
+            d_pages = str(node.get("data-drawio-pages") or "1").strip() or "1"
+            raw_page_svgs = str(node.get("data-drawio-raw-page-svgs") or node.get("data-drawio-page-svgs") or "").strip()
+            d_page_svgs = ",".join(rewrite_url(u.strip()) for u in raw_page_svgs.split(",") if u.strip()) if raw_page_svgs else ""
+            d_page_names = str(node.get("data-drawio-page-names") or "").strip()
+            d_page_ids = str(node.get("data-drawio-page-ids") or "").strip()
+            d_needs_render = str(node.get("data-drawio-needs-render") or "").strip() == "1"
+            attrs_parts = []
+            if d_id:
+                attrs_parts.append(f'id="{d_id}"')
+            attrs_parts.append(f'title="{d_title.replace(chr(34), chr(39))}"')
+            if d_src:
+                attrs_parts.append(f'src="{d_src}"')
+            if d_svg:
+                attrs_parts.append(f'svg="{d_svg}"')
+            if d_pages and d_pages != "1":
+                attrs_parts.append(f'pages="{d_pages}"')
+            if d_page_svgs:
+                attrs_parts.append(f'pageSvgs="{d_page_svgs}"')
+            if d_page_names:
+                attrs_parts.append(f'pageNames="{d_page_names.replace(chr(34), chr(39))}"')
+            if d_page_ids:
+                attrs_parts.append(f'pageIds="{d_page_ids.replace(chr(34), chr(39))}"')
+            if d_needs_render:
+                attrs_parts.append('needsRender="1"')
+            attr_str = " ".join(attrs_parts)
+            fallback_img = f"![{d_title}]({d_svg})" if d_svg else ""
+            return f":::drawio{{{attr_str}}}\n{fallback_img}\n:::" if (d_src or d_svg) else ""
         if "rich-callout" in classes or ("callout" in classes and node.has_attr("data-callout")):
             kind = str(node.get("data-callout") or "note").strip().lower() or "note"
             inner = render_blocks(node)

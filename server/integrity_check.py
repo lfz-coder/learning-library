@@ -18,8 +18,11 @@ from .task_store import TaskStore
 MAX_REPORTED_ITEMS = 200
 MAX_PORTABLE_REL_PATH_LEN = 180
 _WIN_ILLEGAL_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
-_MEDIA_REF_RE = re.compile(r"(?:/content/)?(_media/[^\s\"'<>()#?\\]+)")
-_FULL_ASSET_REF_RE = re.compile(r"/content/([^/\s\"'<>()#?\\]+)/(assets/[^\s\"'<>()#?\\]+)")
+_MEDIA_REF_RE = re.compile(r"(?:/content/)?(_media/[^\s\"'<>()#?\\,]+)")
+_FULL_ASSET_REF_RE = re.compile(r"/content/([^/\s\"'<>()#?\\,]+)/(assets/[^\s\"'<>()#?\\,]+)")
+_HEX64_STEM_RE = re.compile(r"^[0-9a-f]{64}$")
+_DRAWIO_FIGURE_RE = re.compile(r"""<figure\b[^>]*\bclass=["'][^"']*\brich-drawio\b[^"']*["'][^>]*>""", re.IGNORECASE)
+_DRAWIO_ATTR_RE = re.compile(r"""(data-drawio-(?:src|svg))=["']([^"']+)["']""", re.IGNORECASE)
 
 
 def _sha256_file(path: Path) -> str:
@@ -219,11 +222,25 @@ def run_storage_integrity_check(
         # 2d. chapter_edits.body referenced media/assets
         for row in conn.execute("SELECT source_id, body FROM chapter_edits WHERE deleted=0 AND body IS NOT NULL"):
             sid = str(row["source_id"])
-            media_refs, asset_refs = _extract_media_and_asset_refs(row["body"])
+            body_html = str(row["body"] or "")
+            media_refs, asset_refs = _extract_media_and_asset_refs(body_html)
             for m_rel in media_refs:
-                _check_file(sid, m_rel, "editor_media")
+                stem = Path(m_rel).stem.lower()
+                expected = stem if _HEX64_STEM_RE.match(stem) else None
+                _check_file(sid, m_rel, "editor_media", expected)
             for a_rel in asset_refs:
-                _check_file(sid, a_rel, "editor_asset")
+                stem = Path(a_rel).stem.lower()
+                expected = stem if _HEX64_STEM_RE.match(stem) else None
+                _check_file(sid, a_rel, "editor_asset", expected)
+            # Verify .drawio / .svg pair completeness for rich-drawio figures
+            for fig_match in _DRAWIO_FIGURE_RE.finditer(body_html):
+                attrs = dict(_DRAWIO_ATTR_RE.findall(fig_match.group(0)))
+                has_src = bool(attrs.get("data-drawio-src", "").strip())
+                has_svg = bool(attrs.get("data-drawio-svg", "").strip())
+                if has_src and not has_svg:
+                    _add_missing(sid, attrs["data-drawio-src"].lstrip("/"), "drawio_svg_pair")
+                elif has_svg and not has_src:
+                    _add_missing(sid, attrs["data-drawio-svg"].lstrip("/"), "drawio_src_pair")
 
         # 2e. reading_states.plan_json image evidence
         for row in conn.execute(

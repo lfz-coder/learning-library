@@ -22,8 +22,10 @@ from .asset_upload import (
     MIME_TO_EXT,
     parse_json_upload,
     parse_multipart_upload,
+    save_diagram_pair,
     save_source_asset,
 )
+from .diagram_sanitize import DiagramValidationError
 from .backup import (
     build_backup_payload,
     create_backup_zip,
@@ -145,6 +147,7 @@ _CONTENT_MIME_TYPES: dict[str, str] = {
     ".txt": "text/plain; charset=utf-8",
     ".md": "text/markdown; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".drawio": "application/xml; charset=utf-8",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -664,6 +667,48 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(409, {"error": str(exc)})
         except FileeError as exc:
             self.send_json(422, {"error": str(exc)})
+        except (KeyError, TypeError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+        return True
+
+    def handle_diagram_save(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if method != "POST" or not path.startswith("/api/sources/") or not path.endswith("/diagrams"):
+            return False
+        parts = [unquote(part) for part in path.strip("/").split("/") if part]
+        if len(parts) != 4 or parts[:2] != ["api", "sources"] or parts[3] != "diagrams":
+            return False
+        source_id = parts[2]
+        try:
+            data = self.read_json(max_bytes=25 * 1024 * 1024)
+            xml = data.get("xml")
+            if not isinstance(xml, str) or not xml.strip():
+                raise DiagramValidationError("缺少 draw.io XML 内容", status=400)
+            svg = data.get("svg")
+            page_svgs = data.get("pageSvgs") or data.get("page_svgs")
+            if page_svgs is not None and not isinstance(page_svgs, list):
+                raise DiagramValidationError("pageSvgs 必须是字符串数组", status=400)
+            page_names = data.get("pageNames") or data.get("page_names")
+            page_ids = data.get("pageIds") or data.get("page_ids")
+            title = str(data.get("title") or "").strip()
+            diagram_id = str(data.get("diagramId") or data.get("diagram_id") or "").strip() or None
+            result = save_diagram_pair(
+                STORE,
+                ROOT,
+                source_id,
+                xml=xml,
+                svg=svg if isinstance(svg, str) else None,
+                page_svgs=page_svgs,
+                title=title,
+                diagram_id=diagram_id,
+                page_names=page_names if isinstance(page_names, list) else None,
+                page_ids=page_ids if isinstance(page_ids, list) else None,
+            )
+            self.send_json(201, result)
+        except LookupError as exc:
+            self.send_json(404, {"error": str(exc)})
+        except (DiagramValidationError, AssetUploadError) as exc:
+            self.send_json(exc.status, {"error": str(exc)})
         except (KeyError, TypeError, ValueError) as exc:
             self.send_json(400, {"error": str(exc)})
         return True
@@ -1222,6 +1267,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.handle_convert("POST"):
             return
         if self.handle_chapter_import("POST"):
+            return
+        if self.handle_diagram_save("POST"):
             return
         if self.handle_asset_upload("POST"):
             return

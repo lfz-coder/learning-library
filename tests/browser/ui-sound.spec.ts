@@ -32,6 +32,7 @@ test.describe('UI sound settings and muted interaction safety', () => {
     // Toggle ON again and click a theme card
     await soundSwitchAfterReload.click()
     await expect(soundSwitchAfterReload).toBeChecked()
+    await page.locator('.theme-cat[data-theme-category="koma"] .theme-cat-header').click()
     await page.getByRole('button', { name: '清透轻漫' }).click()
 
     expect(errors).toEqual([])

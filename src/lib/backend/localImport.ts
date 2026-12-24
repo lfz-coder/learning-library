@@ -2,13 +2,14 @@ import { unzipSync, strFromU8 } from 'fflate'
 import { renderMarkdownToHtml } from '../markdown'
 import { parseVttClient } from '../subtitles'
 import { sanitizeImportedHtml } from './htmlSanitize'
+import { saveLocalDiagramPair, type LocalSavedDiagramResult } from './diagramSanitize'
 import { indexChapter, reindexSource } from './searchIndex'
 import { importOfflinePackageZip } from './zipImport'
 import type { FileStore, SqlExecutor } from './types'
 import type { WebScraperBridge } from './webScraper'
 import type { SourceConfig } from '../../types/library'
 
-export type LocalImportFormat = 'zip' | 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'video'
+export type LocalImportFormat = 'zip' | 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'video' | 'drawio'
 
 export interface LocalImportSummary {
   format: LocalImportFormat
@@ -48,6 +49,7 @@ export const SUPPORTED_LOCAL_IMPORT_EXTENSIONS = [
   '.epub',
   '.docx',
   '.pdf',
+  '.drawio',
   '.mp4',
   '.webm',
   '.m4v',
@@ -142,6 +144,7 @@ export function detectLocalImportFormat(filename: string): LocalImportFormat | n
   if (lower.endsWith('.epub')) return 'epub'
   if (lower.endsWith('.docx')) return 'docx'
   if (lower.endsWith('.pdf')) return 'pdf'
+  if (lower.endsWith('.drawio')) return 'drawio'
   if (lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.m4v')) return 'video'
   return null
 }
@@ -216,8 +219,149 @@ function fallbackMarkdownToHtml(md: string): string {
   return out.join('\n')
 }
 
+function buildLocalDrawioFigureHtml(saved: LocalSavedDiagramResult): string {
+  const title = (saved.title || 'draw.io 架构图').trim()
+  const pages = Math.max(1, saved.pages || saved.pageSvgs.length || 1)
+  const pageSvgs = (saved.pageSvgs.length ? saved.pageSvgs : [saved.svgUrl]).join(',')
+  const pageNames = (saved.pageNames.length ? saved.pageNames : ['Page-1']).join('|')
+  const pageIds = (saved.pageIds.length ? saved.pageIds : ['page-1']).join('|')
+  const attrs = [
+    `class="rich-drawio"`,
+    `data-drawio-id="${escapeAttr(saved.diagramId)}"`,
+    `data-drawio-title="${escapeAttr(title)}"`,
+    `data-drawio-src="${escapeAttr(saved.drawioUrl)}"`,
+    `data-drawio-svg="${escapeAttr(saved.svgUrl)}"`,
+    `data-drawio-pages="${pages}"`,
+    `data-drawio-page-svgs="${escapeAttr(pageSvgs)}"`,
+    `data-drawio-page-names="${escapeAttr(pageNames)}"`,
+    `data-drawio-page-ids="${escapeAttr(pageIds)}"`,
+  ]
+  if (saved.needsClientRender) attrs.push(`data-drawio-needs-render="1"`)
+  return (
+    `<figure ${attrs.join(' ')}>` +
+    `<div class="rich-drawio-canvas"><img src="${escapeAttr(saved.svgUrl)}" alt="${escapeAttr(title)}" loading="lazy" /></div>` +
+    `<figcaption class="rich-drawio-caption">${escapeHtml(title)}</figcaption>` +
+    `</figure>`
+  )
+}
+
+function buildLocalDrawioDirective(saved: LocalSavedDiagramResult): string {
+  const safeTitle = (saved.title || 'draw.io 架构图').trim().replace(/"/g, "'")
+  const parts: string[] = []
+  if (saved.diagramId) parts.push(`id="${saved.diagramId}"`)
+  parts.push(`title="${safeTitle}"`)
+  if (saved.drawioUrl) parts.push(`src="${saved.drawioUrl}"`)
+  if (saved.svgUrl) parts.push(`svg="${saved.svgUrl}"`)
+  if (saved.pages > 1) parts.push(`pages="${saved.pages}"`)
+  if (saved.pageSvgs.length) parts.push(`pageSvgs="${saved.pageSvgs.join(',')}"`)
+  if (saved.pageNames.length) parts.push(`pageNames="${saved.pageNames.map(n => n.replace(/"/g, "'")).join('|')}"`)
+  if (saved.pageIds.length) parts.push(`pageIds="${saved.pageIds.map(n => n.replace(/"/g, "'")).join('|')}"`)
+  if (saved.needsClientRender) parts.push(`needsRender="1"`)
+  const fallbackImg = saved.svgUrl ? `![${safeTitle}](${saved.svgUrl})` : ''
+  return `:::drawio{${parts.join(' ')}}\n${fallbackImg}\n:::`
+}
+
+async function materializeDrawioFencesInMarkdown(
+  rawMd: string,
+  fs: FileStore,
+  sourceId: string,
+  onAssetWritten?: (fullRelPath: string) => void,
+): Promise<{ md: string; assetsImported: number }> {
+  if (!rawMd || !rawMd.toLowerCase().includes('drawio')) {
+    return { md: rawMd, assetsImported: 0 }
+  }
+  const lines = rawMd.replace(/\r\n?/g, '\n').split('\n')
+  const openFenceRe = /^[ \t]*(```|~~~)[ \t]*drawio(?:[ \t]+(.*))?$/i
+  const closeFenceRe = /^[ \t]*(```|~~~)[ \t]*$/
+  const out: string[] = []
+  let assetsImported = 0
+  let i = 0
+  while (i < lines.length) {
+    const m = lines[i].match(openFenceRe)
+    if (m) {
+      const metaTail = (m[2] || '').trim()
+      const bodyLines: string[] = []
+      i++
+      while (i < lines.length && !closeFenceRe.test(lines[i])) {
+        bodyLines.push(lines[i])
+        i++
+      }
+      if (i < lines.length && closeFenceRe.test(lines[i])) i++
+      const titleMatch = metaTail.match(/\btitle\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+      const idMatch = metaTail.match(/\b(?:id|diagramId)\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+      const titleHint = (titleMatch?.[1] ?? titleMatch?.[2] ?? (metaTail && !metaTail.includes('=') ? metaTail : '')).trim() || 'draw.io 架构图'
+      const diagramIdHint = (idMatch?.[1] ?? idMatch?.[2] ?? '').trim() || undefined
+      const saved = await saveLocalDiagramPair(
+        fs,
+        sourceId,
+        { xml: bodyLines.join('\n').trim(), title: titleHint, diagramId: diagramIdHint },
+        onAssetWritten,
+      )
+      assetsImported += 2
+      out.push(buildLocalDrawioDirective(saved))
+      continue
+    }
+    out.push(lines[i])
+    i++
+  }
+  return { md: out.join('\n'), assetsImported }
+}
+
+function renderFallbackDrawioDirectives(md: string): string {
+  return md.replace(
+    /^[ \t]*:::drawio\{([^}]*)\}(?::::|[ \t]*\n([\s\S]*?)\n[ \t]*:::)[ \t]*$/gm,
+    (_m, rawAttrs: string) => {
+      const attrs: Record<string, string> = {}
+      const attrRe = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s}]+))/g
+      let am: RegExpExecArray | null
+      while ((am = attrRe.exec(rawAttrs || '')) !== null) {
+        attrs[am[1]] = am[2] ?? am[3] ?? am[4] ?? ''
+      }
+      const dId = (attrs.id || 'drawio-1').trim()
+      const dTitle = (attrs.title || 'draw.io 架构图').trim()
+      const dSrc = (attrs.src || '').trim()
+      const dSvg = (attrs.svg || '').trim()
+      const pageSvgs = (attrs.pageSvgs || '').split(',').map(s => s.trim()).filter(Boolean)
+      const pageNames = (attrs.pageNames || '').split('|').map(s => s.trim()).filter(Boolean)
+      const pageIds = (attrs.pageIds || '').split('|').map(s => s.trim()).filter(Boolean)
+      const pages = Math.max(1, Number(attrs.pages || pageSvgs.length || 1) || 1)
+      const needsRender = /^(?:1|true|yes)$/i.test((attrs.needsRender || '').trim())
+      return buildLocalDrawioFigureHtml({
+        diagramId: dId,
+        title: dTitle,
+        drawioUrl: dSrc,
+        svgUrl: dSvg,
+        xmlSha256: '',
+        svgSha256: '',
+        pages,
+        pageSvgs: pageSvgs.length ? pageSvgs : dSvg ? [dSvg] : [],
+        pageNames: pageNames.length ? pageNames : ['Page-1'],
+        pageIds: pageIds.length ? pageIds : ['page-1'],
+        needsClientRender: needsRender,
+        size: 0,
+      })
+    },
+  )
+}
+
 function safeRenderMarkdown(md: string): string {
-  return typeof document !== 'undefined' ? renderMarkdownToHtml(md) : fallbackMarkdownToHtml(md)
+  if (typeof document !== 'undefined') return renderMarkdownToHtml(md)
+  const drawioBlocks: string[] = []
+  const withPlaceholders = renderFallbackDrawioDirectives(md).replace(
+    /<figure class="rich-drawio"[\s\S]*?<\/figure>/g,
+    match => {
+      const idx = drawioBlocks.length
+      drawioBlocks.push(match)
+      return `\n\n__LL_DRAWIO_BLOCK_${idx}__\n\n`
+    },
+  )
+  let html = fallbackMarkdownToHtml(withPlaceholders)
+  for (let i = 0; i < drawioBlocks.length; i++) {
+    const block = drawioBlocks[i]
+    html = html.replace(`<p>__LL_DRAWIO_BLOCK_${i}__</p>`, () => block)
+    html = html.replace(`__LL_DRAWIO_BLOCK_${i}__`, () => block)
+  }
+  return html
 }
 
 function decodeUtf8Text(bytes: Uint8Array): string {
@@ -1025,6 +1169,7 @@ async function parseFileToChapters(
   splitIntoChapters: boolean,
   writeAsset: (relPath: string, data: Uint8Array) => Promise<void>,
   writeAssetInput: (relPath: string, data: BinaryInput) => Promise<void>,
+  fs: FileStore,
   scraper?: WebScraperBridge,
   onExternalAssetWritten?: (fullRelPath: string) => void,
 ): Promise<{ title: string; description: string; chapters: ParsedChapter[]; assetsImported: number }> {
@@ -1079,9 +1224,25 @@ async function parseFileToChapters(
   }
 
   const bytes = await inputToUint8Array(input)
+  if (format === 'drawio') {
+    const title = stripExtension(filename)
+    const xmlText = decodeUtf8Text(bytes)
+    const saved = await saveLocalDiagramPair(fs, sourceId, { xml: xmlText, title }, onExternalAssetWritten)
+    const figHtml = buildLocalDrawioFigureHtml(saved)
+    const html = `<h1>${escapeHtml(title)}</h1>\n${figHtml}`
+    return {
+      title,
+      description: '从本地 draw.io 架构图导入',
+      chapters: [{ id: makeShortId('drawio'), parentId: null, title, html }],
+      assetsImported: 2,
+    }
+  }
   if (format === 'md') {
-    const res = parseMarkdownDocument(bytes, filename, splitIntoChapters)
-    return { ...res, description: '从本地 Markdown 文件导入', assetsImported: 0 }
+    const rawMd = decodeUtf8Text(bytes)
+    const materialized = await materializeDrawioFencesInMarkdown(rawMd, fs, sourceId, onExternalAssetWritten)
+    const nextBytes = materialized.assetsImported > 0 ? new TextEncoder().encode(materialized.md) : bytes
+    const res = parseMarkdownDocument(nextBytes, filename, splitIntoChapters)
+    return { ...res, description: '从本地 Markdown 文件导入', assetsImported: materialized.assetsImported }
   }
   if (format === 'txt') {
     const res = parsePlainTextDocument(bytes, filename, splitIntoChapters)
@@ -1111,7 +1272,7 @@ export async function importLocalFileAsSource(
 ): Promise<LocalImportSummary> {
   const format = detectLocalImportFormat(filename)
   if (!format) {
-    throw new Error(`暂不支持该文件格式：${filename}。支持 ZIP / MD / TXT / EPUB / DOCX / PDF / MP4 / WEBM / M4V`)
+    throw new Error(`暂不支持该文件格式：${filename}。支持 ZIP / MD / TXT / EPUB / DOCX / PDF / DRAWIO / MP4 / WEBM / M4V`)
   }
   if (format === 'zip') {
     const bytes = await inputToUint8Array(input)
@@ -1158,6 +1319,7 @@ export async function importLocalFileAsSource(
       true,
       writeAsset,
       writeAssetInput,
+      fs,
       scraper,
       (fullRel) => writtenRelPaths.push(fullRel),
     )
@@ -1237,7 +1399,7 @@ export async function importLocalFileIntoSource(
 ): Promise<LocalChapterImportResult> {
   const format = detectLocalImportFormat(filename)
   if (!format || format === 'zip') {
-    throw new Error('章节导入支持 MD / TXT / EPUB / DOCX / PDF / MP4 / WEBM / M4V（ZIP 知识包请从侧栏「导入文件」入口导入）')
+    throw new Error('章节导入支持 MD / TXT / EPUB / DOCX / PDF / DRAWIO / MP4 / WEBM / M4V（ZIP 知识包请从侧栏「导入文件」入口导入）')
   }
 
   const now = utcNow()
@@ -1259,7 +1421,18 @@ export async function importLocalFileIntoSource(
 
   try {
     const splitMulti = format === 'epub'
-    const parsed = await parseFileToChapters(format, input, filename, sourceId, splitMulti, writeAsset, writeAssetInput)
+    const parsed = await parseFileToChapters(
+      format,
+      input,
+      filename,
+      sourceId,
+      splitMulti,
+      writeAsset,
+      writeAssetInput,
+      fs,
+      undefined,
+      (fullRel) => writtenRelPaths.push(fullRel),
+    )
     if (!parsed.chapters.length) {
       throw new Error('未能从文件中提取到有效内容')
     }

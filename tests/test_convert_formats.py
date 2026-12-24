@@ -17,7 +17,7 @@ class ConvertFormatsTests(unittest.TestCase):
         payload = convert_formats.formats_payload()
         self.assertEqual(payload, {
             "enabled": True,
-            "sources": ["docx", "pdf", "epub", "md", "markdown", "html", "htm"],
+            "sources": ["docx", "pdf", "epub", "md", "markdown", "html", "htm", "drawio"],
             "ingestTargets": ["html", "md"],
             "downloadTargets": ["pdf", "docx", "epub", "txt", "html", "md"],
         })

@@ -604,7 +604,7 @@ test('Tiptap toolbar stays single-row at 1280px and shows code-block language ba
         }
       }),
     )
-    expect(blockCardMetrics).toHaveLength(3)
+    expect(blockCardMetrics).toHaveLength(4)
     const firstGlyphLeft = blockCardMetrics[0].glyphLeft
     const firstTitleLeft = blockCardMetrics[0].titleLeft
     for (const m of blockCardMetrics) {

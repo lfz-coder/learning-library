@@ -13,6 +13,91 @@ function escapeAttr(text: string): string {
   return escapeHtml(text).replaceAll('\n', '&#10;').replaceAll('\r', '&#13;')
 }
 
+function unescapeAttr(text: string): string {
+  return text
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
+}
+
+function safeDirectiveUrl(raw: string): string {
+  const cleaned = unescapeAttr(raw || '').trim()
+  const lowered = cleaned.replace(/[\s\x00-\x1f]+/g, '').toLowerCase()
+  if (lowered.startsWith('javascript:') || lowered.startsWith('vbscript:') || lowered.startsWith('data:text/html')) {
+    return '#'
+  }
+  return cleaned
+}
+
+function parseDrawioDirectiveAttrs(rawAttrs: string): Record<string, string> {
+  const attrs: Record<string, string> = {}
+  const re = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s}]+))/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(rawAttrs || '')) !== null) {
+    attrs[m[1]] = unescapeAttr(m[2] ?? m[3] ?? m[4] ?? '')
+  }
+  return attrs
+}
+
+function renderDrawioDirective(rawAttrs: string, innerLines: string[]): string {
+  const attrs = parseDrawioDirectiveAttrs(rawAttrs)
+  let fallbackTitle = ''
+  let fallbackSvg = ''
+  for (const line of innerLines) {
+    const m = line.match(/!\[([^\]]*)\]\(([^)\s]+)\)/)
+    if (m) {
+      fallbackTitle = m[1].trim()
+      fallbackSvg = m[2].trim()
+      break
+    }
+  }
+  const dId = (attrs.id || attrs.diagramId || 'drawio-1').trim()
+  const dTitle = (attrs.title || fallbackTitle || 'draw.io 架构图').trim()
+  const dSrc = safeDirectiveUrl(attrs.src || '')
+  const dSvg = safeDirectiveUrl(attrs.svg || fallbackSvg || '')
+  const pageSvgs = (attrs.pageSvgs || '')
+    .split(',')
+    .map(s => safeDirectiveUrl(s))
+    .filter(Boolean)
+  if (!pageSvgs.length && dSvg) pageSvgs.push(dSvg)
+  const pageNames = (attrs.pageNames || '')
+    .split('|')
+    .map(s => s.trim())
+    .filter(Boolean)
+  const pageIds = (attrs.pageIds || '')
+    .split('|')
+    .map(s => s.trim())
+    .filter(Boolean)
+  const parsedPages = Number(attrs.pages || pageSvgs.length || 1)
+  const pages = Math.max(1, Number.isSafeInteger(parsedPages) && parsedPages <= 1000 ? parsedPages : 1, pageSvgs.length)
+  while (pageNames.length < pages) pageNames.push(`Page-${pageNames.length + 1}`)
+  while (pageIds.length < pages) pageIds.push(`page-${pageIds.length + 1}`)
+  const needsRender = /^(?:1|true|yes)$/i.test((attrs.needsRender || '').trim())
+
+  const figAttrs = [
+    `class="rich-drawio"`,
+    `data-drawio-id="${escapeAttr(dId)}"`,
+    `data-drawio-title="${escapeAttr(dTitle)}"`,
+    `data-drawio-src="${escapeAttr(dSrc)}"`,
+    `data-drawio-svg="${escapeAttr(dSvg)}"`,
+    `data-drawio-pages="${pages}"`,
+    `data-drawio-page-svgs="${escapeAttr(pageSvgs.join(','))}"`,
+    `data-drawio-page-names="${escapeAttr(pageNames.join('|'))}"`,
+    `data-drawio-page-ids="${escapeAttr(pageIds.join('|'))}"`,
+  ]
+  if (needsRender) figAttrs.push(`data-drawio-needs-render="1"`)
+  return (
+    `<figure ${figAttrs.join(' ')}>` +
+    `<div class="rich-drawio-canvas">` +
+    `<img src="${escapeAttr(dSvg)}" alt="${escapeAttr(dTitle)}" loading="lazy" />` +
+    `</div>` +
+    `<figcaption class="rich-drawio-caption">${escapeHtml(dTitle)}</figcaption>` +
+    `</figure>`
+  )
+}
+
 /**
  * Compiles lightweight Markdown into clean semantic HTML while keeping
  * LaTeX math spans ($$...$$, \[...\], \(...\), $...$) verbatim for KaTeX.
@@ -32,8 +117,36 @@ export function renderMarkdownToHtml(source: string): string {
   const processedLines: string[] = []
   const openFenceRe = /^[ \t]*(```|~~~|、、、|｀｀｀)[ \t]*([a-zA-Z0-9_+-]*)[ \t]*$/
   const closeFenceRe = /^[ \t]*(```|~~~|、、、|｀｀｀)[ \t]*$/
+  const drawioSingleRe = /^[ \t]*:::drawio\{([^}]*)\}:::[ \t]*$/
+  const drawioOpenRe = /^[ \t]*:::drawio\{([^}]*)\}[ \t]*$/
+  const drawioCloseRe = /^[ \t]*:::[ \t]*$/
   let li = 0
   while (li < rawLines.length) {
+    const singleDrawio = rawLines[li].match(drawioSingleRe)
+    if (singleDrawio) {
+      const idx = codeBlocks.length
+      codeBlocks.push(renderDrawioDirective(singleDrawio[1], []))
+      processedLines.push(`\uE000CODE${idx}\uE001`)
+      li++
+      continue
+    }
+    const openDrawio = rawLines[li].match(drawioOpenRe)
+    if (openDrawio) {
+      const attrStr = openDrawio[1]
+      const innerLines: string[] = []
+      li++
+      while (li < rawLines.length && !drawioCloseRe.test(rawLines[li])) {
+        innerLines.push(rawLines[li])
+        li++
+      }
+      if (li < rawLines.length && drawioCloseRe.test(rawLines[li])) {
+        li++
+      }
+      const idx = codeBlocks.length
+      codeBlocks.push(renderDrawioDirective(attrStr, innerLines))
+      processedLines.push(`\uE000CODE${idx}\uE001`)
+      continue
+    }
     const openMatch = rawLines[li].match(openFenceRe)
     if (openMatch) {
       const lang = (openMatch[2] || '').trim().toLowerCase()
@@ -692,6 +805,44 @@ export function htmlToMarkdown(html: string): string {
     if (tag === 'ol') return renderList(node, true)
     if (tag === 'table') return renderTable(node)
     if (tag === 'figure') {
+      if (node.classList.contains('rich-drawio')) {
+        const dId = (node.getAttribute('data-drawio-id') || '').trim()
+        const dTitle = (
+          node.getAttribute('data-drawio-title') ||
+          node.querySelector('figcaption')?.textContent ||
+          '架构图'
+        )
+          .trim()
+          .replace(/"/g, "'")
+        const dSrc = (node.getAttribute('data-drawio-raw-src') || node.getAttribute('data-drawio-src') || '').trim()
+        const dSvg = (
+          node.getAttribute('data-drawio-raw-svg') ||
+          node.getAttribute('data-drawio-svg') ||
+          node.querySelector('img')?.getAttribute('src') ||
+          ''
+        ).trim()
+        const dPages = (node.getAttribute('data-drawio-pages') || '1').trim() || '1'
+        const dPageSvgs = (
+          node.getAttribute('data-drawio-raw-page-svgs') ||
+          node.getAttribute('data-drawio-page-svgs') ||
+          ''
+        ).trim()
+        const dPageNames = (node.getAttribute('data-drawio-page-names') || '').trim().replace(/"/g, "'")
+        const dPageIds = (node.getAttribute('data-drawio-page-ids') || '').trim().replace(/"/g, "'")
+        const dNeedsRender = (node.getAttribute('data-drawio-needs-render') || '').trim() === '1'
+        const attrsParts: string[] = []
+        if (dId) attrsParts.push(`id="${dId}"`)
+        attrsParts.push(`title="${dTitle}"`)
+        if (dSrc) attrsParts.push(`src="${dSrc}"`)
+        if (dSvg) attrsParts.push(`svg="${dSvg}"`)
+        if (dPages && dPages !== '1') attrsParts.push(`pages="${dPages}"`)
+        if (dPageSvgs) attrsParts.push(`pageSvgs="${dPageSvgs}"`)
+        if (dPageNames) attrsParts.push(`pageNames="${dPageNames}"`)
+        if (dPageIds) attrsParts.push(`pageIds="${dPageIds}"`)
+        if (dNeedsRender) attrsParts.push(`needsRender="1"`)
+        const fallbackImg = dSvg ? `![${dTitle}](${dSvg})` : ''
+        return dSrc || dSvg ? `:::drawio{${attrsParts.join(' ')}}\n${fallbackImg}\n:::` : ''
+      }
       const parts: string[] = []
       const img = node.querySelector('img')
       if (img) parts.push(renderInline(img))

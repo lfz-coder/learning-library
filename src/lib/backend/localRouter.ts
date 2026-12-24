@@ -47,6 +47,10 @@ import {
 } from './offlineDictionary'
 import { MobileImportQueue } from './mobileImportQueue'
 import {
+  saveLocalDiagramPair,
+  type LocalSaveDiagramPayload,
+} from './diagramSanitize'
+import {
   MIME_TO_EXT,
   fetchMobileRemoteMedia,
   inspectMobileMediaUrl,
@@ -368,6 +372,11 @@ export class LocalBackendRouter {
     if (sourceAssetUploadMatch && upperMethod === 'POST') {
       const sourceId = decodeURIComponent(sourceAssetUploadMatch[1])
       return this.uploadSourceAsset(sourceId, (body ?? {}) as Record<string, unknown>)
+    }
+    const sourceDiagramMatch = path.match(/^\/api\/sources\/([^/]+)\/diagrams$/)
+    if (sourceDiagramMatch && upperMethod === 'POST') {
+      const sourceId = decodeURIComponent(sourceDiagramMatch[1])
+      return this.saveSourceDiagram(sourceId, (body ?? {}) as Record<string, unknown>)
     }
     const sourceAssetFetchMatch = path.match(/^\/api\/sources\/([^/]+)\/assets\/fetch-url$/)
     if (sourceAssetFetchMatch && upperMethod === 'POST') {
@@ -856,7 +865,11 @@ export class LocalBackendRouter {
     const body = typeof payload.body === 'string' ? payload.body : (existing[0]?.body ?? null)
     const revision = Number(existing[0]?.revision ?? 0) + 1
     const sortOrder = typeof payload.order === 'number' ? payload.order : (existing[0]?.sort_order ?? imp[0]?.catalog_order ?? 0)
-    await this.db.run(
+    const guarded = typeof payload.revision === 'number'
+    if (guarded && (payload.revision !== revision - 1 || (!existing.length && !imp.length))) {
+      throw new Error('章节已变化，请刷新后重试')
+    }
+    const written = await this.db.run(
       `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, revision, sort_order, explicit_parent)
        VALUES (?, ?, ?, ?, ?, 0, ?, ?, 1)
        ON CONFLICT(source_id, id) DO UPDATE SET
@@ -864,9 +877,11 @@ export class LocalBackendRouter {
          parent_id = excluded.parent_id,
          body = COALESCE(excluded.body, chapter_edits.body),
          revision = excluded.revision,
-         sort_order = excluded.sort_order`,
-      [sourceId, pageId, title, parentId, body, revision, sortOrder],
+         sort_order = excluded.sort_order
+       ${guarded ? 'WHERE chapter_edits.revision = ? AND chapter_edits.deleted = 0' : ''}`,
+      [sourceId, pageId, title, parentId, body, revision, sortOrder, ...(guarded ? [payload.revision] : [])],
     )
+    if (guarded && !written.changes) throw new Error('章节已变化，请刷新后重试')
     const effectiveBody = body !== null ? body : (await this.getChapterBody(sourceId, pageId)).body
     await this.reindexChapter(sourceId, pageId, title, effectiveBody)
     const { pages } = await this.listChapters(sourceId)
@@ -1288,6 +1303,26 @@ export class LocalBackendRouter {
       bytes,
       scraper: this.scraper,
     })
+  }
+
+  private async saveSourceDiagram(sourceId: string, payload: Record<string, unknown>) {
+    const rows = await this.db.query<{ id: string; archived: number }>(
+      'SELECT id, archived FROM sources WHERE id = ?',
+      [sourceId],
+    )
+    if (!rows.length || Number(rows[0].archived) === 1) {
+      throw new Error('资料源不存在或已移入回收站')
+    }
+    const reqPayload: LocalSaveDiagramPayload = {
+      xml: typeof payload.xml === 'string' ? payload.xml : '',
+      svg: typeof payload.svg === 'string' ? payload.svg : undefined,
+      pageSvgs: Array.isArray(payload.pageSvgs) ? payload.pageSvgs.map(String) : undefined,
+      title: typeof payload.title === 'string' ? payload.title : undefined,
+      diagramId: typeof payload.diagramId === 'string' ? payload.diagramId : undefined,
+      pageNames: Array.isArray(payload.pageNames) ? payload.pageNames.map(String) : undefined,
+      pageIds: Array.isArray(payload.pageIds) ? payload.pageIds.map(String) : undefined,
+    }
+    return this.atomic(r => saveLocalDiagramPair(r.fs, sourceId, reqPayload), true)
   }
 
   private async saveMedia(payload: { data?: string; filename?: string; contentType?: string }): Promise<{ url: string }> {

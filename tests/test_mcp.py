@@ -1018,12 +1018,12 @@ flowchart LR
     def test_mcp_reorder_and_chapter_history_tools_and_schema_updates(self):
         token = self._get_token()
 
-        # Verify total tool count (43) and schema updates
+        # Verify total tool count (46) and schema updates
         st, listed, _ = self._mcp_rpc(token, "tools/list", req_id=301)
         self.assertEqual(st, 200)
         tools_by_name = {t["name"]: t for t in listed["result"]["tools"]}
-        self.assertEqual(len(tools_by_name), 43)
-        for new_tool in ("reorder_chapters", "list_chapter_history", "restore_chapter_history", "probe_video_qualities"):
+        self.assertEqual(len(tools_by_name), 46)
+        for new_tool in ("reorder_chapters", "list_chapter_history", "restore_chapter_history", "probe_video_qualities", "save_diagram", "get_diagram", "list_chapter_diagrams"):
             self.assertIn(new_tool, tools_by_name)
         import_props = tools_by_name["import_url"]["inputSchema"]["properties"]
         self.assertIn("video_quality", import_props)

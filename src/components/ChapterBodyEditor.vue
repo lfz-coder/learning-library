@@ -29,6 +29,7 @@ import {
   RichMathBlock,
   RichMathInline,
   RichMermaid,
+  RichDrawio,
   RichTable,
   RichVideo,
   buildResizeTableTransaction,
@@ -56,6 +57,8 @@ import EditorSlashMenu, { type SlashCommandItem } from './EditorSlashMenu.vue'
 import EditorBubbleMenu from './EditorBubbleMenu.vue'
 import AppIcon from './AppIcon.vue'
 import MediaInsertPopover from './MediaInsertPopover.vue'
+import DrawioEditorModal from './DrawioEditorModal.vue'
+import type { SavedDiagramResult } from '../lib/drawioApi'
 import { uploadSourceMediaFile } from '../lib/mediaApi'
 import type { HostedMediaAsset } from '../types/library'
 import AppSelect from './AppSelect.vue'
@@ -509,6 +512,67 @@ function insertDetails() {
     .run()
 }
 
+const drawioModalOpen = ref(false)
+const drawioEditPos = ref<number | null>(null)
+const drawioInitialTitle = ref('系统架构图')
+const drawioInitialDiagramId = ref('')
+const drawioInitialUrl = ref('')
+
+function openDrawioEditor(existing?: { pos: number; attrs: Record<string, unknown> }) {
+  closePopovers()
+  if (existing && typeof existing.pos === 'number' && existing.pos >= 0) {
+    drawioEditPos.value = existing.pos
+    drawioInitialTitle.value = String(existing.attrs.title || '系统架构图')
+    drawioInitialDiagramId.value = String(existing.attrs.diagramId || '')
+    drawioInitialUrl.value = String(existing.attrs.src || '')
+  } else {
+    drawioEditPos.value = null
+    drawioInitialTitle.value = '系统架构图'
+    drawioInitialDiagramId.value = ''
+    drawioInitialUrl.value = ''
+  }
+  drawioModalOpen.value = true
+}
+
+function handleDrawioSaved(result: SavedDiagramResult) {
+  const ed = editor.value
+  if (!ed) return
+  const nextAttrs = {
+    diagramId: result.diagramId,
+    title: result.title,
+    src: result.drawioUrl,
+    needsRender: result.needsClientRender,
+    svg: result.svgUrl,
+    pages: result.pages,
+    pageSvgs: result.pageSvgs.join(','),
+    pageNames: result.pageNames.join('|'),
+    pageIds: result.pageIds.join('|'),
+  }
+  if (drawioEditPos.value !== null && drawioEditPos.value >= 0) {
+    const pos = drawioEditPos.value
+    const node = ed.state.doc.nodeAt(pos)
+    if (node && node.type.name === 'richDrawio') {
+      const tr = ed.state.tr.setNodeMarkup(pos, undefined, nextAttrs)
+      ed.view.dispatch(tr)
+      showToast('已更新 draw.io 架构图', 'success')
+      return
+    }
+  }
+  ed.chain()
+    .focus()
+    .insertContent([
+      { type: 'richDrawio', attrs: nextAttrs },
+      { type: 'paragraph' },
+    ])
+    .run()
+  showToast('已插入 draw.io 架构图', 'success')
+}
+
+function onKomaEditDrawio(event: Event) {
+  const detail = (event as CustomEvent<{ pos: number; attrs: Record<string, unknown> }>).detail
+  if (detail) openDrawioEditor(detail)
+}
+
 function insertMermaid(code = DEFAULT_MERMAID_CODE) {
   closePopovers()
   const ed = editor.value
@@ -644,6 +708,7 @@ const editor = useEditor({
     RichDetailsBody,
     RichDetails,
     RichMermaid,
+    RichDrawio,
     RichMathInline.configure({
       onSelectMath: handleSelectMath,
     }),
@@ -1056,9 +1121,11 @@ onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerDown, true)
   window.addEventListener('resize', onViewportChange, { passive: true })
   window.addEventListener('scroll', onViewportChange, { passive: true, capture: true })
+  document.addEventListener('koma-edit-drawio', onKomaEditDrawio)
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('koma-edit-drawio', onKomaEditDrawio)
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   window.removeEventListener('resize', onViewportChange)
   window.removeEventListener('scroll', onViewportChange, true)
@@ -1369,6 +1436,7 @@ watch(
               :source-id="sourceId"
               :disabled="uploading"
               @insert="insertMediaAsset"
+              @insert-drawio="openDrawioEditor()"
               @close="closePopovers"
             />
           </div>
@@ -1422,6 +1490,13 @@ watch(
                   <span class="insert-block-meta">
                     <strong>Mermaid 图表</strong>
                     <span>流程图 / 时序图 / 类图 / 状态图</span>
+                  </span>
+                </button>
+                <button type="button" class="insert-block-btn" data-insert-drawio-menu="1" @mousedown.prevent @click="openDrawioEditor()">
+                  <span class="insert-block-glyph" aria-hidden="true">◫</span>
+                  <span class="insert-block-meta">
+                    <strong>架构图（draw.io）</strong>
+                    <span>离线完整版矢量架构图 / 多页下钻</span>
                   </span>
                 </button>
                 <button type="button" class="insert-block-btn" @mousedown.prevent @click="insertHorizontalRule()">
@@ -1591,6 +1666,16 @@ watch(
       :anchor-top="bubbleState.anchorTop"
       :anchor-bottom="bubbleState.anchorBottom"
       @formula="toggleFormulaPopover"
+    />
+
+    <DrawioEditorModal
+      :open="drawioModalOpen"
+      :source-id="sourceId || 'd2l-zh'"
+      :initial-title="drawioInitialTitle"
+      :initial-diagram-id="drawioInitialDiagramId"
+      :initial-drawio-url="drawioInitialUrl"
+      @close="drawioModalOpen = false"
+      @saved="handleDrawioSaved"
     />
   </div>
 </template>

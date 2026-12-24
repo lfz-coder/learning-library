@@ -1,3 +1,5 @@
+import { DARK_THEME_MODES, type ThemeMode } from '../composables/useTheme'
+
 export interface MermaidTemplate {
   key: 'flowchart' | 'sequence' | 'class' | 'state'
   label: string
@@ -55,14 +57,12 @@ export const MERMAID_TEMPLATES: MermaidTemplate[] = [
 
 export const DEFAULT_MERMAID_CODE = MERMAID_TEMPLATES[0].code
 
-const DARK_THEMES = new Set(['dark', 'midnight', 'forest', 'mocha', 'dusk'])
-
 export function getActiveThemeName(): string {
   return document.documentElement.dataset.theme || 'paper'
 }
 
 export function isDarkThemeName(theme = getActiveThemeName()): boolean {
-  return DARK_THEMES.has(theme)
+  return DARK_THEME_MODES.has(theme as ThemeMode)
 }
 
 function readCssVar(name: string, fallback: string): string {
