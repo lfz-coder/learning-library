@@ -1,6 +1,7 @@
 import type { ContentPage } from '../types/library';
 import {api} from './request'
 import { isLocalBackend, readLocalContentText, resolveContentUrl } from './backend'
+import { getDesktopAuthHeaders, resolveDesktopUrl } from './desktopBridge'
 import DOMPurify from 'dompurify'
 type StoredPage = Partial<ContentPage> & {
   source_id?: string
@@ -12,7 +13,7 @@ type StoredPage = Partial<ContentPage> & {
 
 export async function fetchStaticManifest(sourceId = 'd2l-zh'): Promise<ContentPage[]> {
   let snapshotFolder = sourceId
-  const manifestUrl = (folder: string) => `/content/${encodeURIComponent(folder)}/manifest.json`
+  const manifestUrl = (folder: string) => resolveDesktopUrl(`/content/${encodeURIComponent(folder)}/manifest.json`)
   let response = await fetch(manifestUrl(sourceId))
   if (sourceId === 'd2l-zh' && (response.status === 404 ||
       (response.ok && response.headers.get('content-type')?.includes('text/html')))) {
@@ -52,7 +53,7 @@ export async function fetchSnapshot(folder: string, path: string, signal?: Abort
     return sanitizeSnapshot(html, folder, originalUrl)
   }
   const base = `/content/${encodeURIComponent(folder)}/`
-  const response = await fetch(base + path, {signal})
+  const response = await fetch(resolveDesktopUrl(base + path), {signal})
   if (!response.ok) throw new Error(`页面快照请求失败（${response.status}）`)
   const html = await response.text()
   if (html.includes('<script type="module" src="/@vite/client">') || /<div id=["']app["']><\/div>/.test(html)) {
@@ -95,7 +96,7 @@ export function sanitizeSnapshot(html:string, folder:string, originalUrl?:string
   if (fragment) container.append(fragment)
   const localAsset = (value: string) => {
     const withBase = value.replace(/^(?:\.\.\/)?assets\//, base + 'assets/')
-    if (isLocalBackend() && withBase.startsWith('/content/')) {
+    if (withBase.startsWith('/content/')) {
       return resolveContentUrl(withBase)
     }
     return withBase
@@ -129,7 +130,10 @@ export async function fetchCatalog(sourceId:string) {
     return await api<{pages:ContentPage[];trash:ContentPage[]}>(chapterUrl(sourceId))
   } catch (error) {
     // Only fall back to the static book when the local API itself is unavailable.
-    const ping = await fetch('/api/sources').catch(()=>null)
+    const pingHeaders = getDesktopAuthHeaders('/api/sources')
+    const ping = await fetch(resolveDesktopUrl('/api/sources'), {
+      headers: Object.keys(pingHeaders).length ? pingHeaders : undefined,
+    }).catch(()=>null)
     if(ping?.ok && ping.headers.get('content-type')?.includes('application/json')) throw error
     return {pages:await fetchStaticManifest(sourceId),trash:[]}
   }

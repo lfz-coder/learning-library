@@ -1,18 +1,17 @@
-"""Convert an uploaded document with the Filee CLI into a reader snapshot.
+"""Convert an uploaded document into a reader snapshot using cross-platform engines.
 
 The crawler handles websites; this module handles a single uploaded file. It
-runs the external converter without a shell, rewrites inline and side-car
-images into the source's ``assets/`` folder and publishes the same layout the
-crawler writes (``manifest.json``, ``pages/<pageId>.html``) so the existing
-catalog, chapters and import polling APIs keep working unchanged.
+uses pure-Python / PyMuPDF converters (``server.doc_converter``), rewrites
+inline and side-car images into the source's ``assets/`` folder and publishes
+the same layout the crawler writes (``manifest.json``, ``pages/<pageId>.html``)
+so the existing catalog, chapters and import polling APIs keep working unchanged.
 
 Three ingest paths share that publisher:
 
-* ``docx``/``pdf``/``epub``/``hwpx`` -> ``html`` through Filee;
+* ``docx``/``pdf``/``epub`` -> ``html`` via ``DocumentConverter``;
 * anything -> ``md`` keeps the Markdown as the chapter body source, publishes
   the rendered HTML snapshot and stores a ``personal-markdown`` wrapper row;
-* ``html``/``htm`` -> ``html`` never reaches Filee (html -> html has no engine)
-  and is parsed directly.
+* ``html``/``htm`` -> ``html`` is parsed directly.
 """
 from __future__ import annotations
 
@@ -22,16 +21,14 @@ import hashlib
 import json
 import logging
 import mimetypes
-import os
 import queue
 import re
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, unquote, unquote_to_bytes, urlsplit
@@ -39,15 +36,28 @@ from urllib.parse import quote, unquote, unquote_to_bytes, urlsplit
 from bs4 import BeautifulSoup
 
 from .article_assets import asset_attributes, rewrite_attributes
+from .convert_formats import (
+    MAX_UPLOAD_BYTES,
+    SOURCES,
+    extension_of,
+    ingest_targets_for,
+    is_source_ext,
+)
+from .doc_converter import (
+    CONVERT_TIMEOUT,
+    ConversionError,
+    ConvertedDocument,
+    DocumentConverter,
+)
 from .document_analysis import analyse_layout
-from .convert_formats import (DEFAULT_CLI, MAX_UPLOAD_BYTES, SOURCES, extension_of,
-                              ingest_targets_for, is_source_ext)
 from .models import FILE_SOURCE_KIND, ImportProgress, SourceConfig
 from .pdf_import import PdfImportError, convert_pdf_to_markdown
 from .snapshot_files import identifier, publish
 from .task_store import TaskStore, utc_now
 
-CONVERT_TIMEOUT = 240.0
+# Backward-compatible aliases kept for callers/tests importing FileeError / FileeConverter.
+FileeError = ConversionError
+FileeConverter = DocumentConverter
 
 _DATA_URL = re.compile(r"^data:(?P<mime>[^,;]*)(?P<parameters>[^,]*),(?P<payload>.*)$", re.S)
 _MIME_EXTENSIONS = {
@@ -57,17 +67,13 @@ _MIME_EXTENSIONS = {
 }
 # Tags a reader snapshot must never contain; src/lib/catalog.ts drops them anyway.
 _REMOVED_TAGS = "script, style, link, meta, base, title"
-# Markdown extensions Filee can render on its own.
+# Markdown extensions kept as-is when targeting Markdown.
 _MARKDOWN_EXTENSIONS = ("md", "markdown")
-# Extensions parsed without the converter at all.
+# Extensions parsed directly when targeting HTML.
 _HTML_EXTENSIONS = ("html", "htm")
 _MD_IMAGE = re.compile(r"(?P<prefix>!\[[^\]]*\]\(\s*)(?P<dest><[^>]*>|[^\s)]+)"
                        r"(?P<suffix>(?:\s+\"[^\"]*\")?\s*\))")
 _MD_HTML_SRC = re.compile(r"(?P<prefix><img[^>]*?\ssrc\s*=\s*[\"'])(?P<dest>[^\"']+)(?P<suffix>[\"'])")
-
-
-class FileeError(RuntimeError):
-    """A conversion failure whose message can be shown to the uploader."""
 
 
 def decode_data_url(value: str) -> tuple[str, bytes]:
@@ -111,207 +117,6 @@ def markdown_wrapper(source: str, rendered: str) -> str:
 def _extension(mime: str, fallback: str = "") -> str:
     known = _MIME_EXTENSIONS.get((mime or "").split(";")[0].strip().lower())
     return known or mimetypes.guess_extension((mime or "").split(";")[0].strip().lower()) or fallback
-
-
-@dataclass(frozen=True)
-class ConvertedDocument:
-    """The converted HTML plus files the CLI wrote next to it."""
-
-    html: bytes
-    resources: dict[str, bytes] = field(default_factory=dict)
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-class FileeConverter:
-    """Run ``filee convert`` without a shell and validate its JSON report."""
-
-    def __init__(self, cli: Path | str | None = None, *, timeout: float = CONVERT_TIMEOUT):
-        self.cli = Path(cli or os.environ.get("FILEE_CLI") or DEFAULT_CLI)
-        self.timeout = timeout
-
-    def command(self, source: Path, target: str, outdir: Path) -> list[str]:
-        return [str(self.cli), "convert", str(source), "--to", target, "-o", str(outdir), "--json", "--quiet"]
-
-    def progress_command(self, source: Path, target: str, outdir: Path) -> list[str]:
-        """``--quiet`` would silence the stderr progress events Filee streams."""
-        return [str(self.cli), "convert", str(source), "--to", target, "-o", str(outdir),
-                "--json", "--overwrite"]
-
-    def convert(self, source: Path, target: str = "html") -> ConvertedDocument:
-        if not self.cli.is_file():
-            raise FileeError(f"未找到 Filee 命令行工具：{self.cli}")
-        with tempfile.TemporaryDirectory(prefix="filee-") as name:
-            outdir = Path(name)
-            completed = self._invoke(self.command(source, target, outdir))
-            output = self._output(completed, source)
-            return ConvertedDocument(output.read_bytes(), self._resources(outdir, output), analyse_layout(source, source.suffix.lstrip(".")))
-
-    def convert_with_progress(self, source: Path, target: str = "html", *,
-                              on_progress: Callable[[float], None] | None = None) -> ConvertedDocument:
-        if not self.cli.is_file():
-            raise FileeError(f"未找到 Filee 命令行工具：{self.cli}")
-        with tempfile.TemporaryDirectory(prefix="filee-") as name:
-            outdir = Path(name)
-            outputs = self.convert_to_files(source, target, outdir, on_progress=on_progress)
-            output = outputs[0]
-            return ConvertedDocument(output.read_bytes(), self._resources(outdir, output), analyse_layout(source, source.suffix.lstrip(".")))
-
-    def convert_to_files(self, source: Path, target: str, outdir: Path, *,
-                         on_progress: Callable[[float], None] | None = None) -> list[Path]:
-        """Progress-aware run returning every output file Filee reported."""
-        if not self.cli.is_file():
-            raise FileeError(f"未找到 Filee 命令行工具：{self.cli}")
-        outdir = Path(outdir)
-        outdir.mkdir(parents=True, exist_ok=True)
-        code, stdout, stderr, timed_out = self._invoke_streaming(
-            self.progress_command(Path(source), target, outdir), on_progress)
-        if timed_out:
-            raise FileeError(f"Filee 转换超时（超过 {self.timeout:g} 秒）")
-        return self._select(self._parse(stdout), code, Path(source), self._detail_from(stdout, stderr))
-
-    @staticmethod
-    def _resources(outdir: Path, output: Path) -> dict[str, bytes]:
-        resources: dict[str, bytes] = {}
-        for path in sorted(outdir.rglob("*")):
-            if not path.is_file() or path == output:
-                continue
-            try:
-                key = path.relative_to(output.parent).as_posix()
-            except ValueError:
-                key = path.relative_to(outdir).as_posix()
-            resources[key] = path.read_bytes()
-        return resources
-
-    def _invoke(self, command: list[str]) -> subprocess.CompletedProcess:
-        try:
-            return subprocess.run(command, capture_output=True, timeout=self.timeout, check=False,
-                                  stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired as exc:
-            raise FileeError(f"Filee 转换超时（超过 {self.timeout:g} 秒）") from exc
-        except OSError as exc:
-            raise FileeError(f"无法启动 Filee：{exc}") from exc
-
-    def _invoke_streaming(self, command: list[str], on_progress: Callable[[float], None] | None
-                          ) -> tuple[int, bytes, bytes, bool]:
-        """stdout goes to a temp file so a large report cannot deadlock a pipe."""
-        timed_out = threading.Event()
-        with tempfile.TemporaryFile(prefix="filee-out-") as handle:
-            try:
-                process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=handle,
-                                           stderr=subprocess.PIPE)
-            except OSError as exc:
-                raise FileeError(f"无法启动 Filee：{exc}") from exc
-
-            def kill() -> None:
-                timed_out.set()
-                try:
-                    process.kill()
-                except OSError:
-                    pass
-
-            watchdog = threading.Timer(self.timeout, kill)
-            watchdog.start()
-            events: list[bytes] = []
-            try:
-                stream = process.stderr
-                if stream is not None:
-                    for raw in iter(stream.readline, b""):
-                        events.append(raw)
-                        self._emit(raw, on_progress)
-                code = process.wait()
-            finally:
-                watchdog.cancel()
-                if process.stderr is not None:
-                    try:
-                        process.stderr.close()
-                    except OSError:
-                        pass
-            handle.seek(0)
-            return code, handle.read(), b"".join(events), timed_out.is_set()
-
-    @staticmethod
-    def _emit(raw: bytes, on_progress: Callable[[float], None] | None) -> None:
-        if on_progress is None:
-            return
-        text = raw.decode("utf-8", "replace").strip()
-        if not text.startswith("{"):
-            return
-        try:
-            event = json.loads(text)
-        except ValueError:
-            return
-        if not isinstance(event, dict) or event.get("event") != "progress":
-            return
-        fraction = event.get("fraction")
-        if not isinstance(fraction, (int, float)) or isinstance(fraction, bool):
-            return
-        try:
-            on_progress(max(0.0, min(1.0, float(fraction))))
-        except Exception:  # A progress callback must never break a conversion.
-            logging.debug("Filee progress callback failed", exc_info=True)
-
-    @staticmethod
-    def _detail(completed: subprocess.CompletedProcess) -> str:
-        for stream in (completed.stderr, completed.stdout):
-            text = re.sub(r"\s+", " ", (stream or b"").decode("utf-8", "replace")).strip()
-            if text:
-                return text[:400]
-        return ""
-
-    @staticmethod
-    def _detail_from(stdout: bytes, stderr: bytes) -> str:
-        for stream in (stdout, stderr):
-            text = re.sub(r"\s+", " ", (stream or b"").decode("utf-8", "replace")).strip()
-            if text:
-                return text[:400]
-        return ""
-
-    @staticmethod
-    def _parse(stdout: bytes | str) -> dict | None:
-        text = stdout.decode("utf-8", "replace") if isinstance(stdout, bytes) else (stdout or "")
-        text = text.strip()
-        try:
-            report = json.loads(text) if text else None
-        except ValueError:
-            return None
-        return report if isinstance(report, dict) else None
-
-    def _output(self, completed: subprocess.CompletedProcess, source: Path) -> Path:
-        outputs = self._select(self._parse(completed.stdout or b""), completed.returncode,
-                               Path(source), self._detail(completed))
-        return outputs[0]
-
-    @staticmethod
-    def _select(report: dict | None, returncode: int, source: Path, detail: str) -> list[Path]:
-        entry = None
-        items = report.get("files") if isinstance(report, dict) else None
-        if isinstance(items, list):
-            entries = [item for item in items if isinstance(item, dict)]
-            entry = next((item for item in entries if Path(str(item.get("source", ""))) == source), None)
-            if entry is None and len(entries) == 1:
-                entry = entries[0]
-        if returncode != 0:
-            reason = str(entry.get("error") or "") if entry else ""
-            if not reason and isinstance(report, dict):
-                reason = str(report.get("error") or "")
-            if returncode == 3 and not reason:
-                raise FileeError("Filee 没有可转换的内容（退出码 3）")
-            raise FileeError(f"Filee 转换失败（退出码 {returncode}）：{reason or detail or '没有输出'}")
-        if entry is None:
-            raise FileeError(f"Filee 没有返回转换结果：{detail or '输出为空'}")
-        if entry.get("state") != "done":
-            reason = entry.get("error") or entry.get("state") or "未知状态"
-            raise FileeError(f"Filee 转换失败：{reason}")
-        outputs = entry.get("outputs")
-        if not isinstance(outputs, list) or not outputs:
-            raise FileeError("Filee 报告转换成功但没有输出文件")
-        paths: list[Path] = []
-        for item in outputs:
-            path = Path(str(item))
-            if not path.is_file():
-                raise FileeError(f"Filee 输出文件不存在：{path.name}")
-            paths.append(path)
-        return paths
 
 
 class AssetCollector:
@@ -484,7 +289,8 @@ class DocumentPublisher:
             "original_url": original_url, "local_path": f"pages/{page_id}.html", "checksum": checksum,
             **layout,
         }
-        version_path = f"versions/{page_id}/{checksum}.html"
+        from .portable import short_version_hash
+        version_path = f"versions/{page_id}/{short_version_hash(checksum)}.html"
         publish(folder / version_path, encoded)
         publish(folder / record["local_path"], encoded)
         body_markdown = assets.rewrite_markdown(markdown) if markdown is not None else None
@@ -540,7 +346,7 @@ class DocumentPublisher:
 class FileImportService:
     """Decode uploads, convert them in the background and expose them as tasks."""
 
-    def __init__(self, store: TaskStore, root: Path, imports, *, converter_class=FileeConverter):
+    def __init__(self, store: TaskStore, root: Path, imports, *, converter_class=DocumentConverter):
         self.store = store
         self.root = root
         self.imports = imports
@@ -713,11 +519,10 @@ class FileImportService:
         try:
             result = convert_pdf_to_markdown(staged, on_progress=on_progress)
         except PdfImportError as exc:
-            logging.warning("PyMuPDF PDF 转换不可用或失败，自动回退到 Filee：%s", exc)
-            return None
+            logging.warning("PyMuPDF PDF 转换失败：%s", exc)
+            raise ConversionError(f"PDF 转换失败：{exc}") from exc
         if not result.markdown.strip():
-            logging.warning("PyMuPDF PDF 转换结果为空，自动回退到 Filee")
-            return None
+            raise ConversionError("PDF 文档没有可提取的正文内容")
         return result.markdown, result.resources
 
     def _render_markdown_stage(

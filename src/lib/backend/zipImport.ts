@@ -794,8 +794,9 @@ async function importBackupZip(
 
     for (const pref of list(payload.chapterOrders)) {
       const sid = str(pref.source_id)
-      if (sourceIds.has(sid) && (pref.descending === 0 || pref.descending === 1)) {
-        await tx.run('INSERT OR REPLACE INTO app_meta(key,value) VALUES (?,?)', ['chapter-order:' + sid, String(pref.descending)])
+      const rawDesc = pref.descending
+      if (sourceIds.has(sid) && (rawDesc === 0 || rawDesc === 1 || typeof rawDesc === 'boolean')) {
+        await tx.run('INSERT OR REPLACE INTO app_meta(key,value) VALUES (?,?)', ['chapter-order:' + sid, rawDesc ? '1' : '0'])
       }
     }
     for (const st of list(payload.readingStates)) {

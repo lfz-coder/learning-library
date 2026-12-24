@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from hmac import compare_digest as hmac_compare_digest
 import json
 import mimetypes
 import os
@@ -68,6 +69,13 @@ from .mcp_server import (
     list_tool_descriptors_for_ui,
 )
 from .search_index import SearchIndex
+from .integrity_check import run_storage_integrity_check
+from .portable import (
+    DataDirLock,
+    DataDirLockConflict,
+    ensure_portable_manifest,
+    resolve_storage_layout,
+)
 from .storage_paths import (
     decode_save_export_payload,
     get_storage_paths_info,
@@ -86,20 +94,42 @@ from .task_store import (
 )
 from .trash import TrashCleaner
 
-ROOT = Path(os.environ.get("LEARNING_CONTENT_DIR", Path(__file__).resolve().parents[1] / "public" / "content"))
-DATA = Path(os.environ.get("LEARNING_DATA_DIR", Path(__file__).resolve().parent / "data"))
-STORE = TaskStore(DATA / "tasks.sqlite")
+LAYOUT = resolve_storage_layout()
+ROOT = LAYOUT.content_dir
+DATA = LAYOUT.data_root
+if LAYOUT.unified:
+    LAYOUT.ensure_dirs()
+STORE = TaskStore(
+    LAYOUT.db_path,
+    data_root=LAYOUT.data_root if LAYOUT.unified else None,
+    content_root=ROOT,
+    storage_mode=LAYOUT.mode,
+    local_prefs_path=LAYOUT.local_prefs_path if (LAYOUT.unified or os.environ.get("LEARNING_CACHE_DIR")) else None,
+)
+if LAYOUT.unified:
+    ensure_portable_manifest(LAYOUT.data_root, library_id=STORE.get_library_id())
+DATA_LOCK: DataDirLock | None = None
 CHAPTERS = Chapters(STORE, ROOT)
 IMPORT_WORKERS = max(1, min(8, int(os.getenv("IMPORT_WORKERS", "2"))))
 IMPORTS = ImportQueue(STORE, ROOT, workers=IMPORT_WORKERS, manual_login=True)
 FILE_IMPORTS = FileImportService(STORE, ROOT, IMPORTS)
 CONVERT_JOBS = ConvertJobService()
 TRASH_CLEANER = TrashCleaner(STORE, CHAPTERS, IMPORTS)
-DICTIONARY = DictionaryService(DATA)
+DICTIONARY = DictionaryService(
+    DATA,
+    audio_cache_dir=LAYOUT.dict_audio_cache_dir if LAYOUT.unified else None,
+)
 REVIEW = ReviewService(STORE, CHAPTERS, DICTIONARY)
 SEARCH = SearchIndex(STORE, CHAPTERS, ROOT)
 STORE.search_index = SEARCH
-LAN_TRANSFER = LanTransferManager(STORE, CHAPTERS, ROOT, DATA)
+LAN_TRANSFER = LanTransferManager(
+    STORE,
+    CHAPTERS,
+    ROOT,
+    DATA,
+    cache_dir=LAYOUT.cache_dir,
+    local_prefs_path=LAYOUT.local_prefs_path if (LAYOUT.unified or os.environ.get("LEARNING_CACHE_DIR")) else None,
+)
 METRICS = {"requests": 0}
 # A 50 MB file is ~67 MB of base64, so the JSON envelope gets a little headroom.
 MAX_JSON_BYTES = int(MAX_UPLOAD_BYTES * 4 / 3) + 1024 * 1024
@@ -265,6 +295,44 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    @staticmethod
+    def _is_trusted_desktop_origin(origin: str) -> bool:
+        o = (origin or "").strip().lower()
+        if not o:
+            return False
+        if o in ("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"):
+            return True
+        return (
+            o.startswith("http://localhost:")
+            or o.startswith("http://127.0.0.1:")
+            or o in ("http://localhost", "http://127.0.0.1")
+        )
+
+    def end_headers(self) -> None:
+        origin = (self.headers.get("Origin") or "").strip() if hasattr(self, "headers") and self.headers else ""
+        if origin and self._is_trusted_desktop_origin(origin):
+            buf = getattr(self, "_headers_buffer", None) or []
+            has_acao = any(
+                (line.decode("latin-1", errors="ignore") if isinstance(line, (bytes, bytearray)) else str(line))
+                .lower()
+                .startswith("access-control-allow-origin:")
+                for line in buf
+            )
+            if not has_acao:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS")
+                self.send_header(
+                    "Access-Control-Allow-Headers",
+                    "Content-Type, Authorization, X-Learning-Token, X-API-Key, X-Import-Delta, X-Pair-Code, X-Filename, Accept, If-None-Match, If-Modified-Since, Cache-Control, Pragma, Range",
+                )
+                self.send_header(
+                    "Access-Control-Expose-Headers",
+                    "Content-Disposition, Content-Length, Content-Range, Accept-Ranges, ETag",
+                )
+                self.send_header("Access-Control-Max-Age", "600")
+        super().end_headers()
 
     @staticmethod
     def _mcp_cors_headers() -> dict[str, str]:
@@ -850,25 +918,161 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
             return True
 
-    def handle_storage(self, method: str) -> bool:
+    def _verify_internal_token(self) -> bool:
+        expected = (os.environ.get("LEARNING_INTERNAL_TOKEN") or "").strip()
+        if not expected:
+            return True
+        provided = (self.headers.get("X-Learning-Token") or "").strip()
+        if not provided:
+            auth = (self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                provided = auth[7:].strip()
+        if not provided and "?" in self.path:
+            params = dict(parse_qsl(self.path.partition("?")[2]))
+            provided = (params.get("token") or "").strip()
+        return bool(provided) and hmac_compare_digest(provided, expected)
+
+    @staticmethod
+    def _is_read_only_mode() -> bool:
+        return (os.environ.get("LEARNING_READ_ONLY") or "").strip().lower() in ("1", "true", "yes")
+
+    def _check_desktop_guard(self, method: str) -> bool:
+        """Enforce internal token (when configured) and read-only mode on /api/* endpoints.
+
+        Returns True if the request was rejected and a response was already sent.
+        """
         path = self.path.partition("?")[0]
+        if not path.startswith("/api/"):
+            return False
+        if path == "/api/health" and method == "GET":
+            return False
+        if not self._verify_internal_token():
+            self.send_json(401, {"error": "缺少或无效的内部启动令牌"})
+            return True
+        if self._is_read_only_mode() and method in ("POST", "PUT", "DELETE", "PATCH"):
+            if path not in ("/api/system/prepare-shutdown", "/api/storage/open-path"):
+                self.send_json(423, {
+                    "error": "当前处于只读浏览模式，已禁用写入操作",
+                    "readOnly": True,
+                })
+                return True
+        return False
+
+    def handle_system(self, method: str) -> bool:
+        path = self.path.partition("?")[0]
+        if path == "/api/health" and method == "GET":
+            self.send_json(200, {
+                "ok": True,
+                "storageMode": LAYOUT.mode if STORE is not None else "unknown",
+                "singleFileSafeMode": bool(getattr(STORE, "single_file_safe_mode", False)),
+                "journalMode": str(getattr(STORE, "journal_mode", "WAL")),
+                "readOnly": self._is_read_only_mode(),
+            })
+            return True
+        if path != "/api/system/prepare-shutdown" or method != "POST":
+            return False
+        client_ip = (self.client_address[0] if self.client_address else "") or ""
+        if client_ip not in ("127.0.0.1", "::1"):
+            self.send_json(403, {"error": "系统安全退出接口仅允许本机访问"})
+            return True
+        if not self._verify_internal_token():
+            self.send_json(401, {"error": "缺少或无效的内部启动令牌"})
+            return True
+        try:
+            raw_len = int(self.headers.get("Content-Length") or "0")
+            data = self.read_json() if raw_len > 0 else {}
+        except (ValueError, PayloadTooLarge) as exc:
+            self.send_json(400, {"error": str(exc)})
+            return True
+        mode = str(data.get("mode") or "shutdown").strip().lower()
+        if mode not in ("shutdown", "migrate"):
+            mode = "shutdown"
+        active_tasks = [t for t in STORE.recover() if t.status in ACTIVE_IMPORT_STATUSES]
+        lock_released = False
+        if mode == "shutdown":
+            from .browser_session import BrowserSession
+            try:
+                LAN_TRANSFER.disable()
+            except Exception:
+                pass
+            try:
+                IMPORTS.shutdown(timeout=8.0)
+            except Exception:
+                pass
+            try:
+                BrowserSession.close_all_active()
+            except Exception:
+                pass
+            checkpoint = STORE.checkpoint("TRUNCATE")
+            if DATA_LOCK is not None:
+                lock_released = DATA_LOCK.release()
+            self.send_json(200, {
+                "ok": bool(checkpoint.get("ok", True)),
+                "mode": "shutdown",
+                "checkpoint": checkpoint,
+                "lockReleased": lock_released,
+                "activeImports": 0,
+                "safeToCopy": bool(checkpoint.get("ok", True)),
+                "message": "已完成安全落盘并释放锁，可以安全退出或弹出设备",
+            })
+            return True
+        # mode == "migrate": flush DB without killing running server
+        if active_tasks:
+            self.send_json(409, {
+                "ok": False,
+                "mode": "migrate",
+                "activeImports": len(active_tasks),
+                "safeToCopy": False,
+                "error": f"当前有 {len(active_tasks)} 个导入任务正在运行，请等待完成或取消后再准备迁移",
+            })
+            return True
+        checkpoint = STORE.checkpoint("TRUNCATE")
+        self.send_json(200, {
+            "ok": bool(checkpoint.get("ok", True)),
+            "mode": "migrate",
+            "checkpoint": checkpoint,
+            "lockReleased": False,
+            "activeImports": 0,
+            "safeToCopy": bool(checkpoint.get("ok", True)),
+            "message": "已完成数据库安全落盘（WAL 已合并），现在可以安全拷贝数据目录或弹出移动盘",
+        })
+        return True
+
+    def handle_storage(self, method: str) -> bool:
+        path, _, query = self.path.partition("?")
         if path not in (
             "/api/storage/paths",
             "/api/storage/export-path",
             "/api/storage/open-path",
             "/api/storage/save-export",
+            "/api/storage/integrity-check",
         ):
             return False
         try:
+            active_layout = LAYOUT if (DATA == LAYOUT.data_root and ROOT == LAYOUT.content_dir) else None
             if method == "GET" and path == "/api/storage/paths":
-                self.send_json(200, get_storage_paths_info(STORE, DATA, ROOT))
+                info = get_storage_paths_info(STORE, DATA, ROOT, layout=active_layout)
+                info["readOnly"] = self._is_read_only_mode()
+                self.send_json(200, info)
+                return True
+            if method == "GET" and path == "/api/storage/integrity-check":
+                params = dict(parse_qsl(query))
+                mode = (params.get("mode") or "quick").strip().lower()
+                active_ids = {t.source_id for t in STORE.recover() if t.status in ACTIVE_IMPORT_STATUSES}
+                result = run_storage_integrity_check(
+                    STORE,
+                    ROOT,
+                    mode=mode,
+                    active_import_source_ids=active_ids,
+                )
+                self.send_json(200, result)
                 return True
             if method in ("PUT", "POST") and path == "/api/storage/export-path":
                 data = self.read_json()
                 raw_path = data.get("path")
                 create_if_missing = bool(data.get("createIfMissing", False))
-                set_default_export_dir(STORE, raw_path, create_if_missing=create_if_missing)
-                self.send_json(200, get_storage_paths_info(STORE, DATA, ROOT))
+                set_default_export_dir(STORE, raw_path, create_if_missing=create_if_missing, data_dir=DATA)
+                self.send_json(200, get_storage_paths_info(STORE, DATA, ROOT, layout=active_layout))
                 return True
             if method == "POST" and path == "/api/storage/open-path":
                 data = self.read_json()
@@ -909,6 +1113,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/lan-transfer/enable",
             "/api/lan-transfer/disable",
             "/api/lan-transfer/refresh-code",
+            "/api/lan-transfer/apk",
         ):
             return False
         client_ip = (self.client_address[0] if self.client_address else "") or ""
@@ -934,6 +1139,12 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.read_json() if raw_len > 0 else {}
                 ttl = data.get("ttlSeconds") if isinstance(data, dict) else None
                 self.send_json(200, LAN_TRANSFER.refresh_code(ttl_seconds=ttl))
+                return True
+            if method == "POST" and path == "/api/lan-transfer/apk":
+                raw_len = int(self.headers.get("Content-Length") or "0")
+                data = self.read_json() if raw_len > 0 else {}
+                apk_path = data.get("path") if isinstance(data, dict) else ""
+                self.send_json(200, LAN_TRANSFER.set_apk_path(apk_path))
                 return True
             return False
         except (KeyError, TypeError, ValueError) as exc:
@@ -990,6 +1201,10 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     def do_POST(self) -> None:
+        if self._check_desktop_guard("POST"):
+            return
+        if self.handle_system("POST"):
+            return
         if self.handle_chapter_subtitles("POST"):
             return
         if self.handle_mcp_endpoint("POST"):
@@ -1349,10 +1564,15 @@ class Handler(BaseHTTPRequestHandler):
         self._send_empty(404)
 
     def do_GET(self) -> None:
-        if self.path.startswith("/api/chapter-order/"):
-            return self.chapter_order(unquote(self.path.split("/", 3)[3]), False)
         METRICS["requests"] += 1
         path_only, _, query = self.path.partition("?")
+        if self._check_desktop_guard("GET"):
+            return
+        if self.handle_system("GET"):
+            return
+        clean_path = path_only.rstrip("/")
+        if clean_path.startswith("/api/chapter-order/") and clean_path.count("/") == 3:
+            return self.chapter_order(unquote(clean_path.split("/", 3)[3]), False)
         if self.serve_content(path_only, head_only=False):
             return
         if self.handle_mcp_endpoint("GET"):
@@ -1446,15 +1666,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(500, {"error": f"导出失败：{exc}"})
         if manage(self, "GET", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
             return
-        if self.path == "/api/media/tools-status":
+        if path_only == "/api/media/tools-status":
+            from .browser_session import BrowserSession
             from .media_inspect import get_yt_dlp_status
+            from .runtime_tools import runtime_tools_summary
             from .video_import import has_ffmpeg
+            rt = runtime_tools_summary()
             self.send_json(200, {
                 "ytDlp": get_yt_dlp_status(),
-                "ffmpeg": {"available": has_ffmpeg()},
+                "ffmpeg": {"available": has_ffmpeg(), "path": rt["ffmpeg"]["path"]},
+                "pandoc": rt["pandoc"],
+                "browser": BrowserSession.browser_status(),
+                "runtimeDir": rt["runtimeDir"],
             })
             return
-        if self.path == "/api/metrics":
+        if path_only == "/api/metrics":
             from .media_inspect import get_yt_dlp_status
             from .video_import import has_ffmpeg
             IMPORTS.prune_expired()
@@ -1482,7 +1708,7 @@ class Handler(BaseHTTPRequestHandler):
                 source_id, page_id = parts[2], parts[3]
                 self.send_json(200, STORE.list_versions(source_id, page_id))
                 return
-        if self.path == "/api/sources":
+        if path_only == "/api/sources":
             def has_local_copy(source_id: str) -> bool:
                 if (CHAPTERS.root / source_id / "manifest.json").is_file():
                     return True
@@ -1545,6 +1771,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(404, {"error": "Not found"})
 
     def do_DELETE(self) -> None:
+        if self._check_desktop_guard("DELETE"):
+            return
         if self.handle_chapter_subtitles("DELETE"):
             return
         if self.handle_review("DELETE"):
@@ -1586,8 +1814,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(200, {"descending": descending})
 
     def do_PUT(self) -> None:
-        if self.path.startswith("/api/chapter-order/"):
-            return self.chapter_order(unquote(self.path.split("/", 3)[3]), True)
+        if self._check_desktop_guard("PUT"):
+            return
+        clean_path = self.path.partition("?")[0].rstrip("/")
+        if clean_path.startswith("/api/chapter-order/") and clean_path.count("/") == 3:
+            return self.chapter_order(unquote(clean_path.split("/", 3)[3]), True)
         if self.handle_mcp_admin("PUT"):
             return
         if self.handle_storage("PUT"):
@@ -1625,16 +1856,39 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     import atexit
     import signal
+    import sys
     import threading
     from .browser_session import BrowserSession
 
-    ensure_mcp_config(STORE)
-    http = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("LEARNING_PORT", "8787"))), Handler)
-    IMPORTS.recover()
-    TRASH_CLEANER.run_once(force=True)
-    TRASH_CLEANER.start_background()
-    IMPORTS.start_workers()
-    SEARCH.ensure_ready_background()
+    read_only_mode = (os.environ.get("LEARNING_READ_ONLY") or "").strip().lower() in ("1", "true", "yes")
+    if not read_only_mode:
+        ensure_mcp_config(STORE)
+        DATA_LOCK = DataDirLock(DATA)
+        force_lock = (os.environ.get("LEARNING_FORCE_LOCK") or "").strip().lower() in ("1", "true", "yes")
+        try:
+            DATA_LOCK.acquire(force=force_lock)
+            DATA_LOCK.start_heartbeat()
+        except DataDirLockConflict as exc:
+            conflict_payload = {
+                **(exc.lock_info or {}),
+                "lockPath": str(DATA_LOCK.lock_path),
+                "dataDir": str(DATA),
+                "message": str(exc),
+            }
+            print(f"LOCK_CONFLICT_JSON:{json.dumps(conflict_payload, ensure_ascii=False)}", file=sys.stderr, flush=True)
+            print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+            sys.exit(2)
+    else:
+        DATA_LOCK = None
+
+    listen_port = int(os.environ.get("LEARNING_PORT", "8787"))
+    http = ThreadingHTTPServer(("127.0.0.1", listen_port), Handler)
+    if not read_only_mode:
+        IMPORTS.recover()
+        TRASH_CLEANER.run_once(force=True)
+        TRASH_CLEANER.start_background()
+        IMPORTS.start_workers()
+        SEARCH.ensure_ready_background()
 
     _shutdown_once = threading.Event()
 
@@ -1650,6 +1904,15 @@ if __name__ == "__main__":
             IMPORTS.shutdown(timeout=8.0)
         finally:
             BrowserSession.close_all_active()
+            try:
+                STORE.checkpoint("TRUNCATE")
+            except Exception:
+                pass
+            if DATA_LOCK is not None:
+                try:
+                    DATA_LOCK.release()
+                except Exception:
+                    pass
 
     def _handle_signal(_signum, _frame) -> None:
         threading.Thread(target=http.shutdown, name="http-shutdown", daemon=True).start()
@@ -1657,6 +1920,16 @@ if __name__ == "__main__":
     atexit.register(_graceful_shutdown)
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
+
+    ready_file = (os.environ.get("LEARNING_READY_FILE") or "").strip()
+    if ready_file:
+        try:
+            Path(ready_file).write_text(
+                json.dumps({"port": http.server_port, "pid": os.getpid(), "storageMode": LAYOUT.mode}),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
 
     print(f"Listening on http://127.0.0.1:{http.server_port}", flush=True)
     try:

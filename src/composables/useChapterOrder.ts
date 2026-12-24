@@ -18,8 +18,11 @@ export function useChapterOrder(source: Ref<string>, warn: (message: string) => 
       const queued = pending.get(id)
       const order = queued ? queued.desired : (await api<{ descending: boolean }>(url(id))).descending
       if (!stale) descending.value = order
-    } catch {
-      if (!stale) warn('读取章节顺序失败，暂用正序')
+    } catch (err) {
+      const status = typeof err === 'object' && err !== null && 'status' in err
+        ? (err as { status?: unknown }).status
+        : undefined
+      if (!stale && status !== 404) warn('读取章节顺序失败，暂用正序')
     } finally {
       if (!stale) ready.value = true
     }

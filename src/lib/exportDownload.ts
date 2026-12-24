@@ -1,6 +1,7 @@
 import { ensureStoragePathsLoaded, getCachedStoragePaths } from '../composables/useStoragePaths'
 import { exportLocalPayload, isLocalBackend } from './backend'
 import { shareExportedFile } from './backend/nativeShare'
+import { getDesktopAuthHeaders, resolveDesktopUrl } from './desktopBridge'
 import {
   saveTextToDefaultExportDir,
   type ExportOutcome,
@@ -40,7 +41,11 @@ export async function downloadExport(
   }
 
   if (await shouldSaveToDefaultDir(options)) {
-    const res = await fetch(appendSaveToDefault(url))
+    const targetUrl = appendSaveToDefault(url)
+    const desktopHeaders = getDesktopAuthHeaders(targetUrl)
+    const res = await fetch(resolveDesktopUrl(targetUrl), {
+      headers: Object.keys(desktopHeaders).length ? desktopHeaders : undefined,
+    })
     const payload = (await res.json().catch(() => null)) as (SavedExportResult & { error?: string }) | null
     if (!res.ok || !payload) {
       throw new Error(payload?.error || `导出失败（HTTP ${res.status}）`)
@@ -54,7 +59,10 @@ export async function downloadExport(
     }
   }
 
-  const res = await fetch(url)
+  const desktopHeaders = getDesktopAuthHeaders(url)
+  const res = await fetch(resolveDesktopUrl(url), {
+    headers: Object.keys(desktopHeaders).length ? desktopHeaders : undefined,
+  })
   if (!res.ok) {
     const err = await res.json().catch(() => null)
     throw new Error(err?.error || `导出失败（HTTP ${res.status}）`)

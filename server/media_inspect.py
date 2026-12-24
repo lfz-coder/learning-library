@@ -29,6 +29,7 @@ from .asset_upload import ASSET_RULES, MIME_TO_EXT, AssetUploadError, save_sourc
 from .direct_session import _tls_context
 from .import_control import ImportInterrupted
 from .models import ImportProgress, SourceConfig
+from .runtime_tools import resolve_yt_dlp
 from .snapshot_files import identifier, publish, publish_file
 from .snapshots import PageSnapshots
 from .task_store import TaskStore
@@ -39,6 +40,7 @@ from .video_import import (
     _extract_video_poster_ffmpeg,
     _http_get_bytes,
     _stream_download,
+    ffmpeg_executable,
     format_size,
     has_ffmpeg,
     is_bilibili_video_url,
@@ -311,12 +313,7 @@ def _preflight_media_candidate(
 
 
 def _yt_dlp_command() -> list[str] | None:
-    exe = shutil.which("yt-dlp")
-    if exe:
-        return [exe]
-    if importlib.util.find_spec("yt_dlp") is not None:
-        return [sys.executable, "-m", "yt_dlp"]
-    return None
+    return resolve_yt_dlp()
 
 
 _YT_DLP_STATUS_CACHE: dict[str, Any] | None = None
@@ -655,7 +652,10 @@ def _download_with_yt_dlp(
             cmd.extend(["-f", format_id])
         elif audio_only:
             cmd.extend(["-f", "bestaudio/best"])
-        if not audio_only and has_ffmpeg():
+        ffmpeg_bin = ffmpeg_executable()
+        if ffmpeg_bin:
+            cmd.extend(["--ffmpeg-location", str(Path(ffmpeg_bin).parent)])
+        if not audio_only and ffmpeg_bin:
             cmd.extend(["--merge-output-format", "mp4", "--remux-video", "mp4"])
         if proxy:
             cmd.extend(["--proxy", proxy])
@@ -1581,6 +1581,7 @@ def _download_manifest_to_mp4(
     label = stream_type.upper()
     if not has_ffmpeg():
         raise AssetUploadError(f"本地未检测到 ffmpeg，无法离线封装 {label} 视频流", status=422)
+    ffmpeg_bin = ffmpeg_executable() or "ffmpeg"
     # Check the complete manifest, including HLS variant and rendition playlists.
     pending = [url]
     checked: set[str] = set()
@@ -1613,7 +1614,7 @@ def _download_manifest_to_mp4(
             raise AssetUploadError("该视频流已加密（受站点保护），暂无法离线保存", status=403)
         if not valid:
             raise AssetUploadError(f"无效的 {label} 清单", status=422)
-    cmd = ["ffmpeg", "-nostdin", "-y", "-xerror", "-loglevel", "error",
+    cmd = [ffmpeg_bin, "-nostdin", "-y", "-xerror", "-loglevel", "error",
            "-protocol_whitelist", "http,https,tcp,tls"]
     hdr_lines: list[str] = []
     ua = (extra_headers or {}).get("User-Agent") or (extra_headers or {}).get("user-agent") or USER_AGENT

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import os
 import re
 import subprocess
@@ -10,6 +11,15 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from .portable import (
+    PORTABLE_EXPORTS_TOKEN,
+    StorageLayout,
+    file_manager_label,
+    read_local_prefs,
+    sanitize_cross_platform_filename,
+    storage_mode_label,
+    write_local_prefs,
+)
 from .task_store import TaskStore
 
 META_DEFAULT_EXPORT_DIR = "default_export_dir"
@@ -17,10 +27,14 @@ MAX_SAVE_EXPORT_BYTES = 20 * 1024 * 1024  # 20 MB for text/JSON/TSV/MD saves
 _CHUNK_SIZE = 256 * 1024
 _EXPORT_WRITE_LOCK = threading.Lock()
 
-_ILLEGAL_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
-_WHITESPACE_RE = re.compile(r"\s+")
+_HARDLINK_FALLBACK_ERRNOS = frozenset(
+    code
+    for name in ("ENOTSUP", "EOPNOTSUPP", "EPERM", "EXDEV", "EINVAL", "ENOSYS", "EACCES")
+    if (code := getattr(errno, name, None)) is not None
+)
+_WINDOWS_HARDLINK_FALLBACK_WINERRORS = frozenset({1, 5, 50})  # INVALID_FUNCTION, ACCESS_DENIED, NOT_SUPPORTED
 
-# Top-level system paths that must never be used as export destinations.
+# Top-level system paths that must never be used as export destinations (POSIX + Linux + macOS).
 _BLOCKED_SYSTEM_PREFIXES = (
     "/System",
     "/usr",
@@ -31,9 +45,28 @@ _BLOCKED_SYSTEM_PREFIXES = (
     "/dev",
     "/proc",
     "/sys",
+    "/boot",
+    "/root",
+    "/lib",
+    "/lib64",
+    "/run",
+    "/snap",
     "/Library",
     "/Applications",
 )
+
+# Windows top-level system directories (matched case-insensitively on any drive).
+_BLOCKED_WINDOWS_ROOT_DIRS = frozenset({
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "system volume information",
+    "$recycle.bin",
+    "recovery",
+    "perflogs",
+    "boot",
+})
 
 # /var and /private/var are blocked except for standard temp directories
 # (/var/folders, /private/var/folders, /var/tmp, /private/var/tmp) so macOS
@@ -56,13 +89,21 @@ _BLOCKED_HOME_RELATIVES = (
     ".pypirc",
     ".netrc",
     ".config/gcloud",
+    ".config/gh",
+    ".local/share/keyrings",
     "Library/Keychains",
     "Library/Cookies",
     "Library/Safari",
     "Library/Mail",
     "Library/Messages",
     "Library/Application Support",
+    "AppData/Local/Microsoft",
+    "AppData/Roaming/Microsoft",
+    "AppData/Local/Google/Chrome",
+    "AppData/Local/Microsoft/Edge",
 )
+
+_WIN_DRIVE_PATH_RE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
 
 
 def _is_under(path: Path, root: Path) -> bool:
@@ -73,9 +114,38 @@ def _is_under(path: Path, root: Path) -> bool:
         return False
 
 
+def is_blocked_windows_path(raw_path: str) -> str | None:
+    """Check Windows-style paths (e.g. C:\\Windows) on any OS."""
+    normalized = str(raw_path or "").strip()
+    m = _WIN_DRIVE_PATH_RE.match(normalized)
+    if not m:
+        # Bare drive root like "C:" or "C:\"
+        if re.match(r"^[A-Za-z]:[\\/]?$", normalized):
+            return "不能将磁盘根目录设为默认导出路径"
+        return None
+    drive = m.group(1).upper()
+    rest = m.group(2).replace("\\", "/").strip("/")
+    if not rest:
+        return f"不能将磁盘根目录（{drive}:\\）设为默认导出路径"
+    parts = [p for p in rest.split("/") if p]
+    first = parts[0].lower()
+    if first in _BLOCKED_WINDOWS_ROOT_DIRS:
+        return f"不允许将 Windows 系统受保护目录（{drive}:\\{parts[0]}）设为默认导出路径"
+    lower_rest = "/".join(p.lower() for p in parts)
+    for rel in _BLOCKED_HOME_RELATIVES:
+        rel_l = rel.lower()
+        if f"/{rel_l}" in f"/{lower_rest}" or lower_rest.startswith(rel_l):
+            return f"不允许将凭据或敏感配置目录（{rel}）设为默认导出路径"
+    return None
+
+
 def _is_blocked_path(resolved: Path) -> str | None:
     """Return a human-readable reason if `resolved` is a restricted system/credential path."""
-    if resolved == Path("/"):
+    win_reason = is_blocked_windows_path(str(resolved))
+    if win_reason:
+        return win_reason
+
+    if resolved == Path("/") or (resolved.parent == resolved and str(resolved).endswith((":\\", ":/", "/"))):
         return "不能将系统根目录设为默认导出路径"
 
     for prefix in _BLOCKED_SYSTEM_PREFIXES:
@@ -211,8 +281,27 @@ def validate_export_directory(raw_path: str, *, create_if_missing: bool = False)
     return real_target
 
 
-def get_default_export_dir(store: TaskStore) -> str:
+def _resolve_portable_exports_dir(store: TaskStore, data_dir: Path | None = None) -> Path:
+    base = data_dir or getattr(store, "data_root", None) or store.path.resolve().parent
+    return (Path(base) / "exports").resolve()
+
+
+def get_default_export_dir_raw(store: TaskStore) -> str:
+    """Return raw configured export dir (may be `portable://exports` or a machine-local path)."""
+    prefs_path = getattr(store, "local_prefs_path", None)
+    if prefs_path is not None:
+        prefs = read_local_prefs(prefs_path)
+        local_val = str(prefs.get("defaultExportDir") or "").strip()
+        if local_val:
+            return local_val
     return (store.get_meta(META_DEFAULT_EXPORT_DIR) or "").strip()
+
+
+def get_default_export_dir(store: TaskStore, *, data_dir: Path | None = None) -> str:
+    raw = get_default_export_dir_raw(store)
+    if raw == PORTABLE_EXPORTS_TOKEN:
+        return str(_resolve_portable_exports_dir(store, data_dir=data_dir))
+    return raw
 
 
 def set_default_export_dir(
@@ -220,19 +309,48 @@ def set_default_export_dir(
     raw_path: str | None,
     *,
     create_if_missing: bool = False,
+    data_dir: Path | None = None,
 ) -> str:
-    """Set or clear the persisted default export directory."""
+    """Set or clear the persisted default export directory.
+
+    - `portable://exports` is stored in shared `app_meta` so it moves with the portable `data/` folder.
+    - Machine-local absolute paths are stored in `local-prefs.json` (when configured) so they never
+      pollute the shared database across machines.
+    """
+    prefs_path = getattr(store, "local_prefs_path", None)
     if raw_path is None:
+        if prefs_path is not None:
+            write_local_prefs({"defaultExportDir": ""}, prefs_path)
         store.set_meta(META_DEFAULT_EXPORT_DIR, "")
         return ""
     if not isinstance(raw_path, str):
         raise ValueError("导出路径必须为字符串")
-    if not raw_path.strip():
+    trimmed = raw_path.strip()
+    if not trimmed:
+        if prefs_path is not None:
+            write_local_prefs({"defaultExportDir": ""}, prefs_path)
         store.set_meta(META_DEFAULT_EXPORT_DIR, "")
         return ""
-    validated = validate_export_directory(raw_path, create_if_missing=create_if_missing)
+    if trimmed == PORTABLE_EXPORTS_TOKEN:
+        target = _resolve_portable_exports_dir(store, data_dir=data_dir)
+        validate_export_directory(str(target), create_if_missing=True)
+        if prefs_path is not None:
+            write_local_prefs({"defaultExportDir": ""}, prefs_path)
+        store.set_meta(META_DEFAULT_EXPORT_DIR, PORTABLE_EXPORTS_TOKEN)
+        return PORTABLE_EXPORTS_TOKEN
+
+    win_blocked = is_blocked_windows_path(trimmed)
+    if win_blocked:
+        raise ValueError(win_blocked)
+
+    validated = validate_export_directory(trimmed, create_if_missing=create_if_missing)
     resolved_str = str(validated)
-    store.set_meta(META_DEFAULT_EXPORT_DIR, resolved_str)
+    if prefs_path is not None:
+        write_local_prefs({"defaultExportDir": resolved_str}, prefs_path)
+        # Keep shared DB clean of machine-specific absolute paths.
+        store.set_meta(META_DEFAULT_EXPORT_DIR, "")
+    else:
+        store.set_meta(META_DEFAULT_EXPORT_DIR, resolved_str)
     return resolved_str
 
 
@@ -240,19 +358,31 @@ def get_storage_paths_info(
     store: TaskStore,
     data_dir: Path,
     content_dir: Path,
+    *,
+    layout: StorageLayout | None = None,
 ) -> dict[str, Any]:
     """Return read-only data/content directory info and default export path config."""
     resolved_data = data_dir.resolve()
     resolved_content = content_dir.resolve()
-    data_from_env = bool(os.environ.get("LEARNING_DATA_DIR", "").strip())
-    content_from_env = bool(os.environ.get("LEARNING_CONTENT_DIR", "").strip())
+    data_from_env = bool(
+        os.environ.get("LEARNING_DATA_DIR", "").strip()
+        or os.environ.get("LEARNING_HOME", "").strip()
+    )
+    content_from_env = bool(
+        os.environ.get("LEARNING_CONTENT_DIR", "").strip()
+        or os.environ.get("LEARNING_HOME", "").strip()
+    )
 
-    default_export_dir = get_default_export_dir(store)
+    raw_export_dir = get_default_export_dir_raw(store)
+    is_portable_export = raw_export_dir == PORTABLE_EXPORTS_TOKEN
+    default_export_dir = get_default_export_dir(store, data_dir=resolved_data)
     export_valid = True
     export_error = ""
     if default_export_dir:
         try:
             target = Path(default_export_dir).expanduser().resolve()
+            if is_portable_export and not target.exists():
+                target.mkdir(parents=True, exist_ok=True)
             blocked = _is_blocked_path(target)
             if blocked:
                 export_valid = False
@@ -272,50 +402,51 @@ def get_storage_paths_info(
         str(home / "Documents" / "learning-library-exports"),
         str(home / "Downloads" / "learning-library"),
     ]
+    can_open = sys.platform == "darwin" or sys.platform == "win32" or sys.platform.startswith("linux")
+    storage_mode = layout.mode if layout is not None else (getattr(store, "storage_mode", "") or "legacy_dev")
+    portable_exports_dir = str((layout.exports_dir if layout is not None else (resolved_data / "exports")).resolve())
+    portable_exports_available = bool(
+        layout.unified if layout is not None else storage_mode in ("portable", "standard", "explicit")
+    )
 
     return {
         "dataDir": {
             "path": str(resolved_data),
             "source": "env" if data_from_env else "default",
-            "envVar": "LEARNING_DATA_DIR",
+            "envVar": "LEARNING_HOME" if os.environ.get("LEARNING_HOME", "").strip() else "LEARNING_DATA_DIR",
             "sizeBytes": compute_dir_size_bytes(resolved_data),
             "exists": resolved_data.exists(),
         },
         "contentDir": {
             "path": str(resolved_content),
             "source": "env" if content_from_env else "default",
-            "envVar": "LEARNING_CONTENT_DIR",
+            "envVar": "LEARNING_HOME" if os.environ.get("LEARNING_HOME", "").strip() else "LEARNING_CONTENT_DIR",
             "sizeBytes": compute_dir_size_bytes(resolved_content),
             "exists": resolved_content.exists(),
         },
         "defaultExportDir": default_export_dir,
+        "defaultExportDirRaw": raw_export_dir,
         "defaultExportDirValid": export_valid,
         "defaultExportDirError": export_error,
         "exportMode": "directory" if default_export_dir else "browser",
         "platform": sys.platform,
-        "canOpenInFinder": sys.platform == "darwin",
+        "canOpenInFinder": can_open,
+        "canOpenInFileManager": can_open,
+        "fileManagerLabel": file_manager_label(),
+        "storageMode": storage_mode,
+        "storageModeLabel": storage_mode_label(storage_mode),
+        "singleFileSafeMode": bool(getattr(store, "single_file_safe_mode", False)),
+        "singleFileSafeReason": str(getattr(store, "safe_mode_reason", "")),
+        "journalMode": str(getattr(store, "journal_mode", "WAL")),
+        "portableExportsAvailable": portable_exports_available,
+        "portableExportsDir": portable_exports_dir,
         "suggestedExportDirs": suggested,
     }
 
 
 def sanitize_export_filename(filename: str, default_name: str = "export") -> str:
-    """Sanitize a filename by removing path separators, illegal chars, and control chars."""
-    raw = str(filename or "").replace("\\", "/")
-    base = raw.rsplit("/", 1)[-1]
-    cleaned = _ILLEGAL_FILENAME_CHARS_RE.sub("_", base)
-    cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip().strip(".")
-    if not cleaned:
-        return default_name
-    p = Path(cleaned)
-    stem = p.stem.strip().strip(".")
-    suffix = p.suffix
-    if not stem:
-        stem = default_name
-    if len(stem) > 160:
-        stem = stem[:160].rstrip(" ._-") or default_name
-    if len(suffix) > 24:
-        suffix = suffix[:24]
-    return f"{stem}{suffix}"
+    """Sanitize a filename by removing path separators, illegal chars, control chars, and Windows reserved names."""
+    return sanitize_cross_platform_filename(filename, default_name=default_name)
 
 
 def _split_name_and_ext(safe_filename: str) -> tuple[str, str]:
@@ -350,11 +481,15 @@ def save_to_default_export_dir(
     if (data is None) == (src_path is None):
         raise ValueError("必须且只能提供 data 或 src_path 之一")
 
+    raw_configured = get_default_export_dir_raw(store)
     configured = get_default_export_dir(store)
     if not configured:
         raise ValueError("尚未配置默认导出路径")
 
-    export_dir = validate_export_directory(configured, create_if_missing=False)
+    export_dir = validate_export_directory(
+        configured,
+        create_if_missing=(raw_configured == PORTABLE_EXPORTS_TOKEN),
+    )
 
     with _EXPORT_WRITE_LOCK:
         target = allocate_unique_export_path(export_dir, filename)
@@ -379,9 +514,36 @@ def save_to_default_export_dir(
             expected = len(data) if data is not None else src_path.stat().st_size
             if tmp_path.stat().st_size != expected:
                 raise IOError("导出文件不完整")
-            # Atomic no-clobber publication even if another application won the name.
-            os.link(tmp_path, target)
-            tmp_path.unlink()
+            # Atomic no-clobber publication via hard link; safely fall back to atomic replace
+            # under _EXPORT_WRITE_LOCK on filesystems without hard-link support (exFAT/FAT32).
+            try:
+                os.link(tmp_path, target)
+                tmp_path.unlink()
+            except FileExistsError:
+                target = allocate_unique_export_path(export_dir, filename)
+                try:
+                    os.link(tmp_path, target)
+                    tmp_path.unlink()
+                except OSError as retry_exc:
+                    if (
+                        retry_exc.errno in _HARDLINK_FALLBACK_ERRNOS
+                        or getattr(retry_exc, "winerror", None) in _WINDOWS_HARDLINK_FALLBACK_WINERRORS
+                    ):
+                        if target.exists():
+                            target = allocate_unique_export_path(export_dir, filename)
+                        os.replace(tmp_path, target)
+                    else:
+                        raise
+            except OSError as exc:
+                if (
+                    exc.errno in _HARDLINK_FALLBACK_ERRNOS
+                    or getattr(exc, "winerror", None) in _WINDOWS_HARDLINK_FALLBACK_WINERRORS
+                ):
+                    if target.exists():
+                        target = allocate_unique_export_path(export_dir, filename)
+                    os.replace(tmp_path, target)
+                else:
+                    raise
             sync_dir(export_dir)
             tmp_path = None
         finally:

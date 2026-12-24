@@ -461,12 +461,16 @@ class LanTransferManager:
         root: Path,
         data_dir: Path,
         project_root: Path | None = None,
+        cache_dir: Path | None = None,
+        local_prefs_path: Path | None = None,
     ) -> None:
         self.store = store
         self.chapters = chapters
         self.root = root
         self.data_dir = data_dir
         self.project_root = project_root or Path(__file__).resolve().parents[1]
+        self.cache_dir = cache_dir
+        self.local_prefs_path = local_prefs_path
         self._lock = threading.RLock()
         self._enabled = False
         self._pair_code = ""
@@ -475,9 +479,98 @@ class LanTransferManager:
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._port = 0
-        self._apk_sha_cache: tuple[float, int, str] | None = None
+        self._apk_sha_cache: tuple[str, float, int, str] | None = None
+        self._custom_apk_path: Path | None = self._load_configured_apk_path()
+
+    def _load_configured_apk_path(self) -> Path | None:
+        env_apk = os.environ.get("LEARNING_LAN_APK_PATH", "").strip()
+        if env_apk:
+            return Path(env_apk).expanduser()
+        if self.local_prefs_path and self.local_prefs_path.is_file():
+            try:
+                from .portable import read_local_prefs
+                prefs = read_local_prefs(self.local_prefs_path)
+                raw = str(prefs.get("lanApkPath") or "").strip()
+                if raw:
+                    return Path(raw).expanduser()
+            except Exception:
+                pass
+        return None
+
+    def set_apk_path(self, raw_path: str | None) -> dict[str, Any]:
+        with self._lock:
+            cleaned = str(raw_path or "").strip()
+            if not cleaned:
+                self._custom_apk_path = None
+                self._apk_sha_cache = None
+                if self.local_prefs_path is not None:
+                    try:
+                        from .portable import write_local_prefs
+                        write_local_prefs({"lanApkPath": ""}, self.local_prefs_path)
+                    except Exception:
+                        pass
+                return self.status()
+
+            candidate = Path(cleaned).expanduser()
+            if not candidate.is_file():
+                raise ValueError(f"指定的 APK 文件不存在：{candidate}")
+            if candidate.suffix.lower() != ".apk":
+                raise ValueError("仅支持指定 .apk 格式的安装包文件")
+            resolved = candidate.resolve()
+            self._custom_apk_path = resolved
+            self._apk_sha_cache = None
+            if self.local_prefs_path is not None:
+                try:
+                    from .portable import write_local_prefs
+                    write_local_prefs({"lanApkPath": str(resolved)}, self.local_prefs_path)
+                except Exception:
+                    pass
+            return self.status()
+
+    def _pick_newest_apk_in_dir(self, directory: Path | None) -> Path | None:
+        if directory is None or not directory.is_dir():
+            return None
+        try:
+            apks = [p for p in directory.iterdir() if p.is_file() and p.suffix.lower() == ".apk"]
+        except OSError:
+            return None
+        if not apks:
+            return None
+        preferred = [
+            p for p in apks
+            if not re.search(r"unsigned|debug", p.name, re.IGNORECASE)
+        ] or apks
+        preferred.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        return preferred[0]
+
+    def _resolve_apk_candidate(self) -> tuple[Path | None, str]:
+        if self._custom_apk_path is not None and self._custom_apk_path.is_file():
+            return self._custom_apk_path, "custom"
+        if self.cache_dir is not None:
+            cached = self._pick_newest_apk_in_dir(self.cache_dir / "apk")
+            if cached is not None:
+                return cached, "cache"
+        data_apk = self._pick_newest_apk_in_dir(self.data_dir / "apk")
+        if data_apk is not None:
+            return data_apk, "data"
+        dev_apk = (
+            self.project_root
+            / "android"
+            / "app"
+            / "build"
+            / "outputs"
+            / "apk"
+            / "release"
+            / "app-release.apk"
+        )
+        if dev_apk.is_file():
+            return dev_apk, "dev-build"
+        return None, ""
 
     def _find_dictionary_path(self) -> Path | None:
+        portable_dict = self.data_dir / "dict" / "ecdict.db"
+        if portable_dict.is_file() and portable_dict.stat().st_size >= 4096:
+            return portable_dict
         primary = self.data_dir / "ecdict.db"
         if primary.is_file() and primary.stat().st_size >= 4096:
             return primary
@@ -487,23 +580,32 @@ class LanTransferManager:
         return None
 
     def _find_latest_apk_info(self) -> dict[str, Any]:
-        apk_dir = self.project_root / "android" / "app" / "build" / "outputs" / "apk" / "release"
-        apk_path = apk_dir / "app-release.apk"
-        if not apk_path.is_file():
+        apk_path, apk_source = self._resolve_apk_candidate()
+        if apk_path is None or not apk_path.is_file():
             return {"available": False}
+        apk_dir = apk_path.parent
         stat = apk_path.stat()
         version_code = 0
         version_name = ""
-        meta_path = apk_dir / "output-metadata.json"
-        if meta_path.is_file():
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                elements = meta.get("elements") or []
-                if elements and isinstance(elements[0], dict):
-                    version_code = int(elements[0].get("versionCode") or 0)
-                    version_name = str(elements[0].get("versionName") or "")
-            except Exception:
-                pass
+        for meta_candidate in (apk_dir / "output-metadata.json", apk_path.with_suffix(".meta.json")):
+            if meta_candidate.is_file():
+                try:
+                    meta = json.loads(meta_candidate.read_text(encoding="utf-8"))
+                    elements = meta.get("elements") or []
+                    if elements and isinstance(elements[0], dict):
+                        version_code = int(elements[0].get("versionCode") or 0)
+                        version_name = str(elements[0].get("versionName") or "")
+                    elif isinstance(meta, dict):
+                        version_code = int(meta.get("versionCode") or 0)
+                        version_name = str(meta.get("versionName") or "")
+                    if version_name or version_code > 0:
+                        break
+                except Exception:
+                    pass
+        if not version_name:
+            m_file = re.search(r"v?(\d+\.\d+\.\d+)", apk_path.name)
+            if m_file:
+                version_name = m_file.group(1)
         if not version_name or version_code <= 0:
             gradle = self.project_root / "android" / "app" / "build.gradle"
             if gradle.is_file():
@@ -516,12 +618,14 @@ class LanTransferManager:
                     version_name = m_name.group(1)
 
         sha256 = ""
+        apk_key = str(apk_path)
         if (
             self._apk_sha_cache
-            and self._apk_sha_cache[0] == stat.st_mtime
-            and self._apk_sha_cache[1] == stat.st_size
+            and self._apk_sha_cache[0] == apk_key
+            and self._apk_sha_cache[1] == stat.st_mtime
+            and self._apk_sha_cache[2] == stat.st_size
         ):
-            sha256 = self._apk_sha_cache[2]
+            sha256 = self._apk_sha_cache[3]
         else:
             h = hashlib.sha256()
             try:
@@ -529,7 +633,7 @@ class LanTransferManager:
                     for chunk in iter(lambda: f.read(STREAM_CHUNK_BYTES), b""):
                         h.update(chunk)
                 sha256 = h.hexdigest()
-                self._apk_sha_cache = (stat.st_mtime, stat.st_size, sha256)
+                self._apk_sha_cache = (apk_key, stat.st_mtime, stat.st_size, sha256)
             except OSError:
                 sha256 = ""
 
@@ -541,7 +645,8 @@ class LanTransferManager:
             "versionCode": version_code,
             "sha256": sha256,
             "updatedAt": int(stat.st_mtime),
-            "path": str(apk_path),
+            "source": apk_source,
+            "path": apk_key,
         }
 
     def _public_apk_info(self) -> dict[str, Any]:
@@ -571,6 +676,7 @@ class LanTransferManager:
             urls = [f"http://{ip}:{self._port}" for ip in ips] if self._enabled and self._port else []
             if self._enabled and self._port and not urls:
                 urls = [f"http://127.0.0.1:{self._port}"]
+            apk_cache_dir = str(self.cache_dir / "apk") if self.cache_dir is not None else ""
             return {
                 "enabled": self._enabled,
                 "pairCode": self._pair_code if self._enabled else "",
@@ -583,6 +689,8 @@ class LanTransferManager:
                 "hasDictionary": dict_path is not None,
                 "dictionaryBytes": dict_path.stat().st_size if dict_path is not None else 0,
                 "latestApk": self._public_apk_info(),
+                "configuredApkPath": str(self._custom_apk_path) if self._custom_apk_path else "",
+                "apkCacheDir": apk_cache_dir,
             }
 
     def enable(self, ttl_seconds: int | None = None, port: int | None = None) -> dict[str, Any]:

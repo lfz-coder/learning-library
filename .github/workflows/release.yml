@@ -1,0 +1,462 @@
+name: Release (Desktop + Portable + Android)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 0.9.3; defaults to package.json version)'
+        required: false
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: 'Build and verify all artifacts without publishing a GitHub Release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Version & Test Suites
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: server/requirements.txt
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Verify single-source version consistency
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            node scripts/bump-version.mjs --check --tag "${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            node scripts/bump-version.mjs --check --tag "v${{ inputs.version }}"
+          else
+            node scripts/bump-version.mjs --check
+          fi
+          VERSION="$(node -p "require('./package.json').version")"
+          VERSION_CODE="$(node -e "import('./scripts/bump-version.mjs').then(m => console.log(m.checkVersionConsistency().versionCode))")"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install Python dependencies
+        run: python3 -m pip install --upgrade pip && python3 -m pip install -r server/requirements.txt
+
+      - name: Frontend TypeScript & Vite build
+        run: npm run build
+
+      - name: Python full test suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Node & cross-platform backup test suite
+        run: npm run test:local-backend
+
+      - name: Rust Tauri unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.platform }})
+    needs: verify
+    fail-fast: false
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - platform: win-x64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+          - platform: macos-arm64
+            os: macos-14
+            rust_target: aarch64-apple-darwin
+          - platform: macos-x64
+            os: macos-13
+            rust_target: x86_64-apple-darwin
+          - platform: linux-x64
+            os: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux Tauri & WebKitGTK system dependencies
+        if: matrix.platform == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build Standard Python Sidecar
+        shell: bash
+        run: |
+          python3 scripts/build-sidecar.py \
+            --platform "${{ matrix.platform }}" \
+            --output dist-sidecar/runtime
+
+      - name: Build Tauri Desktop App & Installers
+        shell: bash
+        env:
+          LEARNING_DESKTOP_BUILD: '1'
+        run: |
+          npx tauri build --target "${{ matrix.rust_target }}"
+
+      - name: Collect Installer Artifacts & Package Standard Portable Bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.verify.outputs.version }}"
+          PLAT="${{ matrix.platform }}"
+          TARGET_DIR="src-tauri/target/${{ matrix.rust_target }}/release"
+          mkdir -p release-assets
+
+          if [[ "${PLAT}" == "win-x64" ]]; then
+            APP_BIN="$(find "${TARGET_DIR}" -maxdepth 1 -name '*.exe' ! -name '*-setup.exe' | head -n 1)"
+            NSIS_EXE="$(find "${TARGET_DIR}/bundle/nsis" -maxdepth 1 -name '*-setup.exe' 2>/dev/null | head -n 1 || true)"
+            if [[ -n "${NSIS_EXE}" ]]; then
+              cp "${NSIS_EXE}" "release-assets/learning-library-v${VER}-win-x64-setup.exe"
+            fi
+          elif [[ "${PLAT}" == macos-* ]]; then
+            APP_BIN="$(find "${TARGET_DIR}/bundle/macos" -maxdepth 1 -name '*.app' | head -n 1)"
+            DMG_FILE="$(find "${TARGET_DIR}/bundle/dmg" -maxdepth 1 -name '*.dmg' 2>/dev/null | head -n 1 || true)"
+            if [[ -n "${DMG_FILE}" ]]; then
+              cp "${DMG_FILE}" "release-assets/learning-library-v${VER}-${PLAT}.dmg"
+            fi
+          else
+            APP_BIN="$(find "${TARGET_DIR}/bundle/appimage" -maxdepth 1 -name '*.AppImage' 2>/dev/null | head -n 1 || true)"
+            if [[ -n "${APP_BIN}" ]]; then
+              cp "${APP_BIN}" "release-assets/learning-library-v${VER}-linux-x64.AppImage"
+            else
+              APP_BIN="${TARGET_DIR}/learning-library-desktop"
+            fi
+            DEB_FILE="$(find "${TARGET_DIR}/bundle/deb" -maxdepth 1 -name '*.deb' 2>/dev/null | head -n 1 || true)"
+            if [[ -n "${DEB_FILE}" ]]; then
+              cp "${DEB_FILE}" "release-assets/learning-library-v${VER}-linux-x64.deb"
+            fi
+          fi
+
+          echo "APP_BIN=${APP_BIN}" >> "$GITHUB_ENV"
+
+          python3 scripts/package-portable.py \
+            --platform "${PLAT}" \
+            --version "${VER}" \
+            --app "${APP_BIN}" \
+            --runtime dist-sidecar/runtime \
+            --output-dir release-assets
+
+      - name: Build Full Offline Sidecar (with Chromium) & Package Full Portable Bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.verify.outputs.version }}"
+          PLAT="${{ matrix.platform }}"
+
+          python3 scripts/build-sidecar.py \
+            --platform "${PLAT}" \
+            --output dist-sidecar/runtime-full \
+            --full
+
+          python3 scripts/package-portable.py \
+            --platform "${PLAT}" \
+            --version "${VER}" \
+            --app "${APP_BIN}" \
+            --runtime dist-sidecar/runtime-full \
+            --output-dir release-assets \
+            --full
+
+      - name: Upload desktop release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-android:
+    name: Build Signed Android APK
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build Android Web Assets & Sync Capacitor
+        env:
+          LEARNING_ANDROID_BUILD: '1'
+        run: |
+          npm run build
+          bash scripts/android-sync.sh
+
+      - name: Prepare Android Release Signing from GitHub Secrets
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SIGN_DIR="${RUNNER_TEMP}/android-signing"
+          mkdir -p "${SIGN_DIR}"
+          chmod 700 "${SIGN_DIR}"
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${SIGN_DIR}/release.keystore"
+            chmod 600 "${SIGN_DIR}/release.keystore"
+            cat > "${SIGN_DIR}/signing.properties" <<EOF
+          storeFile=${SIGN_DIR}/release.keystore
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+            chmod 600 "${SIGN_DIR}/signing.properties"
+            echo "ANDROID_SIGNING_PROPERTIES=${SIGN_DIR}/signing.properties" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Android signing secrets are not configured; Gradle will build an unsigned APK."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Android Unit Tests & Assemble Release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.verify.outputs.version }}"
+          CODE="${{ needs.verify.outputs.version_code }}"
+          cd android
+          ./gradlew testDebugUnitTest
+          ./gradlew assembleRelease \
+            -PandroidVersionName="${VER}" \
+            -PandroidVersionCode="${CODE}"
+          cd ..
+          mkdir -p release-assets-android
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            cp android/app/build/outputs/apk/release/app-release.apk \
+              "release-assets-android/learning-library-v${VER}-android.apk"
+          else
+            cp android/app/build/outputs/apk/release/app-release-unsigned.apk \
+              "release-assets-android/learning-library-v${VER}-android-unsigned.apk"
+          fi
+
+      - name: Clean up temporary Android signing files
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/android-signing"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: release-assets-android/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Unified GitHub Release
+    needs: [verify, build-desktop, build-android]
+    if: ${{ inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-staging
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & Desktop Update Manifest (latest.json)
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_VERSION_CODE: ${{ needs.verify.outputs.version_code }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          staging = Path("release-staging")
+          ver = os.environ["RELEASE_VERSION"]
+          ver_code = int(os.environ["RELEASE_VERSION_CODE"])
+          tag = os.environ["RELEASE_TAG"]
+          repo = os.environ["REPO_SLUG"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          files = sorted(p for p in staging.iterdir() if p.is_file() and p.name not in ("SHA256SUMS.txt", "latest.json"))
+          checksum_lines = []
+          assets_index = {}
+
+          for fp in files:
+              h = hashlib.sha256()
+              with fp.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              digest = h.hexdigest()
+              checksum_lines.append(f"{digest}  {fp.name}")
+              assets_index[fp.name] = {
+                  "filename": fp.name,
+                  "url": f"{base_url}/{fp.name}",
+                  "sizeBytes": fp.stat().st_size,
+                  "sha256": digest,
+              }
+
+          (staging / "SHA256SUMS.txt").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+          def pick(suffix):
+              for name, meta in assets_index.items():
+                  if name.endswith(suffix):
+                      return meta
+              return None
+
+          manifest = {
+              "version": ver,
+              "versionCode": ver_code,
+              "tag": tag,
+              "pub_date": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+              "notes": f"阅格 Koma {tag} 四端协同发版（Windows / macOS / Linux 安装版与便携版 + Android APK）。便携版升级请保留同级 data/ 目录无损覆盖。",
+              "platforms": {
+                  "windows-x86_64": {
+                      "installer": pick("-win-x64-setup.exe"),
+                      "portable": pick("-win-x64-portable.zip"),
+                      "portableFull": pick("-win-x64-portable-full.zip"),
+                  },
+                  "darwin-aarch64": {
+                      "installer": pick("-macos-arm64.dmg"),
+                      "portable": pick("-macos-arm64-portable.zip"),
+                      "portableFull": pick("-macos-arm64-portable-full.zip"),
+                  },
+                  "darwin-x86_64": {
+                      "installer": pick("-macos-x64.dmg"),
+                      "portable": pick("-macos-x64-portable.zip"),
+                      "portableFull": pick("-macos-x64-portable-full.zip"),
+                  },
+                  "linux-x86_64": {
+                      "installer": pick("-linux-x64.AppImage") or pick("-linux-x64.deb"),
+                      "deb": pick("-linux-x64.deb"),
+                      "portable": pick("-linux-x64-portable.tar.gz"),
+                      "portableFull": pick("-linux-x64-portable-full.tar.gz"),
+                  },
+                  "android": {
+                      "apk": pick("-android.apk"),
+                  },
+              },
+          }
+          (staging / "latest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: "阅格 Koma ${{ needs.verify.outputs.tag }}"
+          prerelease: ${{ inputs.prerelease == true }}
+          generate_release_notes: true
+          body: |
+            ## 阅格 Koma ${{ needs.verify.outputs.tag }}
+
+            - **versionCode**: ${{ needs.verify.outputs.version_code }}
+            - **桌面端便携升级提示**：下载对应平台的 `-portable`（标准便携版）或 `-portable-full`（内置 Chromium 全离线版）压缩包，先在应用内点击「安全准备迁移」并退出，**保留原有同级 `data/` 目录**，覆盖程序与 `runtime/` 即可无损升级。
+            - **Android 覆盖升级**：下载 `-android.apk` 直接覆盖安装，本地资料与数据库自动保留。
+            - **完整性校验**：全部产物的 SHA-256 校验和见 `SHA256SUMS.txt`。
+          files: release-staging/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

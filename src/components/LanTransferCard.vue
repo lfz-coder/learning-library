@@ -20,6 +20,7 @@ import { clearDictionaryLookupCache } from '../lib/dictionary'
 import { useToast } from '../composables/useToast'
 import { playUiSound } from '../lib/uiSound'
 import AppIcon from './AppIcon.vue'
+import AppSelect, { type SelectOption } from './AppSelect.vue'
 
 const props = defineProps<{
   sources?: SourceConfig[]
@@ -51,6 +52,9 @@ const feedbackTone = ref<'success' | 'error' | ''>('')
 const selectedMobileSourceId = ref('')
 
 const mobileSources = computed(() => (props.sources || []).filter(s => !s.archivedAt))
+const mobileSourceOptions = computed<Array<SelectOption<string>>>(() =>
+  mobileSources.value.map(s => ({ value: s.id, label: s.name })),
+)
 
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '—'
@@ -396,17 +400,15 @@ onBeforeUnmount(() => {
           <strong>手机 → 电脑</strong>
         </div>
         <div v-if="mobileSources.length" class="lan-push-row">
-          <select
+          <AppSelect
             v-model="selectedMobileSourceId"
-            class="storage-export-input"
+            class="lan-push-select"
             aria-label="选择要上传到电脑的手机资料"
+            placeholder="选择手机资料…"
             :disabled="Boolean(busyAction)"
+            :options="mobileSourceOptions"
             data-testid="lan-push-select"
-          >
-            <option v-for="s in mobileSources" :key="s.id" :value="s.id">
-              {{ s.name }}
-            </option>
-          </select>
+          />
           <button
             type="button"
             class="btn-sm"

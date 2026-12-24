@@ -1,9 +1,9 @@
-"""Export conversion: staged Markdown, assets, the job route and its guards."""
+"""Export conversion: staged Markdown, assets, pure-Python/pandoc export jobs and routes."""
+import base64
 import io
 import json
 import os
 import re
-import sys
 import tempfile
 import unittest
 import zipfile
@@ -13,48 +13,31 @@ from unittest.mock import patch
 from server import convert_formats
 from server.chapters import Chapters
 from server.convert_jobs import ConvertJobService
+from server.doc_converter import ConversionError, DocumentConverter
+from server.exporter import (
+    export_chapter_markdown,
+    export_source_markdown,
+    export_source_zip,
+    materialize_chapter,
+    materialize_source,
+)
 from server.framework_scope import FrameworkSelectionRequired
-from server.exporter import (export_chapter_markdown, export_source_markdown, export_source_zip,
-                             materialize_chapter, materialize_source)
-from server.file_import import FileeConverter
 from server.models import SourceConfig
 from server.task_store import TaskStore
 
-FAKE_CLI = '''#!__PYTHON__
-import json
-import sys
-from pathlib import Path
-
-MODE = "__MODE__"
-args = sys.argv[1:]
-if args[:1] != ["convert"] or "--json" not in args:
-    print("unexpected arguments: " + " ".join(args), file=sys.stderr)
-    sys.exit(9)
-source = Path(args[1])
-target = args[args.index("--to") + 1]
-outdir = Path(args[args.index("-o") + 1])
-outdir.mkdir(parents=True, exist_ok=True)
-for fraction in (0.5, 1.0):
-    print(json.dumps({"event": "progress", "source": str(source), "fraction": fraction}),
-          file=sys.stderr)
-    sys.stderr.flush()
-if MODE == "failed":
-    print(json.dumps({"converted": 0, "failed": 1, "files": [
-        {"source": str(source), "state": "failed", "outputs": [], "error": "转换引擎不可用"}]}))
-    sys.exit(1)
-out = outdir / (source.stem + "." + target)
-if target == "html":
-    out.write_text('<html><body><img src="file://' + str(source.parent / "assets" / "curve.png")
-                   + '"><p>正文</p></body></html>', encoding="utf-8")
-else:
-    out.write_bytes(b"converted:" + target.encode())
-print(json.dumps({"converted": 1, "failed": 0, "files": [
-    {"source": str(source), "state": "done", "outputs": [str(out)]}]}))
-'''
+# Valid 1x1 PNG so python-docx / ebooklib / PyMuPDF can embed it cleanly
+_TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
 
 
 def _without_timestamp(text: str) -> str:
     return re.sub(r'exported_at: "[^"]*"', 'exported_at: "X"', text)
+
+
+class _FailingConverter:
+    def convert_to_files(self, source: Path, target: str, outdir: Path, *, on_progress=None):
+        raise ConversionError("转换引擎不可用")
 
 
 class ExportConvertTests(unittest.TestCase):
@@ -67,17 +50,8 @@ class ExportConvertTests(unittest.TestCase):
         self.chapters = Chapters(self.store, self.content)
         self._plain_source()
         self._rich_source()
-        self.cli = self.root / "fake-filee"
-        self.write_cli("ok")
-        env = patch.dict(os.environ, {"FILEE_CLI": str(self.cli)})
-        env.start()
-        self.addCleanup(env.stop)
         convert_formats.reset_cache()
         self.addCleanup(convert_formats.reset_cache)
-
-    def write_cli(self, mode: str) -> None:
-        self.cli.write_text(FAKE_CLI.replace("__PYTHON__", sys.executable).replace("__MODE__", mode))
-        self.cli.chmod(0o755)
 
     def _plain_source(self) -> None:
         self.store.save_source(SourceConfig(id="plain", name="纯文本笔记", kind="book", homepage="",
@@ -98,7 +72,7 @@ class ExportConvertTests(unittest.TestCase):
         folder = self.content / "rich"
         (folder / "pages").mkdir(parents=True)
         (folder / "assets").mkdir(parents=True)
-        (folder / "assets" / "curve.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+        (folder / "assets" / "curve.png").write_bytes(_TINY_PNG)
         (folder / "pages" / "p1.html").write_text(
             '<h1>图章节</h1><figure><img src="/content/rich/assets/curve.png" alt="损失曲线">'
             '<figcaption>训练曲线</figcaption></figure>', encoding="utf-8")
@@ -128,36 +102,44 @@ class ExportConvertTests(unittest.TestCase):
         stem, staged, assets = materialize_chapter(self.store, self.chapters, "rich", "p1")
         self.assertEqual(stem, "图章节")
         self.assertEqual(list(assets), ["assets/curve.png"])
-        self.assertEqual(assets["assets/curve.png"], b"\x89PNG\r\n\x1a\nfake")
+        self.assertEqual(assets["assets/curve.png"], _TINY_PNG)
         self.assertIn("![损失曲线](assets/curve.png)", staged)
         self.assertNotIn("/content/rich/assets/curve.png", staged)
 
-    def test_the_job_stages_the_markdown_and_its_assets(self):
-        service = ConvertJobService(converter_class=FileeConverter)
-        job = service.submit_export(self.store, self.chapters, "rich", "p1", "pdf")
-        self.assertEqual(job["kind"], "export")
-        self.assertEqual(job["count"], 1)
-        self.assertEqual(job["target"], "pdf")
-        self.assertTrue(service.join(30))
-        done = service.get(job["id"])
-        self.assertEqual(done["status"], "succeeded")
-        self.assertEqual(done["result"]["filename"], "图章节.pdf")
-        self.assertEqual(done["result"]["contentType"], "application/pdf")
-        self.assertEqual(service.path(job["id"]).read_bytes(), b"converted:pdf")
+    def test_the_job_stages_the_markdown_and_produces_real_pdf_docx_epub_txt(self):
+        service = ConvertJobService(converter_class=DocumentConverter)
+        for fmt, magic in (
+            ("pdf", b"%PDF-"),
+            ("docx", b"PK"),
+            ("epub", b"PK"),
+            ("txt", b""),
+        ):
+            with self.subTest(fmt=fmt):
+                job = service.submit_export(self.store, self.chapters, "rich", "p1", fmt)
+                self.assertEqual(job["kind"], "export")
+                self.assertEqual(job["count"], 1)
+                self.assertEqual(job["target"], fmt)
+                self.assertTrue(service.join(30))
+                done = service.get(job["id"])
+                self.assertEqual(done["status"], "succeeded", done)
+                self.assertEqual(done["result"]["filename"], f"图章节.{fmt}")
+                raw = service.path(job["id"]).read_bytes()
+                self.assertGreater(len(raw), 10)
+                if magic:
+                    self.assertTrue(raw.startswith(magic), f"{fmt} magic mismatch")
 
     def test_html_export_inlines_the_images(self):
-        service = ConvertJobService(converter_class=FileeConverter)
+        service = ConvertJobService(converter_class=DocumentConverter)
         job = service.submit_export(self.store, self.chapters, "rich", "p1", "html")
         self.assertTrue(service.join(30))
         done = service.get(job["id"])
-        self.assertEqual(done["status"], "succeeded")
+        self.assertEqual(done["status"], "succeeded", done)
         html = service.path(job["id"]).read_text(encoding="utf-8")
         self.assertNotIn("file://", html)
         self.assertIn("data:image/png;base64,", html)
 
-    def test_a_failing_cli_fails_the_job_with_a_readable_error(self):
-        self.write_cli("failed")
-        service = ConvertJobService(converter_class=FileeConverter)
+    def test_a_failing_converter_fails_the_job_with_a_readable_error(self):
+        service = ConvertJobService(converter_class=_FailingConverter)
         job = service.submit_export(self.store, self.chapters, "plain", None, "epub")
         self.assertTrue(service.join(30))
         done = service.get(job["id"])
@@ -168,7 +150,7 @@ class ExportConvertTests(unittest.TestCase):
     def test_md_and_zip_never_go_through_the_converter(self):
         for fmt in ("md", "zip"):
             with self.subTest(format=fmt):
-                service = ConvertJobService(converter_class=FileeConverter)
+                service = ConvertJobService(converter_class=DocumentConverter)
                 with self.assertRaisesRegex(ValueError, "不支持的导出格式"):
                     service.submit_export(self.store, self.chapters, "plain", None, fmt)
 
@@ -228,31 +210,27 @@ class ExportConvertTests(unittest.TestCase):
     def test_visual_export_uses_preserved_source_when_framework_is_empty_or_all(self):
         self._preserved_source("preserved-single")
         self._preserved_source("preserved-multi", multi_framework=True)
-        service = ConvertJobService(converter_class=FileeConverter)
+        service = ConvertJobService(converter_class=DocumentConverter)
 
-        # Empty framework without multi-framework conflict uses preserved source.
         job_empty = service.submit_export(self.store, self.chapters, "preserved-single", None, "pdf", visual=True)
         self.assertEqual(job_empty["layoutTrack"], "preserved_source")
         self.assertTrue(service.join(30))
         self.assertEqual(service.path(job_empty["id"]).read_bytes(), b"%PDF-1.4 preserved")
 
-        # Multi-framework preserved source still requires explicit scope when framework is omitted.
         with self.assertRaises(FrameworkSelectionRequired):
             service.submit_export(self.store, self.chapters, "preserved-multi", None, "pdf", visual=True)
 
-        # framework='all' bypasses the guard and keeps the preserved source export track.
         job_all = service.submit_export(
             self.store, self.chapters, "preserved-multi", None, "pdf", visual=True, framework="all")
         self.assertEqual(job_all["layoutTrack"], "preserved_source")
         self.assertTrue(service.join(30))
         self.assertEqual(service.path(job_all["id"]).read_bytes(), b"%PDF-1.4 preserved")
 
-        # Specific framework falls back to semantic Markdown export.
         job_pt = service.submit_export(
             self.store, self.chapters, "preserved-multi", None, "pdf", visual=True, framework="PyTorch")
         self.assertEqual(job_pt["layoutTrack"], "semantic")
         self.assertTrue(service.join(30))
-        self.assertEqual(service.path(job_pt["id"]).read_bytes(), b"converted:pdf")
+        self.assertTrue(service.path(job_pt["id"]).read_bytes().startswith(b"%PDF-"))
 
 
 class _Route:
@@ -281,8 +259,6 @@ class ExportConvertRouteTests(unittest.TestCase):
         cls._env.start()
         from server import import_server
         cls.server = import_server
-        # Another module may already have imported the server, so the module globals can point at
-        # a folder that no longer exists. Give these tests a store and a content root of their own.
         root = Path(cls._tmp.name)
         cls.store = TaskStore(root / "route-tasks.sqlite")
         cls.chapters = Chapters(cls.store, root / "route-content")

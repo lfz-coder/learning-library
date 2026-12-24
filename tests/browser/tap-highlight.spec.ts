@@ -39,6 +39,23 @@ for (const mobile of [true, false]) {
       await page.keyboard.press('Shift+Tab')
       await expect(button).toBeFocused()
       await expect(button).toHaveCSS('outline-style', 'solid')
+
+      if (mobile) {
+        // Touching a child with a non-interactive role inside a button must still press the button,
+        // and touching a non-interactive role container must not receive data-touch-pressed.
+        const pressedTag = await button.evaluate(btn => {
+          const child = document.createElement('span')
+          child.setAttribute('role', 'status')
+          child.textContent = 's'
+          btn.appendChild(child)
+          child.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerType: 'touch' }))
+          const ok = btn.hasAttribute('data-touch-pressed') && !child.hasAttribute('data-touch-pressed')
+          child.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, pointerType: 'touch' }))
+          child.remove()
+          return ok
+        })
+        expect(pressedTag).toBe(true)
+      }
     })
   })
 }

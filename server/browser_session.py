@@ -4,16 +4,18 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Callable
+from typing import Any, Callable, Mapping
 
 from .browser_page import BrowserPage
 from .import_control import BrowserSessionError, cancellable
 from .page_content import PageAccessError, PageResponseError, validate_resource
+from .runtime_tools import local_chromium_cache_dir, resolve_bundled_chromium
 
 try:
     from playwright.async_api import Error as PlaywrightError, async_playwright
@@ -31,32 +33,150 @@ class BrowserSession:
     _dependency_lock = threading.Lock()
     _executable: Path | None = None
     _channel: str | None = None
+    _source: str = ""
 
     @staticmethod
-    def _find_system_chrome() -> Path | None:
-        override = os.getenv("LEARNING_LIBRARY_BROWSER_CHANNEL", "").strip().lower()
+    def _find_system_browser(
+        *,
+        platform_name: str | None = None,
+        env: Mapping[str, str] | None = None,
+        home_dir: Path | None = None,
+    ) -> tuple[Path, str | None] | None:
+        env_map = env if env is not None else os.environ
+        plat = platform_name or sys.platform
+        home = home_dir or Path.home()
+        override = (env_map.get("LEARNING_LIBRARY_BROWSER_CHANNEL") or "").strip().lower()
         if override == "chromium":
             return None
-        candidates: list[Path] = []
-        if sys.platform == "darwin":
-            candidates.extend([
-                Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-                Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            ])
-        elif sys.platform.startswith("linux"):
-            for name in ("google-chrome", "google-chrome-stable"):
-                found = shutil.which(name)
+
+        candidates: list[tuple[Path, str | None]] = []
+        if plat == "darwin":
+            mac_entries = [
+                (Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), "chrome"),
+                (home / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "chrome"),
+                (Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"), "msedge"),
+                (home / "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "msedge"),
+                (Path("/Applications/Chromium.app/Contents/MacOS/Chromium"), None),
+                (home / "Applications/Chromium.app/Contents/MacOS/Chromium", None),
+            ]
+            candidates.extend(mac_entries)
+        elif plat.startswith("linux"):
+            path_val = env_map.get("PATH") if env is not None else None
+            for name, channel in (
+                ("google-chrome", "chrome"),
+                ("google-chrome-stable", "chrome"),
+                ("microsoft-edge", "msedge"),
+                ("microsoft-edge-stable", "msedge"),
+                ("chromium", None),
+                ("chromium-browser", None),
+            ):
+                found = shutil.which(name, path=path_val)
                 if found:
-                    candidates.append(Path(found))
-        elif sys.platform == "win32":
+                    candidates.append((Path(found), channel))
+        elif plat in ("win32", "nt"):
+            win_bases: list[Path] = []
             for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
-                base = os.getenv(env_key)
+                base = (env_map.get(env_key) or "").strip()
                 if base:
-                    candidates.append(Path(base) / "Google/Chrome/Application/chrome.exe")
-        for path in candidates:
-            if path.is_file() and os.access(path, os.X_OK):
-                return path
+                    win_bases.append(Path(base))
+            for base in win_bases:
+                candidates.append((base / "Google" / "Chrome" / "Application" / "chrome.exe", "chrome"))
+            for base in win_bases:
+                candidates.append((base / "Microsoft" / "Edge" / "Application" / "msedge.exe", "msedge"))
+
+        if override in ("chrome", "msedge"):
+            candidates = [item for item in candidates if item[1] == override]
+
+        for path, channel in candidates:
+            if path.is_file() and (plat in ("win32", "nt") or os.access(path, os.X_OK)):
+                return path, channel
         return None
+
+    @classmethod
+    def _find_system_chrome(cls) -> Path | None:
+        found = cls._find_system_browser()
+        return found[0] if found is not None else None
+
+    @classmethod
+    def browser_status(
+        cls,
+        *,
+        platform_name: str | None = None,
+        env: Mapping[str, str] | None = None,
+        home_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Report detected browser binary/channel without launching a browser."""
+        env_map = env if env is not None else os.environ
+        plat = platform_name or sys.platform
+        cache_dir = local_chromium_cache_dir(env=env_map, platform_name=plat)
+        bundled = resolve_bundled_chromium(env=env_map, platform_name=plat)
+        if bundled is not None:
+            return {
+                "available": True,
+                "source": "bundled",
+                "channel": None,
+                "executable": str(bundled),
+                "cacheDir": str(cache_dir),
+                "canInstallOnDemand": sync_playwright is not None,
+            }
+        system = cls._find_system_browser(platform_name=plat, env=env_map, home_dir=home_dir)
+        if system is not None:
+            return {
+                "available": True,
+                "source": "system",
+                "channel": system[1],
+                "executable": str(system[0]),
+                "cacheDir": str(cache_dir),
+                "canInstallOnDemand": sync_playwright is not None,
+            }
+        return {
+            "available": False,
+            "source": "none",
+            "channel": None,
+            "executable": None,
+            "cacheDir": str(cache_dir),
+            "canInstallOnDemand": sync_playwright is not None,
+            "installHint": "未检测到系统 Chrome / Edge 或内置 Chromium，可一键下载 Playwright Chromium 到本机缓存目录。",
+        }
+
+    @classmethod
+    def install_chromium_to_cache(
+        cls,
+        *,
+        env: Mapping[str, str] | None = None,
+        timeout: float = 600.0,
+    ) -> dict[str, Any]:
+        """Trigger on-demand Playwright Chromium download into the OS local cache directory."""
+        if sync_playwright is None:
+            raise BrowserSessionError("缺少 Playwright 运行时，无法下载 Chromium")
+        env_map = dict(os.environ if env is None else env)
+        cache_dir = local_chromium_cache_dir(env=env_map)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        env_map["PLAYWRIGHT_BROWSERS_PATH"] = str(cache_dir)
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "playwright", "install", "chromium"],
+                env=env_map,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise BrowserSessionError(f"下载 Chromium 失败：{exc}") from exc
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()[-300:]
+            raise BrowserSessionError(f"下载 Chromium 失败（退出码 {proc.returncode}）：{detail}")
+        resolved = resolve_bundled_chromium(env=env_map)
+        with cls._dependency_lock:
+            cls._executable = resolved
+            cls._channel = None
+            cls._source = "cached" if resolved else ""
+        return {
+            "ok": resolved is not None,
+            "cacheDir": str(cache_dir),
+            "executable": str(resolved) if resolved else None,
+        }
 
     def __init__(self, profile: str, timeout: int, cancel_event, on_status: Callable[[str, str], None],
                  headless: bool | None = None, *, proxy: str = "", interactive: bool = True,
@@ -83,17 +203,38 @@ class BrowserSession:
             return "浏览器导入需要 Playwright，请运行 python3 -m pip install -r server/requirements.txt"
         try:
             with cls._dependency_lock:
-                chrome = cls._find_system_chrome()
-                if chrome is not None:
-                    cls._executable = chrome
-                    cls._channel = "chrome"
+                # 1. Explicit LEARNING_CHROMIUM_PATH, Full-package bundled Chromium, or local cache
+                bundled = resolve_bundled_chromium()
+                if bundled is not None:
+                    cls._executable = bundled
+                    cls._channel = None
+                    cls._source = "bundled"
                     return None
+                # 2. System Chrome / Edge / Chromium (goes through _find_system_chrome for compatibility)
+                sys_path = cls._find_system_chrome()
+                if sys_path is not None:
+                    detected = cls._find_system_browser()
+                    if detected is not None and detected[0] == sys_path:
+                        cls._executable, cls._channel = detected
+                    else:
+                        low_name = sys_path.name.lower()
+                        cls._executable = sys_path
+                        cls._channel = "msedge" if "edge" in low_name else "chrome"
+                    cls._source = "system"
+                    return None
+                # 3. Default Playwright-managed Chromium
                 if cls._executable is None or not cls._executable.is_file():
                     with sync_playwright() as playwright:
                         cls._executable = Path(playwright.chromium.executable_path)
                         cls._channel = None
-                if not cls._executable.is_file() or not os.access(cls._executable, os.X_OK):
-                    return "浏览器导入需要安装 Google Chrome 或运行 python3 -m playwright install chromium"
+                        cls._source = "playwright"
+                if not cls._executable.is_file() or (os.name != "nt" and not os.access(cls._executable, os.X_OK)):
+                    cache_dir = local_chromium_cache_dir()
+                    return (
+                        "未检测到系统 Chrome / Edge 或内置 Chromium。"
+                        f"请安装 Google Chrome / Microsoft Edge，或按需下载 Chromium 至本机缓存目录（{cache_dir}）："
+                        "PLAYWRIGHT_BROWSERS_PATH=<cacheDir> python3 -m playwright install chromium"
+                    )
         except Exception as exc:
             return f"浏览器运行环境不可用：{exc}"
         return None
@@ -124,18 +265,26 @@ class BrowserSession:
         # Chromium's size hint is not a hard limit. Keep its duplicate HTTP cache
         # out of persistent profiles while preserving cookies and site storage.
         self._cache = TemporaryDirectory(prefix="learning-http-", ignore_cleanup_errors=True)
-        channel = self._channel or ("chromium" if self.headless else None)
-        self._context = await self._playwright.chromium.launch_persistent_context(
-            str(self.profile), headless=self.headless, viewport={"width": 1440, "height": 960},
-            channel=channel,
-            proxy={"server": self.proxy} if self.proxy else None, accept_downloads=False,
-            args=[
+        channel = self._channel or ("chromium" if (self.headless and self._source != "bundled") else None)
+        launch_kwargs: dict[str, Any] = {
+            "headless": self.headless,
+            "viewport": {"width": 1440, "height": 960},
+            "proxy": {"server": self.proxy} if self.proxy else None,
+            "accept_downloads": False,
+            "args": [
                 f"--disk-cache-dir={self._cache.name}",
                 f"--disk-cache-size={self.DISK_CACHE_BYTES}",
                 "--mute-audio",
                 "--autoplay-policy=document-user-activation-required",
             ],
-            timeout=max(self.timeout, 15) * 1000,
+            "timeout": max(self.timeout, 15) * 1000,
+        }
+        if channel:
+            launch_kwargs["channel"] = channel
+        elif self._executable is not None and self._executable.is_file():
+            launch_kwargs["executable_path"] = str(self._executable)
+        self._context = await self._playwright.chromium.launch_persistent_context(
+            str(self.profile), **launch_kwargs,
         )
         page = self._context.pages[0] if self._context.pages else await self._context.new_page()
         page.set_default_timeout(self.timeout * 1000)

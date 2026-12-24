@@ -28,6 +28,7 @@ from .direct_session import _tls_context
 from .fetching import browser_profile
 from .import_control import BrowserSessionError, ImportInterrupted
 from .models import ImportProgress, SourceConfig
+from .runtime_tools import resolve_ffmpeg
 from .snapshot_files import identifier, publish, publish_file
 from .snapshots import PageSnapshots
 from .subtitles import cues_to_vtt, parse_bilibili_subtitle_json
@@ -93,8 +94,15 @@ _QUALITY_ALIASES: dict[str, int] = {
 }
 
 
+def ffmpeg_executable() -> str | None:
+    resolved = resolve_ffmpeg()
+    if resolved is not None:
+        return str(resolved)
+    return shutil.which("ffmpeg")
+
+
 def has_ffmpeg() -> bool:
-    return shutil.which("ffmpeg") is not None
+    return ffmpeg_executable() is not None
 
 
 def _extract_video_poster_ffmpeg(
@@ -109,7 +117,7 @@ def _extract_video_poster_ffmpeg(
     Tries 1s first (to avoid pure-black fade-in frames) and falls back to 0s for short clips.
     Returns True if a non-empty JPEG was written to ``dest_jpg``.
     """
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = ffmpeg_executable()
     if not ffmpeg or not video_path.is_file():
         return False
 
@@ -1062,7 +1070,8 @@ def _read_chromium_bilibili_cookies(db_path: Path, now: float) -> dict[str, str]
         return {}
     conn: sqlite3.Connection | None = None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        from .portable import sqlite_readonly_uri
+        conn = sqlite3.connect(sqlite_readonly_uri(db_path), uri=True, timeout=0.5)
         rows = conn.execute(
             "SELECT name, value, expires_utc FROM cookies "
             "WHERE host_key = 'bilibili.com' OR host_key = '.bilibili.com' OR host_key LIKE '%.bilibili.com'"
@@ -1285,7 +1294,7 @@ def _mux_video_audio(
     cancel_event: threading.Event | None = None,
     timeout: float = 300.0,
 ) -> bool:
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = ffmpeg_executable()
     if not ffmpeg:
         return False
     proc = subprocess.Popen(
@@ -2022,7 +2031,8 @@ class BilibiliVideoImporter:
                     record = snapshots.record(idx, item.url, item)
                     encoded_body = body_html.encode("utf-8")
                     body_checksum = hashlib.sha256(encoded_body).hexdigest()
-                    archive_file = self.folder / f"versions/{record['id']}/{body_checksum}.html"
+                    from .portable import short_version_hash
+                    archive_file = self.folder / f"versions/{record['id']}/{short_version_hash(body_checksum)}.html"
                     archive_existed = archive_file.is_file()
                     snap_file_before = self.folder / record["local_path"]
                     snap_existed = snap_file_before.is_file()

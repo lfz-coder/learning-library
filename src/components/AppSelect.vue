@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T extends string | number | boolean | null | undefined">
-import { computed, nextTick, ref, useSlots, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useSlots, watch } from 'vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import AppIcon from './AppIcon.vue'
 
@@ -35,6 +35,7 @@ const emit = defineEmits<{
 }>()
 
 const slots = useSlots()
+const listboxId = `app-select-list-${useId()}`
 const rootRef = ref<HTMLElement>()
 const triggerRef = ref<HTMLButtonElement>()
 const listRef = ref<HTMLElement>()
@@ -44,16 +45,65 @@ const hoveredIndex = ref(-1)
 const magnet = ref({ top: 0, height: 0, visible: false, instant: true })
 const triggerWidth = ref(136)
 const portalTarget = ref<HTMLElement | string>('body')
+const isMobile = ref(false)
+
+let mediaQuery: MediaQueryList | null = null
+
+function updateIsMobile() {
+  if (typeof window === 'undefined') return
+  isMobile.value = window.matchMedia('(max-width: 768px)').matches
+}
+
+function onWindowKeydown(event: KeyboardEvent) {
+  if (!open.value || !isMobile.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    void onOpenChange(false)
+    triggerRef.value?.focus()
+  }
+}
+
+onMounted(() => {
+  if (typeof window === 'undefined') return
+  mediaQuery = window.matchMedia('(max-width: 768px)')
+  isMobile.value = mediaQuery.matches
+  mediaQuery.addEventListener('change', updateIsMobile)
+  window.addEventListener('keydown', onWindowKeydown, true)
+})
+
+onBeforeUnmount(() => {
+  mediaQuery?.removeEventListener('change', updateIsMobile)
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', onWindowKeydown, true)
+  }
+})
 
 const selectedIndex = computed(() => props.options.findIndex(o => o.value === props.modelValue))
 const selectedOption = computed(() => (selectedIndex.value >= 0 ? props.options[selectedIndex.value] : null))
 const hoveredOption = computed(() => (hoveredIndex.value >= 0 ? (props.options[hoveredIndex.value] ?? null) : null))
 const hasPreviewSlot = computed(() => !!slots.preview)
+const activeOptionId = computed(() =>
+  open.value && activeIndex.value >= 0 && activeIndex.value < props.options.length
+    ? `${listboxId}-opt-${activeIndex.value}`
+    : undefined,
+)
 
 const menuStyle = computed<Record<string, string>>(() => ({
   minWidth: `${Math.round(Math.max(triggerWidth.value, 136))}px`,
   maxWidth: 'min(360px, calc(100vw - 20px))',
 }))
+
+function firstEnabledIndex(): number {
+  return props.options.findIndex(o => !o.disabled)
+}
+
+function lastEnabledIndex(): number {
+  for (let i = props.options.length - 1; i >= 0; i--) {
+    if (!props.options[i]?.disabled) return i
+  }
+  return -1
+}
 
 function syncTriggerMetrics() {
   const el = triggerRef.value
@@ -64,6 +114,7 @@ function syncTriggerMetrics() {
 }
 
 function moveMagnet(index: number, instant = false) {
+  if (isMobile.value) return
   const list = listRef.value
   if (!list || index < 0 || index >= props.options.length) {
     magnet.value = { ...magnet.value, visible: false }
@@ -89,20 +140,34 @@ async function onOpenChange(next: boolean) {
   open.value = next
   if (next) {
     syncTriggerMetrics()
-    activeIndex.value = selectedIndex.value >= 0 ? selectedIndex.value : 0
-    hoveredIndex.value = activeIndex.value
-    emit('hover-option', props.options[activeIndex.value] ?? null)
+    const initial = selectedIndex.value >= 0 && !props.options[selectedIndex.value]?.disabled
+      ? selectedIndex.value
+      : Math.max(0, firstEnabledIndex())
+    activeIndex.value = initial
+    hoveredIndex.value = initial
+    emit('hover-option', props.options[initial] ?? null)
     await nextTick()
-    scrollOptionIntoView(activeIndex.value)
-    moveMagnet(activeIndex.value, true)
-    requestAnimationFrame(() => {
-      magnet.value = { ...magnet.value, instant: false }
-    })
+    scrollOptionIntoView(initial)
+    if (!isMobile.value) {
+      moveMagnet(initial, true)
+      requestAnimationFrame(() => {
+        magnet.value = { ...magnet.value, instant: false }
+      })
+    }
   } else {
     hoveredIndex.value = -1
     emit('hover-option', null)
     magnet.value = { ...magnet.value, visible: false, instant: true }
   }
+}
+
+function toggleMobileSheet() {
+  void onOpenChange(!open.value)
+}
+
+function closeSheet() {
+  void onOpenChange(false)
+  triggerRef.value?.focus()
 }
 
 function selectOption(opt: SelectOption<T>) {
@@ -130,18 +195,25 @@ function onListLeave() {
   }
 }
 
+function moveToIndex(target: number) {
+  if (target < 0 || target >= props.options.length || props.options[target]?.disabled) return
+  activeIndex.value = target
+  hoveredIndex.value = target
+  emit('hover-option', props.options[target] ?? null)
+  moveMagnet(target, false)
+  scrollOptionIntoView(target)
+}
+
 function moveStep(delta: number) {
   if (!props.options.length) return
   let next = activeIndex.value
   for (let i = 0; i < props.options.length; i++) {
     next = (next + delta + props.options.length) % props.options.length
-    if (!props.options[next]?.disabled) break
+    if (!props.options[next]?.disabled) {
+      moveToIndex(next)
+      return
+    }
   }
-  activeIndex.value = next
-  hoveredIndex.value = next
-  emit('hover-option', props.options[next] ?? null)
-  moveMagnet(next, false)
-  scrollOptionIntoView(next)
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -166,19 +238,10 @@ function onKeydown(event: KeyboardEvent) {
     moveStep(-1)
   } else if (event.key === 'Home') {
     event.preventDefault()
-    activeIndex.value = 0
-    hoveredIndex.value = 0
-    emit('hover-option', props.options[0] ?? null)
-    moveMagnet(0, false)
-    scrollOptionIntoView(0)
+    moveToIndex(firstEnabledIndex())
   } else if (event.key === 'End') {
     event.preventDefault()
-    const last = props.options.length - 1
-    activeIndex.value = last
-    hoveredIndex.value = last
-    emit('hover-option', props.options[last] ?? null)
-    moveMagnet(last, false)
-    scrollOptionIntoView(last)
+    moveToIndex(lastEnabledIndex())
   } else if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()
     const opt = props.options[activeIndex.value]
@@ -191,15 +254,22 @@ function onKeydown(event: KeyboardEvent) {
 watch(
   () => props.options,
   () => {
-    if (open.value) {
+    if (open.value && !isMobile.value) {
       void nextTick(() => moveMagnet(activeIndex.value, true))
     }
   },
 )
+
+watch(isMobile, () => {
+  if (open.value) {
+    void onOpenChange(false)
+  }
+})
 </script>
 <template>
   <div ref="rootRef" class="app-select" :class="{ open, 'is-sm': size === 'sm', 'is-disabled': disabled }">
-    <PopoverRoot :open="open" @update:open="onOpenChange">
+    <!-- Desktop: Reka UI Popover with collision flipping & magnetic highlight -->
+    <PopoverRoot v-if="!isMobile" :open="open" @update:open="onOpenChange">
       <PopoverTrigger as-child>
         <button
           ref="triggerRef"
@@ -208,6 +278,8 @@ watch(
           class="app-select-trigger"
           :aria-label="ariaLabel"
           :aria-expanded="open"
+          :aria-controls="open ? listboxId : undefined"
+          :aria-activedescendant="activeOptionId"
           aria-haspopup="listbox"
           :disabled="disabled"
           @keydown="onKeydown"
@@ -236,6 +308,7 @@ watch(
           </div>
 
           <div
+            :id="listboxId"
             role="listbox"
             class="app-select-menu visible"
             :aria-label="ariaLabel"
@@ -254,6 +327,7 @@ watch(
               />
               <button
                 v-for="(opt, idx) in options"
+                :id="`${listboxId}-opt-${idx}`"
                 :key="String(opt.value) + '-' + idx"
                 type="button"
                 role="option"
@@ -282,5 +356,98 @@ watch(
         </PopoverContent>
       </PopoverPortal>
     </PopoverRoot>
+
+    <!-- Mobile / Android: Touch-friendly bottom sheet -->
+    <template v-else>
+      <button
+        ref="triggerRef"
+        type="button"
+        role="combobox"
+        class="app-select-trigger"
+        :aria-label="ariaLabel"
+        :aria-expanded="open"
+        :aria-controls="open ? listboxId : undefined"
+        :aria-activedescendant="activeOptionId"
+        aria-haspopup="listbox"
+        :disabled="disabled"
+        @click="toggleMobileSheet"
+        @keydown="onKeydown"
+      >
+        <span class="app-select-value" :class="{ placeholder: !selectedOption }">
+          {{ selectedOption ? selectedOption.label : placeholder }}
+        </span>
+        <AppIcon name="chevron-down" :size="14" class="app-select-chevron" />
+      </button>
+
+      <Teleport :to="portalTarget">
+        <Transition name="app-select-sheet">
+          <div
+            v-if="open"
+            class="app-select-sheet-backdrop app-select-popover"
+            data-testid="app-select-sheet-backdrop"
+            @click.self="closeSheet"
+          >
+            <div
+              class="app-select-sheet"
+              role="dialog"
+              aria-modal="true"
+              :aria-label="ariaLabel || placeholder"
+              data-testid="app-select-sheet"
+              @keydown="onKeydown"
+            >
+              <div class="app-select-sheet-handle-wrap" aria-hidden="true">
+                <span class="app-select-sheet-handle" />
+              </div>
+              <div class="app-select-sheet-head">
+                <span class="app-select-sheet-title">{{ ariaLabel || placeholder }}</span>
+                <button
+                  type="button"
+                  class="app-select-sheet-close"
+                  aria-label="关闭选择"
+                  @click="closeSheet"
+                >
+                  <AppIcon name="close" :size="16" />
+                </button>
+              </div>
+              <div
+                ref="listRef"
+                :id="listboxId"
+                role="listbox"
+                class="app-select-sheet-list"
+                :aria-label="ariaLabel || placeholder"
+              >
+                <button
+                  v-for="(opt, idx) in options"
+                  :id="`${listboxId}-opt-${idx}`"
+                  :key="String(opt.value) + '-' + idx"
+                  type="button"
+                  role="option"
+                  class="app-select-sheet-option"
+                  :data-index="idx"
+                  :class="{ selected: opt.value === modelValue, active: idx === activeIndex }"
+                  :aria-selected="opt.value === modelValue"
+                  :disabled="opt.disabled"
+                  :style="opt.depth ? { paddingLeft: `${16 + opt.depth * 14}px` } : undefined"
+                  @click="selectOption(opt)"
+                >
+                  <span class="app-select-option-body">
+                    <span
+                      class="app-select-option-label"
+                      :style="opt.previewFont ? { fontFamily: opt.previewFont } : undefined"
+                    >
+                      {{ opt.label }}
+                    </span>
+                    <span v-if="opt.description" class="app-select-option-desc">{{ opt.description }}</span>
+                  </span>
+                  <span v-if="opt.value === modelValue" class="app-select-sheet-check-wrap" aria-hidden="true">
+                    <AppIcon name="check" :size="15" class="app-select-check" />
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </Transition>
+      </Teleport>
+    </template>
   </div>
 </template>

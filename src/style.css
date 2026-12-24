@@ -7545,22 +7545,40 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   min-height: 36px;
   background: var(--bg-elevated);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-control, 10px);
   color: var(--ink-strong);
   font-size: 13.5px;
   font-weight: 400;
   text-align: left;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.18s ease,
+    background-color 0.16s ease,
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .app-select.is-sm .app-select-trigger {
-  min-height: 30px;
-  padding: 4px 8px 4px 10px;
+  min-height: 32px;
+  padding: 4px 9px 4px 11px;
   font-size: 12.5px;
-  border-radius: 7px;
+  border-radius: 9px;
 }
 .app-select-trigger:hover:not(:disabled) {
   border-color: var(--line-strong);
-  background: var(--bg-elevated);
+  background: color-mix(in srgb, var(--bg-elevated) 92%, var(--surface-hover));
+}
+.app-select-trigger:active:not(:disabled),
+.app-select-trigger[data-touch-pressed]:not(:disabled) {
+  transform: scale(0.985);
+  background: var(--surface-hover);
+}
+.app-select.is-disabled .app-select-trigger,
+.app-select-trigger:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
 }
 .app-select.open .app-select-trigger,
 .app-select-trigger:focus-visible {
@@ -7786,12 +7804,16 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   gap: 10px;
   padding: 7px 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   color: var(--ink);
   font-size: 13.5px;
   font-weight: 400;
   text-align: left;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
   transition: color 0.14s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .app-select-option:hover:not(:disabled),
@@ -7800,8 +7822,13 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   border-color: transparent;
   color: var(--ink-strong);
 }
-.app-select-option:active:not(:disabled) {
-  transform: scale(0.988);
+.app-select-option:active:not(:disabled),
+.app-select-option[data-touch-pressed]:not(:disabled) {
+  transform: scale(0.985);
+}
+.app-select-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .app-select-option.selected {
   color: var(--accent);
@@ -12336,14 +12363,10 @@ aside.dict-card {
 }
 
 .review-select {
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--bg-elevated);
-  color: var(--ink);
-  font-size: 12.5px;
-  max-width: 180px;
+  width: auto;
+  min-width: 128px;
+  max-width: 196px;
+  flex: 0 1 168px;
 }
 
 .review-export-group {
@@ -14932,7 +14955,8 @@ aside.dict-card {
   align-items: center;
 }
 
-.lan-push-row select {
+.lan-push-row select,
+.lan-push-row .app-select {
   flex: 1 1 180px;
   min-width: 0;
 }
@@ -17152,6 +17176,230 @@ body {
   border: 0;
   padding: 0;
   outline: none;
+  transform-origin: var(--reka-popover-content-transform-origin, top center);
+}
+
+.app-select-popover[data-side="top"] {
+  align-items: flex-end;
+}
+
+.app-select-popover[data-state="open"] > .app-select-menu {
+  animation: app-select-pop-in 210ms cubic-bezier(0.22, 1.15, 0.36, 1) both;
+}
+
+.app-select-popover[data-state="closed"] > .app-select-menu {
+  animation: app-select-pop-out 135ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.app-select-popover[data-side="top"] > .app-select-menu {
+  transform-origin: bottom center;
+}
+
+@keyframes app-select-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes app-select-pop-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.97);
+  }
+}
+
+/* Mobile / Android Bottom Sheet for AppSelect */
+.app-select-sheet-backdrop.app-select-popover {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 10000;
+  display: flex !important;
+  align-items: flex-end;
+  justify-content: center;
+  background: var(--backdrop, rgba(0, 0, 0, 0.42));
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app-select-sheet {
+  width: 100%;
+  max-width: 520px;
+  max-height: min(74dvh, 520px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px 20px 0 0;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  background: var(--bg-elevated);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  outline: none;
+}
+
+.app-select-sheet-handle-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 4px;
+  flex: none;
+}
+
+.app-select-sheet-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line-strong) 45%, transparent);
+}
+
+.app-select-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  flex: none;
+}
+
+.app-select-sheet-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-select-sheet-close {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  flex: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.14s ease;
+}
+
+.app-select-sheet-close:active,
+.app-select-sheet-close[data-touch-pressed] {
+  background: var(--surface-hover);
+  color: var(--ink-strong);
+  transform: scale(0.94);
+}
+
+.app-select-sheet-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.app-select-sheet-option {
+  width: 100%;
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14.5px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.app-select-sheet-option:active:not(:disabled),
+.app-select-sheet-option[data-touch-pressed]:not(:disabled) {
+  background: var(--surface-hover);
+  transform: scale(0.988);
+}
+
+.app-select-sheet-option.selected {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.app-select-sheet-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.app-select-sheet-check-wrap {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  flex: none;
+}
+
+.app-select-sheet-enter-active,
+.app-select-sheet-leave-active {
+  transition: opacity 210ms ease;
+}
+
+.app-select-sheet-enter-active .app-select-sheet,
+.app-select-sheet-leave-active .app-select-sheet {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-select-sheet-enter-from,
+.app-select-sheet-leave-to {
+  opacity: 0;
+}
+
+.app-select-sheet-enter-from .app-select-sheet,
+.app-select-sheet-leave-to .app-select-sheet {
+  transform: translateY(100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-select-popover[data-state="open"] > .app-select-menu,
+  .app-select-popover[data-state="closed"] > .app-select-menu {
+    animation: none;
+  }
+  .app-select-sheet-enter-active,
+  .app-select-sheet-leave-active,
+  .app-select-sheet-enter-active .app-select-sheet,
+  .app-select-sheet-leave-active .app-select-sheet {
+    transition: none;
+  }
 }
 
 .app-select-menu.action-menu-popover {

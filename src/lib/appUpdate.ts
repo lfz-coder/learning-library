@@ -3,8 +3,8 @@ import { normalizeLanBaseUrl, normalizePairCode, type LanApkMeta } from './lanTr
 
 export const BUNDLED_APP_INFO = {
   applicationId: 'com.lfzcoder.learninglibrary',
-  versionName: '0.9.3',
-  versionCode: 25,
+  versionName: '1.0.0',
+  versionCode: 26,
   canRequestPackageInstalls: false,
 }
 
@@ -18,6 +18,8 @@ export interface InstalledAppInfo {
   canRequestPackageInstalls: boolean
 }
 
+export type DesktopPlatform = 'win-x64' | 'macos-arm64' | 'macos-x64' | 'linux-x64'
+
 export interface UpdateCandidate {
   source: 'github' | 'lan'
   versionName: string
@@ -29,6 +31,9 @@ export interface UpdateCandidate {
   releaseNotes: string
   publishedAt?: string
   filename: string
+  releasePageUrl?: string
+  assetKind?: 'apk' | 'desktop-installer' | 'desktop-portable' | 'release-page'
+  upgradeGuidance?: string
 }
 
 export interface UpdateCheckResult {
@@ -58,6 +63,7 @@ export interface GithubReleasePayload {
   tag_name?: string
   name?: string
   body?: string
+  html_url?: string
   published_at?: string
   assets?: GithubReleaseAsset[]
 }
@@ -141,6 +147,136 @@ export function isNewerRelease(
   return false
 }
 
+export function detectDesktopPlatform(
+  userAgent?: string,
+  platformStr?: string,
+): DesktopPlatform {
+  const ua = (userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')).toLowerCase()
+  const plat = (platformStr ?? (typeof navigator !== 'undefined' ? navigator.platform : '')).toLowerCase()
+  const combined = `${ua} ${plat}`
+  if (/win|windows/.test(combined)) return 'win-x64'
+  if (/mac|darwin/.test(combined)) {
+    // Apple Silicon browsers typically report arm64/aarch64 or Apple GPU; default to macos-arm64 on modern macOS
+    if (/x86_64|intel/.test(combined) && !/arm64|aarch64/.test(combined)) {
+      return 'macos-x64'
+    }
+    return 'macos-arm64'
+  }
+  return 'linux-x64'
+}
+
+export function buildDesktopUpgradeGuidance(storageMode?: string | null): string {
+  if (storageMode === 'portable') {
+    return '便携模式无损升级：下载新版便携压缩包后，请先点击上方「安全准备迁移」并完全退出应用；保留同级 data/ 目录不变，仅用新版程序与 runtime/ 覆盖即可，资料与媒体零丢失。'
+  }
+  return '标准安装版升级：下载对应平台的安装包直接覆盖安装即可，系统应用数据目录中的资料库与配置会自动保留。'
+}
+
+export function pickDesktopAssetFromGithubRelease(
+  release: GithubReleasePayload,
+  platform: DesktopPlatform,
+  storageMode: string | undefined | null,
+  hasToken: boolean,
+): {
+  downloadUrl: string
+  filename: string
+  sizeBytes: number
+  sha256?: string
+  acceptOctetStream: boolean
+  assetKind: 'desktop-installer' | 'desktop-portable' | 'release-page'
+} | null {
+  const assets = Array.isArray(release.assets) ? release.assets : []
+  const usable = assets.filter(
+    a =>
+      typeof a?.name === 'string' &&
+      (hasToken
+        ? /^https:\/\/api\.github\.com\//i.test(a.url || '')
+        : Boolean(a.browser_download_url || a.url)),
+  )
+
+  const isPortable = storageMode === 'portable'
+  const matchers: Array<{
+    kind: 'desktop-installer' | 'desktop-portable'
+    test: (name: string) => boolean
+  }> = []
+
+  if (platform === 'win-x64') {
+    if (isPortable) {
+      matchers.push(
+        { kind: 'desktop-portable', test: n => /win-x64-portable\.zip$/i.test(n) },
+        { kind: 'desktop-portable', test: n => /win-x64-portable-full\.zip$/i.test(n) },
+        { kind: 'desktop-installer', test: n => /win-x64-setup\.exe$/i.test(n) },
+      )
+    } else {
+      matchers.push(
+        { kind: 'desktop-installer', test: n => /win-x64-setup\.exe$/i.test(n) },
+        { kind: 'desktop-installer', test: n => /\.msi$/i.test(n) },
+        { kind: 'desktop-portable', test: n => /win-x64-portable\.zip$/i.test(n) },
+      )
+    }
+  } else if (platform === 'macos-arm64' || platform === 'macos-x64') {
+    const arch = platform === 'macos-arm64' ? 'arm64' : 'x64'
+    const archRe = new RegExp(`macos-${arch}`, 'i')
+    if (isPortable) {
+      matchers.push(
+        { kind: 'desktop-portable', test: n => archRe.test(n) && /-portable\.zip$/i.test(n) },
+        { kind: 'desktop-portable', test: n => archRe.test(n) && /-portable-full\.zip$/i.test(n) },
+        { kind: 'desktop-installer', test: n => archRe.test(n) && /\.dmg$/i.test(n) },
+      )
+    } else {
+      matchers.push(
+        { kind: 'desktop-installer', test: n => archRe.test(n) && /\.dmg$/i.test(n) },
+        { kind: 'desktop-portable', test: n => archRe.test(n) && /-portable\.zip$/i.test(n) },
+      )
+    }
+  } else {
+    if (isPortable) {
+      matchers.push(
+        { kind: 'desktop-portable', test: n => /linux-x64-portable\.tar\.gz$/i.test(n) },
+        { kind: 'desktop-portable', test: n => /linux-x64-portable-full\.tar\.gz$/i.test(n) },
+        { kind: 'desktop-installer', test: n => /linux-x64\.AppImage$/i.test(n) },
+      )
+    } else {
+      matchers.push(
+        { kind: 'desktop-installer', test: n => /linux-x64\.AppImage$/i.test(n) },
+        { kind: 'desktop-installer', test: n => /linux-x64\.deb$/i.test(n) },
+        { kind: 'desktop-portable', test: n => /linux-x64-portable\.tar\.gz$/i.test(n) },
+      )
+    }
+  }
+
+  for (const matcher of matchers) {
+    const hit = usable.find(a => matcher.test(a.name || ''))
+    if (hit) {
+      const useApiAssetUrl = hasToken && Boolean(hit.url)
+      const downloadUrl = useApiAssetUrl
+        ? String(hit.url || '')
+        : String(hit.browser_download_url || hit.url || '')
+      if (downloadUrl) {
+        return {
+          downloadUrl,
+          filename: hit.name || 'release-package',
+          sizeBytes: Number(hit.size || 0),
+          sha256: hit.digest?.match(/^sha256:([a-f0-9]{64})$/i)?.[1].toLowerCase(),
+          acceptOctetStream: useApiAssetUrl,
+          assetKind: matcher.kind,
+        }
+      }
+    }
+  }
+
+  if (release.html_url) {
+    return {
+      downloadUrl: release.html_url,
+      filename: `${release.tag_name || 'latest'} Release`,
+      sizeBytes: 0,
+      acceptOctetStream: false,
+      assetKind: 'release-page',
+    }
+  }
+  return null
+}
+
 export function pickApkAssetFromGithubRelease(
   release: GithubReleasePayload,
   hasToken: boolean,
@@ -219,10 +355,14 @@ export async function checkGithubUpdate(options?: {
   repo?: string
   token?: string
   current?: InstalledAppInfo
+  mode?: 'android' | 'desktop'
+  storageMode?: string | null
+  desktopPlatform?: DesktopPlatform
 }): Promise<UpdateCheckResult> {
   const current = options?.current || (await getInstalledAppInfo())
   const repo = (options?.repo || DEFAULT_GITHUB_REPO).trim()
   const token = (options?.token ?? loadGithubUpdateToken()).trim()
+  const mode = options?.mode ?? (isNativeAndroid() ? 'android' : 'android')
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
   }
@@ -238,7 +378,9 @@ export async function checkGithubUpdate(options?: {
     throw new Error(
       token
         ? '未找到可用的 GitHub Release（请确认仓库已发布 Release 且 Token 有效）'
-        : '暂未发现可用 Release（或 GitHub API 限流），可稍后重试或通过局域网检测更新',
+        : mode === 'desktop'
+          ? '暂未发现可用 GitHub Release（或触发 API 限流），可稍后重试'
+          : '暂未发现可用 Release（或 GitHub API 限流），可稍后重试或通过局域网检测更新',
     )
   }
   if (res.status === 401 || res.status === 403) {
@@ -251,6 +393,58 @@ export async function checkGithubUpdate(options?: {
   const release = JSON.parse(res.body) as GithubReleasePayload
   const versionName = (release.tag_name || release.name || '').trim().replace(/^v/i, '')
   const versionCode = extractVersionCodeHint(release.body)
+  const releasePageUrl =
+    release.html_url || `https://github.com/${repo}/releases/tag/${release.tag_name || `v${versionName}`}`
+
+  if (mode === 'desktop') {
+    const plat = options?.desktopPlatform || detectDesktopPlatform()
+    const desktopAsset = pickDesktopAssetFromGithubRelease(
+      release,
+      plat,
+      options?.storageMode,
+      Boolean(token),
+    )
+    if (!desktopAsset) {
+      return {
+        hasUpdate: false,
+        current,
+        latest: null,
+        message: `最新 Release (${versionName || '未知'}) 未附带 ${plat} 安装包或便携包`,
+      }
+    }
+    const dlHeaders: Record<string, string> = {}
+    if (token) dlHeaders.Authorization = `Bearer ${token}`
+    if (desktopAsset.acceptOctetStream) dlHeaders.Accept = 'application/octet-stream'
+
+    const candidate: UpdateCandidate = {
+      source: 'github',
+      versionName: versionName || '0.0.0',
+      versionCode,
+      downloadUrl: desktopAsset.downloadUrl,
+      headers: Object.keys(dlHeaders).length ? dlHeaders : undefined,
+      sizeBytes: desktopAsset.sizeBytes,
+      sha256: desktopAsset.sha256,
+      releaseNotes: (release.body || '').trim(),
+      publishedAt: release.published_at,
+      filename: desktopAsset.filename,
+      releasePageUrl,
+      assetKind: desktopAsset.assetKind,
+      upgradeGuidance: buildDesktopUpgradeGuidance(options?.storageMode),
+    }
+
+    const hasUpdate = isNewerRelease(current, candidate)
+    return {
+      hasUpdate,
+      current,
+      latest: candidate,
+      message: hasUpdate
+        ? `发现桌面新版本 v${candidate.versionName}（${
+            options?.storageMode === 'portable' ? '便携模式 · 保留 data/ 覆盖' : '标准安装版'
+          }）`
+        : `当前已是最新版本 v${current.versionName}`,
+    }
+  }
+
   const asset = pickApkAssetFromGithubRelease(release, Boolean(token))
   if (!asset) {
     return {
@@ -276,6 +470,8 @@ export async function checkGithubUpdate(options?: {
     releaseNotes: (release.body || '').trim(),
     publishedAt: release.published_at,
     filename: asset.filename,
+    releasePageUrl,
+    assetKind: 'apk',
   }
 
   const hasUpdate = isNewerRelease(current, candidate)

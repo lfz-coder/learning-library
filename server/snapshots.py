@@ -81,7 +81,12 @@ class PageSnapshots:
         return True
 
     def _save_record(self, record: dict, asset_refs: list[str] | None) -> None:
-        path = f"versions/{record['id']}/{record['checksum']}.html"
+        from .portable import resolve_version_file, short_version_hash
+        resolved = resolve_version_file(self.folder, record["id"], record["checksum"])
+        try:
+            path = resolved.relative_to(self.folder).as_posix()
+        except ValueError:
+            path = f"versions/{record['id']}/{short_version_hash(record['checksum'])}.html"
         self.store.save_page(self.task_id, self.source.id, record, version_path=path, snapshot_version=self.version,
                              asset_refs=asset_refs)
 
@@ -92,16 +97,18 @@ class PageSnapshots:
 
     def save(self, record: dict, encoded: bytes, *, asset_refs: list[str] | None = None) -> None:
         self._check_cancelled()
+        from .portable import resolve_version_file, short_version_hash
         page_id = record["id"]
         checksum = hashlib.sha256(encoded).hexdigest()
-        archive = self.folder / f"versions/{page_id}/{checksum}.html"
+        short_hash = short_version_hash(checksum)
+        archive = resolve_version_file(self.folder, page_id, checksum)
         if not archive.is_file():
             publish(archive, encoded)
         target = self.folder / record["local_path"]
         if not matches_checksum(target, checksum, self._check_cancelled):
             # Do not replace a published snapshot until the whole import succeeds.
             if self.published.get(page_id) == record["local_path"]:
-                record["local_path"] = f"pages/{page_id}-{checksum}.html"
+                record["local_path"] = f"pages/{page_id}-{short_hash}.html"
                 target = self.folder / record["local_path"]
             publish(target, encoded)
         record["checksum"] = checksum

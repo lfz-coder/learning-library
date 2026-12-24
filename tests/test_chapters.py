@@ -42,3 +42,34 @@ class ChapterTests(unittest.TestCase):
             chapters = Chapters(TaskStore(root / 'library.db'), root)
             created = chapters.change('book', None, 'create', {'title': 'C', 'beforeId': 'b'})
             self.assertEqual([p['id'] for p in chapters.list('book')['pages']], ['a', created['id'], 'b'])
+
+    def test_chapter_order_http_handles_query_string_and_validation(self):
+        import io
+        from unittest import mock
+        import server.import_server as srv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            from server.models import SourceConfig
+            store = TaskStore(Path(tmp) / 'library.db')
+            store.save_source(SourceConfig.from_dict({'id': 'book-q', 'name': '测试书', 'kind': 'book', 'homepage': '', 'enabled': True}))
+
+            def call(method: str, path: str, body: dict | None = None):
+                responses: list[tuple[int, dict]] = []
+                h = srv.Handler.__new__(srv.Handler)
+                h.path = path
+                raw = json.dumps(body).encode('utf-8') if body is not None else b''
+                h.headers = {'content-length': str(len(raw))}
+                h.rfile = io.BytesIO(raw)
+                h.send_json = lambda code, payload: responses.append((code, payload))
+                if method == 'GET':
+                    h.do_GET()
+                else:
+                    h.do_PUT()
+                return responses[0]
+
+            with mock.patch.object(srv, 'STORE', store):
+                self.assertEqual(call('GET', '/api/chapter-order/book-q?t=1'), (200, {'descending': False}))
+                self.assertEqual(call('PUT', '/api/chapter-order/book-q/?t=2', {'descending': True}), (200, {'descending': True}))
+                self.assertEqual(call('GET', '/api/chapter-order/book-q?cache=0'), (200, {'descending': True}))
+                self.assertEqual(call('PUT', '/api/chapter-order/book-q', {'descending': 'true'})[0], 400)
+                self.assertEqual(call('GET', '/api/chapter-order/missing?t=1')[0], 404)

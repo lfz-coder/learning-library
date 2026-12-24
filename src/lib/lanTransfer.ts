@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { exportLocalPayload, getLocalBackend, type OfflineDictionaryStatus, type ZipImportSummary } from './backend'
+import { getDesktopAuthHeaders, resolveDesktopUrl } from './desktopBridge'
 import {
   cancelOfflineDictionaryDownloadNative,
   downloadAndInstallOfflineDictionaryNative,
@@ -14,6 +15,7 @@ export interface LanApkMeta {
   versionCode?: number
   sha256?: string
   updatedAt?: number
+  source?: 'custom' | 'cache' | 'data' | 'dev-build' | ''
 }
 
 export interface DesktopLanStatus {
@@ -28,6 +30,8 @@ export interface DesktopLanStatus {
   hasDictionary: boolean
   dictionaryBytes: number
   latestApk: LanApkMeta
+  configuredApkPath?: string
+  apkCacheDir?: string
 }
 
 export interface LanPingInfo {
@@ -161,9 +165,13 @@ export function clearSavedLanUrl(): void {
 // ==================== Desktop Management API (127.0.0.1:8787) ====================
 
 async function desktopLanRequest<T>(path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const headers: Record<string, string> = {
+    ...getDesktopAuthHeaders(path),
+    ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+  }
+  const res = await fetch(resolveDesktopUrl(path), {
     method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
   const payload = await res.json().catch(() => null)
@@ -191,6 +199,10 @@ export function disableDesktopLanTransfer(): Promise<DesktopLanStatus> {
 
 export function refreshDesktopLanCode(): Promise<DesktopLanStatus> {
   return desktopLanRequest<DesktopLanStatus>('/api/lan-transfer/refresh-code', 'POST', {})
+}
+
+export function setDesktopLanApkPath(apkPath: string): Promise<DesktopLanStatus> {
+  return desktopLanRequest<DesktopLanStatus>('/api/lan-transfer/apk', 'POST', { path: apkPath })
 }
 
 // ==================== Mobile LAN Client ====================

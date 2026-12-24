@@ -241,8 +241,14 @@ export class LocalBackendRouter {
     if (sourcePurgeMatch && upperMethod === 'DELETE') {
       return this.purgeSource(decodeURIComponent(sourcePurgeMatch[1]))
     }
-    if (path.startsWith('/api/chapter-order/') && ['GET', 'PUT'].includes(upperMethod)) {
-      const id = decodeURIComponent(path.slice('/api/chapter-order/'.length))
+    const chapterOrderMatch = path.match(/^\/api\/chapter-order\/([^/]+)$/)
+    if (chapterOrderMatch && (upperMethod === 'GET' || upperMethod === 'PUT')) {
+      const id = decodeURIComponent(chapterOrderMatch[1])
+      const existing = await this.db.query<{ id: string }>(
+        'SELECT id FROM sources WHERE id = ? AND archived_at IS NULL',
+        [id],
+      )
+      if (!existing.length) throw new Error('资料源不存在或已移入回收站')
       const key = 'chapter-order:' + id
       if (upperMethod === 'PUT') {
         const descending = (body as { descending?: boolean })?.descending
@@ -482,6 +488,12 @@ export class LocalBackendRouter {
           exportMode: 'browser',
           platform: 'android',
           canOpenInFinder: false,
+          canOpenInFileManager: false,
+          fileManagerLabel: '文件管理器',
+          storageMode: 'standard',
+          storageModeLabel: '手机本地模式',
+          singleFileSafeMode: false,
+          journalMode: 'WAL',
           suggestedExportDirs: [],
         }
       }

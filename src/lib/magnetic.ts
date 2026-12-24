@@ -38,6 +38,9 @@ function hideCapsule(group: HTMLElement) {
   if (cap) cap.classList.remove('visible')
 }
 
+const TOUCH_FEEDBACK_SELECTOR =
+  'button, summary, a[href], .source-card, [role="button"], [role="tab"], [role="option"], [role="switch"], [role="radio"], [role="checkbox"], [role="menuitem"], [role="menuitemradio"], [role="combobox"]'
+
 // Android WebView can skip :active during a touch. Observe the primary
 // pointer without capturing it or cancelling scrolling and text selection.
 function initTouchFeedback() {
@@ -51,7 +54,7 @@ function initTouchFeedback() {
     if (!event.isPrimary || event.pointerType !== 'touch') return
     clear()
     if (!(event.target instanceof Element)) return
-    pressed = event.target.closest('button, summary, a[href], [role], .source-card')
+    pressed = event.target.closest(TOUCH_FEEDBACK_SELECTOR)
     pressed?.setAttribute('data-touch-pressed', '')
   }, options)
   const release = (event: PointerEvent) => {

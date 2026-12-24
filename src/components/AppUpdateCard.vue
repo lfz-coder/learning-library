@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
+  buildDesktopUpgradeGuidance,
   BUNDLED_APP_INFO,
   cancelUpdateDownload,
   checkGithubUpdate,
@@ -15,6 +16,7 @@ import {
   type InstalledAppInfo,
   type UpdateCheckResult,
 } from '../lib/appUpdate'
+import { openDesktopUrl } from '../lib/desktopBridge'
 import { useToast } from '../composables/useToast'
 import AppIcon from './AppIcon.vue'
 
@@ -22,7 +24,18 @@ const props = defineProps<{
   lanConnected?: boolean
   lanBaseUrl?: string
   lanPairCode?: string
+  desktopMode?: boolean
+  storageMode?: string
 }>()
+
+const isDesktop = computed(() => Boolean(props.desktopMode))
+const isPortableMode = computed(() => props.storageMode === 'portable')
+const desktopModeLabel = computed(() => {
+  if (props.storageMode === 'portable') return '便携模式'
+  if (props.storageMode === 'explicit') return '自定义目录'
+  return '标准版'
+})
+const defaultDesktopGuidance = computed(() => buildDesktopUpgradeGuidance(props.storageMode))
 
 const { showToast } = useToast()
 
@@ -78,6 +91,8 @@ async function handleCheckGithub() {
       repo: DEFAULT_GITHUB_REPO,
       token: tokenInput.value.trim(),
       current: appInfo.value || undefined,
+      mode: isDesktop.value ? 'desktop' : 'android',
+      storageMode: props.storageMode,
     })
     checkResult.value = res
     feedbackTone.value = 'success'
@@ -161,6 +176,20 @@ async function handleCancelDownload() {
   }
 }
 
+async function handleOpenDesktopDownload(url?: string) {
+  const target = (url || checkResult.value?.latest?.downloadUrl || checkResult.value?.latest?.releasePageUrl || '').trim()
+  if (!target) return
+  try {
+    await openDesktopUrl(target)
+    showToast('已在浏览器中打开新版下载链接', 'info')
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '无法打开下载链接'
+    feedbackTone.value = 'error'
+    feedbackText.value = msg
+    showToast(msg, 'error')
+  }
+}
+
 async function handleCleanupCache() {
   try {
     const res = await cleanupUpdateCache()
@@ -179,9 +208,18 @@ async function handleCleanupCache() {
     <div class="storage-card-header">
       <span class="storage-card-title">版本与更新</span>
       <span class="storage-mode-pill" data-mode="directory" data-testid="app-version-pill">
-        v{{ appInfo?.versionName || BUNDLED_APP_INFO.versionName }} ({{ appInfo?.versionCode || BUNDLED_APP_INFO.versionCode }})
+        <template v-if="isDesktop">
+          v{{ appInfo?.versionName || BUNDLED_APP_INFO.versionName }} · {{ desktopModeLabel }}
+        </template>
+        <template v-else>
+          v{{ appInfo?.versionName || BUNDLED_APP_INFO.versionName }} ({{ appInfo?.versionCode || BUNDLED_APP_INFO.versionCode }})
+        </template>
       </span>
     </div>
+
+    <p v-if="isDesktop" class="storage-readonly-note" data-testid="desktop-update-mode-note">
+      {{ defaultDesktopGuidance }}
+    </p>
 
     <div class="storage-export-secondary-actions app-update-actions">
       <button
@@ -196,6 +234,7 @@ async function handleCleanupCache() {
       </button>
 
       <button
+        v-if="!isDesktop"
         type="button"
         class="btn-sm"
         :disabled="Boolean(checkingSource) || downloading || !lanConnected"
@@ -238,6 +277,7 @@ async function handleCleanupCache() {
             清除
           </button>
           <button
+            v-if="!isDesktop"
             type="button"
             class="btn-sm"
             :disabled="downloading"
@@ -256,28 +296,52 @@ async function handleCleanupCache() {
         <strong>发现新版本 v{{ checkResult.latest.versionName }}</strong>
         <span class="storage-size">{{ formatBytes(checkResult.latest.sizeBytes) }}</span>
       </div>
+      <p v-if="isDesktop && (checkResult.latest.upgradeGuidance || isPortableMode)" class="storage-readonly-note" data-testid="desktop-upgrade-guidance">
+        {{ checkResult.latest.upgradeGuidance || defaultDesktopGuidance }}
+      </p>
       <p v-if="checkResult.latest.releaseNotes" class="storage-readonly-note">
         {{ checkResult.latest.releaseNotes.slice(0, 260) }}
       </p>
       <div class="storage-export-secondary-actions">
-        <button
-          type="button"
-          class="btn-primary btn-sm"
-          :disabled="downloading"
-          data-testid="update-install-btn"
-          @click="handleDownloadAndInstall"
-        >
-          <AppIcon name="download" :size="13" />
-          <span>{{ downloading ? '下载中…' : '下载并安装' }}</span>
-        </button>
-        <button
-          v-if="downloading"
-          type="button"
-          class="btn-sm"
-          @click="handleCancelDownload"
-        >
-          取消下载
-        </button>
+        <template v-if="isDesktop">
+          <button
+            type="button"
+            class="btn-primary btn-sm"
+            data-testid="desktop-update-download-btn"
+            @click="handleOpenDesktopDownload(checkResult.latest.downloadUrl)"
+          >
+            <AppIcon name="download" :size="13" />
+            <span>{{ isPortableMode ? '下载新版便携包' : '下载新版安装包' }}</span>
+          </button>
+          <button
+            v-if="checkResult.latest.releasePageUrl"
+            type="button"
+            class="btn-sm"
+            @click="handleOpenDesktopDownload(checkResult.latest.releasePageUrl)"
+          >
+            <span>查看 Release</span>
+          </button>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            class="btn-primary btn-sm"
+            :disabled="downloading"
+            data-testid="update-install-btn"
+            @click="handleDownloadAndInstall"
+          >
+            <AppIcon name="download" :size="13" />
+            <span>{{ downloading ? '下载中…' : '下载并安装' }}</span>
+          </button>
+          <button
+            v-if="downloading"
+            type="button"
+            class="btn-sm"
+            @click="handleCancelDownload"
+          >
+            取消下载
+          </button>
+        </template>
       </div>
     </div>
 

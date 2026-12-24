@@ -50,7 +50,17 @@ export function useStoragePaths() {
       ? 'directory'
       : 'browser',
   )
-  const canOpenInFinder = computed(() => storageInfo.value?.canOpenInFinder ?? true)
+  const canOpenInFileManager = computed(
+    () => storageInfo.value?.canOpenInFileManager ?? storageInfo.value?.canOpenInFinder ?? true,
+  )
+  const canOpenInFinder = canOpenInFileManager
+  const fileManagerLabel = computed(() => {
+    if (storageInfo.value?.fileManagerLabel) return storageInfo.value.fileManagerLabel
+    const plat = storageInfo.value?.platform || ''
+    if (plat === 'darwin') return 'Finder'
+    if (plat === 'win32') return '资源管理器'
+    return '文件管理器'
+  })
 
   async function refresh(force = true): Promise<StoragePathsInfo | null> {
     return ensureStoragePathsLoaded(force)
@@ -88,7 +98,7 @@ export function useStoragePaths() {
         : `已保存到导出目录：${outcome.filename}`
       const savedPath = outcome.savedPath
       showToast(message, 'success', {
-        label: canOpenInFinder.value ? '在 Finder 中定位' : '打开所在位置',
+        label: canOpenInFileManager.value ? `在 ${fileManagerLabel.value} 中定位` : '打开所在位置',
         onClick: () => {
           void openInFinder('exportedFile', savedPath)
         },
@@ -111,6 +121,8 @@ export function useStoragePaths() {
     defaultExportDirValid,
     exportMode,
     canOpenInFinder,
+    canOpenInFileManager,
+    fileManagerLabel,
     refresh,
     saveExportPath,
     clearExportPath,

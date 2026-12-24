@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
 import {
+  buildDesktopUpgradeGuidance,
   BUNDLED_APP_INFO,
   compareSemver,
+  detectDesktopPlatform,
   extractVersionCodeHint,
   isNewerRelease,
   parseSemver,
   pickApkAssetFromGithubRelease,
+  pickDesktopAssetFromGithubRelease,
 } from '../src/lib/appUpdate.ts'
 import {
   normalizeLanBaseUrl,
@@ -121,4 +124,66 @@ test('updates skip unusable APKs and pass GitHub SHA-256 to the installer', () =
   assert.equal(pickApkAssetFromGithubRelease({ assets }, true), null)
   assets.push({ name: 'stable.apk', url, digest: 'sha256:' + 'AB'.repeat(32) })
   assert.equal(pickApkAssetFromGithubRelease({ assets }, true).sha256, 'ab'.repeat(32))
+})
+
+test('pickDesktopAssetFromGithubRelease distinguishes portable vs standard installer per platform', () => {
+  const release = {
+    tag_name: 'v1.0.0',
+    html_url: 'https://github.com/lfz-coder/learning-library/releases/tag/v1.0.0',
+    assets: [
+      {
+        name: 'learning-library-v1.0.0-win-x64-setup.exe',
+        browser_download_url: 'https://example.com/win-setup.exe',
+        size: 110_000_000,
+      },
+      {
+        name: 'learning-library-v1.0.0-win-x64-portable.zip',
+        browser_download_url: 'https://example.com/win-portable.zip',
+        size: 120_000_000,
+      },
+      {
+        name: 'learning-library-v1.0.0-macos-arm64.dmg',
+        browser_download_url: 'https://example.com/mac-arm64.dmg',
+        size: 115_000_000,
+      },
+      {
+        name: 'learning-library-v1.0.0-macos-arm64-portable.zip',
+        browser_download_url: 'https://example.com/mac-arm64-portable.zip',
+        size: 125_000_000,
+      },
+      {
+        name: 'learning-library-v1.0.0-linux-x64.AppImage',
+        browser_download_url: 'https://example.com/linux.AppImage',
+        size: 118_000_000,
+      },
+      {
+        name: 'learning-library-v1.0.0-linux-x64-portable.tar.gz',
+        browser_download_url: 'https://example.com/linux-portable.tar.gz',
+        size: 122_000_000,
+      },
+    ],
+  }
+
+  const macPortable = pickDesktopAssetFromGithubRelease(release, 'macos-arm64', 'portable', false)
+  assert.equal(macPortable?.assetKind, 'desktop-portable')
+  assert.match(macPortable?.filename || '', /macos-arm64-portable\.zip$/)
+
+  const macStd = pickDesktopAssetFromGithubRelease(release, 'macos-arm64', 'standard', false)
+  assert.equal(macStd?.assetKind, 'desktop-installer')
+  assert.match(macStd?.filename || '', /macos-arm64\.dmg$/)
+
+  const winPortable = pickDesktopAssetFromGithubRelease(release, 'win-x64', 'portable', false)
+  assert.equal(winPortable?.assetKind, 'desktop-portable')
+  assert.match(winPortable?.filename || '', /win-x64-portable\.zip$/)
+
+  const linuxStd = pickDesktopAssetFromGithubRelease(release, 'linux-x64', 'standard', false)
+  assert.equal(linuxStd?.assetKind, 'desktop-installer')
+  assert.match(linuxStd?.filename || '', /linux-x64\.AppImage$/)
+
+  assert.equal(detectDesktopPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Win32'), 'win-x64')
+  assert.equal(detectDesktopPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'MacIntel'), 'macos-x64')
+  assert.equal(detectDesktopPlatform('Mozilla/5.0 (X11; Linux x86_64)', 'Linux x86_64'), 'linux-x64')
+
+  assert.match(buildDesktopUpgradeGuidance('portable'), /data\//)
+  assert.match(buildDesktopUpgradeGuidance('standard'), /覆盖安装/)
 })

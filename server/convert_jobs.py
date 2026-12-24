@@ -27,7 +27,8 @@ from .convert_formats import (DOWNLOAD_TARGETS, EXPORT_TARGETS, MAX_UPLOAD_BYTES
                               conversion_targets_for, extension_of, is_source_ext)
 from .exporter import materialize_chapter, materialize_source, source_frameworks
 from .framework_scope import FrameworkSelectionRequired
-from .file_import import FileeConverter, FileeError, decode_upload
+from .doc_converter import ConversionError, DocumentConverter
+from .file_import import decode_upload
 
 JOB_TTL = 900.0
 MAX_JOBS = 32
@@ -113,7 +114,7 @@ def inline_html_images(path: Path) -> None:
 class ConvertJobService:
     """In-memory job registry with a single daemon worker and a sweeper."""
 
-    def __init__(self, *, converter_class=FileeConverter, ttl: float = JOB_TTL,
+    def __init__(self, *, converter_class=DocumentConverter, ttl: float = JOB_TTL,
                  max_jobs: int = MAX_JOBS, max_result_bytes: int = MAX_RESULT_BYTES,
                  sweeper_interval: float = SWEEP_INTERVAL):
         self.converter_class = converter_class
@@ -353,7 +354,7 @@ class ConvertJobService:
                 self._process(job)
             except ConvertJobError as exc:
                 self._fail(job, str(exc))
-            except FileeError as exc:
+            except ConversionError as exc:
                 self._fail(job, str(exc))
             except Exception as exc:
                 logging.exception("Convert job %s failed", job.id)
@@ -401,7 +402,7 @@ class ConvertJobService:
 
     def _finish(self, job: ConvertJob, outputs: list[Path]) -> None:
         if not outputs:
-            raise ConvertJobError("Filee 没有生成任何输出文件")
+            raise ConvertJobError("文档转换没有生成任何输出文件")
         if job.target == "html":
             for path in outputs:
                 if path.suffix.lower() in (".html", ".htm"):

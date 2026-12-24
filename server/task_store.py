@@ -308,22 +308,43 @@ def normalize_note_tags(value: Any) -> list[str]:
 class TaskStore:
     """SQLite repository for sources, tasks, imported pages/assets and notes."""
 
-    def __init__(self, path: Path):
-        self.path = path
+    def __init__(
+        self,
+        path: Path,
+        *,
+        data_root: Path | None = None,
+        content_root: Path | None = None,
+        storage_mode: str = "",
+        local_prefs_path: Path | None = None,
+    ):
+        self.path = Path(path)
+        self.data_root = Path(data_root) if data_root is not None else None
+        self.content_root = Path(content_root) if content_root is not None else None
+        self.storage_mode = storage_mode
+        self.local_prefs_path = Path(local_prefs_path) if local_prefs_path is not None else None
         self.lock = threading.RLock()
         self._batch = threading.local()
         self._blocked = False
+        self._library_id_cache: str | None = None
         self.search_index: Any = None
-        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        from .portable import detect_single_file_safe_mode
+        self.single_file_safe_mode, self.safe_mode_reason = detect_single_file_safe_mode(
+            self.path,
+            mode=storage_mode,
+        )
+        self.journal_mode = "DELETE" if self.single_file_safe_mode else "WAL"
         from .file_commit import recover
         try:
             recover(self)
         except Exception as exc:
             raise RuntimeError(f"无法恢复资料，请保留资料和暂存，释放其他文件占用的空间后重新启动。{exc}") from exc
         with self.db() as conn:
+            conn.execute(f"PRAGMA journal_mode={self.journal_mode}")
+            if self.single_file_safe_mode:
+                conn.execute("PRAGMA synchronous=FULL")
             conn.executescript(
                 """
-                PRAGMA journal_mode=WAL;
                 BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, payload TEXT NOT NULL, source_id TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -485,10 +506,44 @@ class TaskStore:
             return
         # SQLite's transaction context alone leaves the file open until GC.
         with closing(sqlite3.connect(self.path, timeout=30)) as conn, conn:
+            conn.execute("PRAGMA busy_timeout=30000")
             conn.execute("PRAGMA fullfsync=ON")
-            conn.execute("PRAGMA synchronous=EXTRA")
+            conn.execute("PRAGMA synchronous=FULL" if self.single_file_safe_mode else "PRAGMA synchronous=EXTRA")
             conn.row_factory = sqlite3.Row
             yield conn
+
+    def get_library_id(self) -> str:
+        if self._library_id_cache:
+            return self._library_id_cache
+        with self.lock, self.db() as conn:
+            row = conn.execute("SELECT value FROM app_meta WHERE key='library_id'").fetchone()
+            if row and row["value"]:
+                self._library_id_cache = str(row["value"])
+                return self._library_id_cache
+            lib_id = str(uuid.uuid4())
+            conn.execute("INSERT OR IGNORE INTO app_meta(key, value) VALUES('library_id', ?)", (lib_id,))
+            row = conn.execute("SELECT value FROM app_meta WHERE key='library_id'").fetchone()
+            self._library_id_cache = str(row["value"]) if row and row["value"] else lib_id
+            return self._library_id_cache
+
+    def checkpoint(self, mode: str = "TRUNCATE") -> dict[str, Any]:
+        """Flush WAL frames into the main database file so the DB can be safely copied/ejected."""
+        safe_mode = mode.upper() if mode.upper() in ("PASSIVE", "FULL", "RESTART", "TRUNCATE") else "TRUNCATE"
+        with self.lock:
+            if self._blocked:
+                return {"ok": False, "journalMode": self.journal_mode, "busy": 1, "log": 0, "checkpointed": 0}
+            with closing(sqlite3.connect(self.path, timeout=30)) as conn:
+                conn.execute("PRAGMA busy_timeout=30000")
+                row = conn.execute(f"PRAGMA wal_checkpoint({safe_mode})").fetchone()
+                current_jm = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).upper()
+            busy, log_frames, checkpointed = (int(row[0]), int(row[1]), int(row[2])) if row else (0, 0, 0)
+            return {
+                "ok": busy == 0,
+                "journalMode": current_jm,
+                "busy": busy,
+                "log": log_frames,
+                "checkpointed": checkpointed,
+            }
 
     def _notify_search(self, method: str, *args: Any, **kwargs: Any) -> None:
         idx = self.search_index

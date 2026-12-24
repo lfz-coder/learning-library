@@ -1196,3 +1196,19 @@ test('backup summary counts standalone chapters and excludes trashed chapters', 
   const summary = await router.importZip(zipSync({ 'backup.json': strToU8(JSON.stringify(backup)) }), 'test.zip')
   assert.equal(summary.pagesImported, 1)
 })
+
+test('chapter-order rejects unknown or archived sources and backup restore accepts boolean descending', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, new MemoryFileStore())
+  await assert.rejects(router.handle('/api/chapter-order/missing-book', 'GET'), /不存在/)
+  await assert.rejects(router.handle('/api/chapter-order/missing-book', 'PUT', { descending: true }), /不存在/)
+  const backup = {
+    sources: [{ id: 'book-bool', name: '布尔排序书', kind: 'book' }],
+    chapterOrders: [{ source_id: 'book-bool', descending: true }],
+  }
+  await router.importZip(zipSync({ 'backup.json': strToU8(JSON.stringify(backup)) }), 'bool.zip')
+  assert.deepEqual(await router.handle('/api/chapter-order/book-bool', 'GET'), { descending: true })
+  await router.handle('/api/sources/book-bool', 'DELETE')
+  await assert.rejects(router.handle('/api/chapter-order/book-bool', 'GET'), /不存在/)
+})

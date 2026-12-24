@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-sidecar/
+dist-portable/
 test-results/
 playwright-report/
 graphify-out/
@@ -23,3 +25,6 @@ android/local.properties
 android/.gradle/
 android/build/
 android/app/build/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/WixTools/

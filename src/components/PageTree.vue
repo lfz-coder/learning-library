@@ -35,13 +35,27 @@ const stride = 34
 const scrollTop = ref(0)
 const height = ref(800)
 const virtual = computed(() => rows.value.length > 48)
-const start = computed(() => virtual.value ? Math.max(0, Math.floor(scrollTop.value / stride) - 5) : 0)
+const windowCount = computed(() => virtual.value ? Math.ceil(height.value / stride) + 11 : rows.value.length)
+const start = computed(() => {
+  if (!virtual.value) return 0
+  const maxStart = Math.max(0, rows.value.length - windowCount.value)
+  return Math.min(maxStart, Math.max(0, Math.floor(scrollTop.value / stride) - 5))
+})
 const windowRows = computed(() => {
   const index = rows.value
-  const count = virtual.value ? Math.ceil(height.value / stride) + 11 : index.length
+  const count = windowCount.value
   return Array.from({ length: Math.max(0, Math.min(count, index.length - start.value)) },
     (_, i) => index.at(start.value + i, props.descending))
 })
+watch(() => rows.value.length, len => {
+  const nav = navRef.value
+  if (!nav || !virtual.value) return
+  const maxTop = Math.max(0, len * stride + 16 - nav.clientHeight)
+  if (nav.scrollTop > maxTop) {
+    nav.scrollTop = maxTop
+    scrollTop.value = nav.scrollTop
+  }
+}, { flush: 'post' })
 watch(navRef, (nav, _, cleanup) => {
   if (!nav) return
   const resize = new ResizeObserver(() => {

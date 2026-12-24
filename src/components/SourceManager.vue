@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
-import { isLocalBackend, importOfflineZipFile } from '../lib/backend'
+import { backendFetch, isLocalBackend, importOfflineZipFile } from '../lib/backend'
 import SourceForm from './SourceForm.vue'
 import AppIcon from './AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './AppActionMenu.vue'
@@ -423,12 +423,16 @@ async function onBackupFilePicked(event: Event) {
     if (!ok) return
     restoring.value = true
     try {
-      const res = await fetch('/api/backup/restore', {
+      const res = await backendFetch('/api/backup/restore', {
         method: 'POST',
         headers: { 'content-type': 'application/zip' },
         body: file,
       })
-      const result = await res.json().catch(() => null)
+      const result = await res.json<{
+        error?: string
+        restored?: Record<string, number>
+        restoredFiles?: number
+      }>().catch(() => null)
       if (!res.ok) throw new Error(result?.error || 'ZIP 备份恢复失败')
       const r = result?.restored ?? {}
       const filesCount = Number(result?.restoredFiles ?? 0)
@@ -485,12 +489,15 @@ async function onBackupFilePicked(event: Event) {
     })
     if (!ok) return
     restoring.value = true
-    const res = await fetch('/api/backup/restore', {
+    const res = await backendFetch('/api/backup/restore', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(parsed),
     })
-    const result = await res.json().catch(() => null)
+    const result = await res.json<{
+      error?: string
+      restored?: Record<string, number>
+    }>().catch(() => null)
     if (!res.ok) throw new Error(result?.error || '恢复失败')
     const r = result?.restored ?? {}
     showToast(

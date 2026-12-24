@@ -280,19 +280,25 @@ class DictionaryService:
         env_path = (os.environ.get("LEARNING_ECDICT_DB") or "").strip()
         if env_path:
             return Path(env_path).expanduser()
+        portable_dict = self.data_dir / "dict" / "ecdict.db"
+        if portable_dict.is_file():
+            return portable_dict
         primary = self.data_dir / "ecdict.db"
         if primary.is_file():
             return primary
         fallback = PROJECT_ROOT / "data" / "ecdict.db"
         if fallback.is_file():
             return fallback
+        if (self.data_dir / "dict").is_dir():
+            return portable_dict
         return primary
 
     def _connect(self) -> sqlite3.Connection | None:
         path = self.db_path
         if not path.is_file():
             return None
-        uri = f"file:{urllib.parse.quote(str(path.resolve()))}?mode=ro"
+        from .portable import sqlite_readonly_uri
+        uri = sqlite_readonly_uri(path)
         conn = sqlite3.connect(uri, uri=True, timeout=2.0)
         conn.row_factory = sqlite3.Row
         return conn
@@ -316,14 +322,32 @@ class DictionaryService:
 
     def status(self) -> dict[str, object]:
         path = self.db_path
+        expected = self.data_dir / "dict" / "ecdict.db"
         conn = self._connect()
         if conn is None:
-            return {"available": False, "dbPath": str(path), "entries": 0}
+            return {
+                "available": False,
+                "dbPath": str(path),
+                "expectedPath": str(expected),
+                "entries": 0,
+                "setupHint": f"离线词典库尚未安装，可将 ecdict.db 放入 {expected} 或运行 scripts/setup_ecdict.py 下载初始化。",
+            }
         try:
             count = int(conn.execute("SELECT COUNT(*) FROM stardict").fetchone()[0])
-            return {"available": True, "dbPath": str(path), "entries": count}
+            return {
+                "available": True,
+                "dbPath": str(path),
+                "expectedPath": str(expected),
+                "entries": count,
+            }
         except sqlite3.Error:
-            return {"available": False, "dbPath": str(path), "entries": 0}
+            return {
+                "available": False,
+                "dbPath": str(path),
+                "expectedPath": str(expected),
+                "entries": 0,
+                "setupHint": f"离线词典库读取失败，请检查 {path} 或重新运行 scripts/setup_ecdict.py 初始化。",
+            }
         finally:
             conn.close()
 

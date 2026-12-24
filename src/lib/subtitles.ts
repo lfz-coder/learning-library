@@ -1,4 +1,5 @@
 import { api } from './request'
+import { getDesktopAuthHeaders, resolveDesktopUrl } from './desktopBridge'
 
 export interface SubtitleTrackItem {
   src: string
@@ -101,7 +102,12 @@ export function findActiveCueIndex(cues: SubtitleCue[], time: number): number {
 }
 
 export async function fetchSubtitleTrackCues(src: string, signal?: AbortSignal): Promise<SubtitleCue[]> {
-  const res = await fetch(src, { cache: 'no-store', signal })
+  const desktopHeaders = getDesktopAuthHeaders(src)
+  const res = await fetch(resolveDesktopUrl(src), {
+    cache: 'no-store',
+    signal,
+    headers: Object.keys(desktopHeaders).length ? desktopHeaders : undefined,
+  })
   if (!res.ok) {
     throw new Error(`加载字幕失败 (${res.status})`)
   }

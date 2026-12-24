@@ -56,7 +56,14 @@ import ReviewCenterDialog, { type ReviewTab } from './components/ReviewCenterDia
 import ChapterHistoryDialog from './components/ChapterHistoryDialog.vue'
 import { fetchReviewSummary } from './lib/reviewApi'
 import ConfirmDialog from './components/ConfirmDialog.vue'
+import LockConflictModal from './components/LockConflictModal.vue'
 import FileDropCard from './components/FileDropCard.vue'
+import {
+  getDesktopBackendConfig,
+  resolveDesktopLockConflict,
+  subscribeDesktopConfig,
+  type LockConflictInfo,
+} from './lib/desktopBridge'
 import ImageLightbox from './components/ImageLightbox.vue'
 import ToastStack from './components/ToastStack.vue'
 import AppIcon from './components/AppIcon.vue'
@@ -71,6 +78,33 @@ const { confirm } = useConfirm()
 const { showToast } = useToast()
 const { showExportSuccessToast } = useStoragePaths()
 const localMode = isLocalBackend()
+const desktopLockConflict = ref<LockConflictInfo | null>(getDesktopBackendConfig()?.lockConflict ?? null)
+const lockConflictModalRef = ref<InstanceType<typeof LockConflictModal> | null>(null)
+const unsubscribeDesktopConfig = subscribeDesktopConfig(cfg => {
+  desktopLockConflict.value = cfg?.lockConflict ?? null
+})
+onBeforeUnmount(() => {
+  unsubscribeDesktopConfig()
+})
+
+async function handleLockConflictAction(action: 'quit' | 'readonly' | 'force') {
+  try {
+    const updated = await resolveDesktopLockConflict(action)
+    if (action === 'quit') return
+    if (updated?.ready) {
+      desktopLockConflict.value = null
+      showToast(
+        action === 'readonly' ? '已进入只读浏览模式' : '已强制接管资料目录',
+        action === 'readonly' ? 'info' : 'success',
+      )
+      await refreshSources()
+    } else {
+      lockConflictModalRef.value?.resetBusy(updated?.error || '未能完成切换，请重试')
+    }
+  } catch (err) {
+    lockConflictModalRef.value?.resetBusy(err instanceof Error ? err.message : '操作失败')
+  }
+}
 const zipImportInput = ref<HTMLInputElement>()
 const importingZip = ref(false)
 
@@ -2601,6 +2635,11 @@ watch(tasks, (next, previous) => {
     />
 
     <ConfirmDialog />
+    <LockConflictModal
+      ref="lockConflictModalRef"
+      :conflict="desktopLockConflict"
+      @action="handleLockConflictAction"
+    />
     <FileDropCard :controller="fileDrop" />
     <ImageLightbox />
     <ToastStack />

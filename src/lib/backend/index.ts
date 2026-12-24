@@ -8,6 +8,11 @@ import { cleanupExportCache } from './nativeShare'
 import type { LocalExportPayload } from './localExport'
 import type { LocalChapterImportResult, LocalImportSummary } from './localImport'
 import type { OfflineDictionaryStatus } from './offlineDictionary'
+import {
+  getDesktopAuthHeaders,
+  initDesktopBridge,
+  resolveDesktopUrl,
+} from '../desktopBridge'
 import type { BackendMode, BackendResponse } from './types'
 import type { ZipImportSummary } from './zipImport'
 
@@ -77,13 +82,17 @@ export async function initBackend(): Promise<void> {
   if (isLocalBackend()) {
     await getLocalBackend()
     void cleanupExportCache(5 * 60 * 1000)
+    return
   }
+  await initDesktopBridge()
 }
 
 export function resolveContentUrl(urlOrRelPath: string): string {
   if (!isLocalBackend()) {
-    if (urlOrRelPath.startsWith('/content/')) return urlOrRelPath
-    return `/content/${urlOrRelPath.replace(/^\/+/, '')}`
+    const normalized = urlOrRelPath.startsWith('/content/')
+      ? urlOrRelPath
+      : `/content/${urlOrRelPath.replace(/^\/+/, '')}`
+    return resolveDesktopUrl(normalized)
   }
   const rel = urlOrRelPath.startsWith('/content/')
     ? urlOrRelPath.slice('/content/'.length)
@@ -152,15 +161,22 @@ export async function backendApi<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   if (!isLocalBackend()) {
-    const response = await fetch(path, {
+    const desktopHeaders = getDesktopAuthHeaders(path)
+    const headers: Record<string, string> = {
+      ...desktopHeaders,
+      ...(data === undefined ? {} : { 'Content-Type': 'application/json' }),
+    }
+    const response = await fetch(resolveDesktopUrl(path), {
       method,
       signal,
-      headers: data === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: Object.keys(headers).length ? headers : undefined,
       body: data === undefined ? undefined : JSON.stringify(data),
     })
     const result = await response.json().catch(() => null)
     if (!response.ok || result === null) {
-      throw new Error(result?.error || '本地服务请求失败（' + response.status + '）')
+      const err = new Error(result?.error || '本地服务请求失败（' + response.status + '）') as Error & { status?: number }
+      err.status = response.status
+      throw err
     }
     return result as T
   }
@@ -173,7 +189,15 @@ export async function backendFetch(
   init?: RequestInit,
 ): Promise<BackendResponse> {
   if (!isLocalBackend()) {
-    return fetch(input, init)
+    const desktopHeaders = getDesktopAuthHeaders(input)
+    if (Object.keys(desktopHeaders).length > 0) {
+      const merged = new Headers(init?.headers)
+      for (const [k, v] of Object.entries(desktopHeaders)) {
+        if (!merged.has(k)) merged.set(k, v)
+      }
+      return fetch(resolveDesktopUrl(input), { ...init, headers: merged })
+    }
+    return fetch(resolveDesktopUrl(input), init)
   }
   const method = (init?.method || 'GET').toUpperCase()
   let parsedBody: unknown = undefined

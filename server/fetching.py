@@ -1,6 +1,7 @@
 """Transport selection shared by imports and the reader's live preview."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -19,10 +20,35 @@ from .page_content import (
 from .stealth_session import StealthSession
 
 
-def browser_profile(source: SourceConfig, data_dir: Path) -> Path:
+def _is_temp_path(path: Path) -> bool:
+    import tempfile
     try:
-        profile = (Path(source.browserProfile).expanduser() if source.browserProfile
-                   else data_dir / "browser-profiles" / source.id).resolve()
+        tmp_root = Path(tempfile.gettempdir()).resolve()
+        return path.resolve().is_relative_to(tmp_root)
+    except OSError:
+        return False
+
+
+def browser_profile(source: SourceConfig, data_dir: Path, *, cache_dir: Path | None = None) -> Path:
+    from .portable import get_local_cache_dir
+    try:
+        if source.browserProfile:
+            profile = Path(source.browserProfile).expanduser().resolve()
+        else:
+            legacy = (data_dir / "browser-profiles" / source.id).resolve()
+            is_unified_portable = (
+                (data_dir / ".portable-manifest.json").is_file()
+                or (data_dir / "db").is_dir()
+                or (data_dir.parent / ".portable-manifest.json").is_file()
+            )
+            if legacy.exists():
+                profile = legacy
+            elif cache_dir is not None:
+                profile = (Path(cache_dir) / "browser-profiles" / source.id).resolve()
+            elif os.environ.get("LEARNING_CACHE_DIR", "").strip() or is_unified_portable:
+                profile = (get_local_cache_dir() / "browser-profiles" / source.id).resolve()
+            else:
+                profile = legacy
     except (ValueError, RuntimeError, OSError) as exc:
         raise BrowserSessionError("请检查浏览器会话目录是否有效") from exc
     project = Path(__file__).resolve().parents[1]
@@ -31,7 +57,7 @@ def browser_profile(source: SourceConfig, data_dir: Path) -> Path:
         public = any(relative.is_relative_to(folder) for folder in ("public", "dist"))
         private = relative.is_relative_to("server/data") or "browser-profiles" in relative.parts
         if public or not private:
-            raise BrowserSessionError("请将会话放在 server/data 下或项目以外的私有目录")
+            raise BrowserSessionError("请将会话放在私有目录或项目以外的缓存目录")
     return profile
 
 

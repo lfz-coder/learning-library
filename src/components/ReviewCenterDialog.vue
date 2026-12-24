@@ -28,6 +28,7 @@ import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import { useMagneticIndicator } from '../composables/useMagneticIndicator'
 import { playUiSound } from '../lib/uiSound'
 import AppIcon from './AppIcon.vue'
+import AppSelect, { type SelectOption } from './AppSelect.vue'
 import NoteBody from './NoteBody.vue'
 import QuoteText from './QuoteText.vue'
 
@@ -81,6 +82,10 @@ const revealed = ref(false)
 const submitting = ref(false)
 
 // Tab 2: Overview (all cloze + review chapters across books)
+const sourceFilterOptions = computed<Array<SelectOption<string>>>(() => [
+  { value: '', label: '全部资料源' },
+  ...props.sources.map(s => ({ value: s.id, label: s.name })),
+])
 const overviewLoading = ref(false)
 const overviewItems = ref<ReviewQueueItem[]>([])
 const overviewSource = ref('')
@@ -803,10 +808,13 @@ defineExpose({ open, close, isOpen })
               <AppIcon name="search" :size="13" />
               <input v-model="overviewQuery" type="search" aria-label="搜索待复习内容" placeholder="搜索章节、原文或标签…" />
             </div>
-            <select v-model="overviewSource" class="review-select" aria-label="按资料源筛选">
-              <option value="">全部资料源</option>
-              <option v-for="s in sources" :key="s.id" :value="s.id">{{ s.name }}</option>
-            </select>
+            <AppSelect
+              v-model="overviewSource"
+              class="review-select"
+              size="sm"
+              aria-label="按资料源筛选"
+              :options="sourceFilterOptions"
+            />
             <div class="review-filter-pills" role="group" aria-label="按类型筛选">
               <button type="button" class="review-pill" :class="{ active: overviewType === 'all' }" @click="overviewType = 'all'">全部</button>
               <button type="button" class="review-pill" :class="{ active: overviewType === 'cloze' }" @click="overviewType = 'cloze'">挖空</button>
@@ -870,10 +878,13 @@ defineExpose({ open, close, isOpen })
               <AppIcon name="search" :size="13" />
               <input v-model="vocabQuery" type="search" aria-label="搜索生词本" placeholder="搜索单词、释义或例句…" />
             </div>
-            <select v-model="vocabSource" class="review-select" aria-label="按来源资料源筛选">
-              <option value="">全部资料源</option>
-              <option v-for="s in sources" :key="s.id" :value="s.id">{{ s.name }}</option>
-            </select>
+            <AppSelect
+              v-model="vocabSource"
+              class="review-select"
+              size="sm"
+              aria-label="按来源资料源筛选"
+              :options="sourceFilterOptions"
+            />
             <div class="review-filter-pills" role="group" aria-label="按掌握状态筛选">
               <button type="button" class="review-pill" :class="{ active: vocabMastery === 'all' }" @click="vocabMastery = 'all'">
                 全部 <span class="review-pill-count">{{ vocabStats.total }}</span>

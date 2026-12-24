@@ -1,4 +1,5 @@
 import { backendFetch } from './backend'
+import { resolveDesktopUrlWithToken } from './desktopBridge'
 
 export type DictionaryAccent = 'us' | 'uk'
 
@@ -220,7 +221,9 @@ export function speakEnglish(
     return stop
   }
 
-  const audioUrl = `/api/dictionary/audio?word=${encodeURIComponent(cleaned)}&accent=${accent}`
+  const audioUrl = resolveDesktopUrlWithToken(
+    `/api/dictionary/audio?word=${encodeURIComponent(cleaned)}&accent=${accent}`,
+  )
   const audio = new Audio()
   audio.preload = 'auto'
   let fellBack = false

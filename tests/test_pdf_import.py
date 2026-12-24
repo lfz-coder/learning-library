@@ -14,13 +14,12 @@ from unittest.mock import patch
 import pymupdf
 from bs4 import BeautifulSoup
 
-from server import convert_formats, pdf_import
+from server import convert_formats, file_import, pdf_import
 from server.chapters import Chapters
 from server.file_import import FileImportService
 from server.import_queue import ImportQueue
 from server.models import SourceConfig
 from server.task_store import TaskStore
-from tests.test_file_import import FAKE_CLI
 
 
 def _build_rich_pdf_bytes() -> bytes:
@@ -301,12 +300,6 @@ class PdfImportIntegrationTests(unittest.TestCase):
         self.store = TaskStore(self.data / "tasks.sqlite")
         self.queue = ImportQueue(self.store, self.root)
         self.chapters = Chapters(self.store, self.root)
-        self.cli = base / "fake-filee"
-        self.cli.write_text(FAKE_CLI.replace("__PYTHON__", sys.executable).replace("__MODE__", "ok"))
-        self.cli.chmod(0o755)
-        self.env = patch.dict(os.environ, {"FILEE_CLI": str(self.cli)})
-        self.env.start()
-        self.addCleanup(self.env.stop)
         convert_formats.reset_cache()
         self.addCleanup(convert_formats.reset_cache)
         self.service = FileImportService(self.store, self.root, self.queue)
@@ -389,34 +382,29 @@ class PdfImportIntegrationTests(unittest.TestCase):
                     # Verify markdown data-markdown attribute also points to /content/<id>/assets/
                     self.assertRegex(body, re.escape(prefix))
 
-    def test_fallback_to_filee_when_pymupdf_unavailable_or_errors(self):
+    def test_pdf_import_reports_readable_error_when_pymupdf_unavailable_or_errors(self):
         for error in (
             pdf_import.PdfImportUnavailableError("no pymupdf"),
             pdf_import.PdfImportError("corrupt pdf"),
         ):
             with self.subTest(error=type(error).__name__):
                 with patch("server.file_import.convert_pdf_to_markdown", side_effect=error):
-                    # Path A: source-level import falls back to FileeConverter
                     task = self.service.submit({
-                        "name": "回退测试",
-                        "filename": "fallback.pdf",
+                        "name": "错误测试",
+                        "filename": "broken.pdf",
                         "data": self.rich_pdf_b64,
                     })
                     self.assertTrue(self.service.join(30))
                     done = self.queue.get(task["id"])
-                    self.assertEqual(done["status"], "succeeded", done)
-                    folder = self.root / done["sourceId"]
-                    page_html = next((folder / "pages").iterdir()).read_text(encoding="utf-8")
-                    self.assertIn("正文", page_html)
+                    self.assertEqual(done["status"], "failed", done)
+                    self.assertIn("PDF 转换失败", done["error"])
 
-                    # Path B: chapter-level import falls back to FileeConverter
-                    chapter = self.service.import_chapter(
-                        self.source.id,
-                        {"filename": "fallback-chapter.pdf", "data": self.rich_pdf_b64},
-                        self.chapters,
-                    )
-                    chapter_body = self.chapters.body(self.source.id, chapter["pageId"])["body"]
-                    self.assertIn("正文", chapter_body)
+                    with self.assertRaises(file_import.ConversionError):
+                        self.service.import_chapter(
+                            self.source.id,
+                            {"filename": "broken-chapter.pdf", "data": self.rich_pdf_b64},
+                            self.chapters,
+                        )
 
 
 if __name__ == "__main__":

@@ -13,12 +13,24 @@ import {
   enableDesktopLanTransfer,
   getDesktopLanStatus,
   refreshDesktopLanCode,
+  setDesktopLanApkPath,
   type DesktopLanStatus,
 } from '../lib/lanTransfer'
 import { clearDictionaryLookupCache } from '../lib/dictionary'
 import { useConfirm } from '../composables/useConfirm'
 import { useStoragePaths } from '../composables/useStoragePaths'
 import { useToast } from '../composables/useToast'
+import {
+  isDesktopReadOnly,
+  isTauriDesktop,
+  pickDesktopFile,
+  pickDesktopFolder,
+} from '../lib/desktopBridge'
+import {
+  prepareSystemMigration,
+  runStorageIntegrityCheck,
+  type StorageIntegrityCheckResult,
+} from '../lib/storagePaths'
 import { playUiSound } from '../lib/uiSound'
 import AppIcon from './AppIcon.vue'
 import AppUpdateCard from './AppUpdateCard.vue'
@@ -51,7 +63,8 @@ const {
   loading,
   saving,
   loadError,
-  canOpenInFinder,
+  canOpenInFileManager,
+  fileManagerLabel,
   refresh,
   saveExportPath,
   clearExportPath,
@@ -136,10 +149,105 @@ const feedbackTone = ref<'success' | 'error' | ''>('')
 const copiedKey = ref<'dataDir' | 'contentDir' | 'lanUrl' | 'lanCode' | ''>('')
 let copiedTimer: number | undefined
 
+// Storage integrity check & safe migration prep state (desktop)
+const integrityBusy = ref(false)
+const integrityResult = ref<StorageIntegrityCheckResult | null>(null)
+const integrityError = ref('')
+const migrateBusy = ref(false)
+const migrateFeedback = ref('')
+const migrateTone = ref<'success' | 'error' | ''>('')
+
+const storageModeText = computed(() => storageInfo.value?.storageModeLabel || '开发目录模式')
+const isSingleFileSafe = computed(() => Boolean(storageInfo.value?.singleFileSafeMode))
+const isReadOnlyMode = computed(() => Boolean(storageInfo.value?.readOnly || isDesktopReadOnly()))
+const isDesktopShell = computed(() => isTauriDesktop())
+const pickingFolder = ref(false)
+
+async function handlePickExportFolder() {
+  if (pickingFolder.value || saving.value || isReadOnlyMode.value) return
+  pickingFolder.value = true
+  feedbackText.value = ''
+  feedbackTone.value = ''
+  try {
+    const chosen = await pickDesktopFolder(exportInput.value || storageInfo.value?.defaultExportDir || '')
+    if (chosen) {
+      exportInput.value = chosen
+      feedbackTone.value = 'success'
+      feedbackText.value = `已选择文件夹：${chosen}，点击「保存路径」生效`
+    }
+  } catch (err) {
+    feedbackTone.value = 'error'
+    feedbackText.value = err instanceof Error ? err.message : '选择文件夹失败'
+  } finally {
+    pickingFolder.value = false
+  }
+}
+
+const integritySummaryText = computed(() => {
+  const res = integrityResult.value
+  if (!res) return ''
+  const s = res.summary
+  const modeTag = res.mode === 'deep' ? '深度校验' : '快速校验'
+  if (res.ok) {
+    const orphanHint = s.orphanCount > 0
+      ? ` · ${s.orphanCount} 个未引用孤儿媒体（${formatBytes(s.orphanBytes)}）`
+      : ' · 无孤儿媒体'
+    return `${modeTag}通过（${res.durationMs}ms）：SQLite 正常 · 已核对 ${s.checkedFiles} 项资料${orphanHint}`
+  }
+  const parts: string[] = []
+  if (!s.sqliteOk) parts.push('SQLite 异常')
+  if (s.missingCount > 0) parts.push(`缺失 ${s.missingCount} 个文件`)
+  if (s.corruptedCount > 0) parts.push(`损坏 ${s.corruptedCount} 个文件`)
+  if (s.portabilityIssueCount > 0) parts.push(`${s.portabilityIssueCount} 项跨平台文件名/路径风险`)
+  if (s.orphanCount > 0) parts.push(`${s.orphanCount} 个孤儿媒体`)
+  return `${modeTag}发现异常（${res.durationMs}ms）：${parts.join(' · ')}`
+})
+
+async function handleIntegrityCheck(mode: 'quick' | 'deep' = 'quick') {
+  if (integrityBusy.value) return
+  integrityBusy.value = true
+  integrityError.value = ''
+  try {
+    const res = await runStorageIntegrityCheck(mode)
+    integrityResult.value = res
+    if (res.ok) {
+      showToast(mode === 'deep' ? '深度完整性校验通过' : '资料完整性校验通过', 'success')
+    } else {
+      showToast('完整性校验发现异常，请查看下方详情', 'error')
+    }
+  } catch (err) {
+    integrityError.value = err instanceof Error ? err.message : '完整性校验失败'
+    showToast(integrityError.value, 'error')
+  } finally {
+    integrityBusy.value = false
+  }
+}
+
+async function handlePrepareMigration() {
+  if (migrateBusy.value) return
+  migrateBusy.value = true
+  migrateFeedback.value = ''
+  migrateTone.value = ''
+  try {
+    const res = await prepareSystemMigration()
+    migrateTone.value = res.safeToCopy ? 'success' : 'error'
+    migrateFeedback.value = res.message || '已完成数据库安全落盘，现在可以安全拷贝数据目录'
+    showToast('已安全落盘，可随时拷贝或迁移数据目录', 'success')
+  } catch (err) {
+    migrateTone.value = 'error'
+    migrateFeedback.value = err instanceof Error ? err.message : '安全准备迁移失败'
+    showToast(migrateFeedback.value, 'error')
+  } finally {
+    migrateBusy.value = false
+  }
+}
+
 // Desktop LAN Transfer state (OFF by default)
 const desktopLan = ref<DesktopLanStatus | null>(null)
 const desktopLanBusy = ref(false)
 const desktopLanError = ref('')
+const desktopApkPathInput = ref('')
+const pickingApkFile = ref(false)
 
 // Mobile LAN connection state shared with AppUpdateCard
 const mobileLanConn = ref<{ connected: boolean; baseUrl: string; pairCode: string }>({
@@ -152,10 +260,57 @@ async function refreshDesktopLanStatus() {
   if (localMode) return
   try {
     desktopLan.value = await getDesktopLanStatus()
+    desktopApkPathInput.value = desktopLan.value?.configuredApkPath || ''
     desktopLanError.value = ''
   } catch {
     desktopLan.value = null
   }
+}
+
+async function handlePickDesktopApkFile() {
+  if (pickingApkFile.value || desktopLanBusy.value) return
+  pickingApkFile.value = true
+  desktopLanError.value = ''
+  try {
+    const selected = await pickDesktopFile({
+      title: '选择用于局域网推送的 Android APK 安装包',
+      filterName: 'Android APK',
+      extensions: ['apk'],
+    })
+    if (selected) {
+      desktopApkPathInput.value = selected
+      await handleSaveDesktopApkPath()
+    }
+  } catch (err) {
+    desktopLanError.value = err instanceof Error ? err.message : '选择 APK 文件失败'
+  } finally {
+    pickingApkFile.value = false
+  }
+}
+
+async function handleSaveDesktopApkPath() {
+  if (desktopLanBusy.value) return
+  desktopLanBusy.value = true
+  desktopLanError.value = ''
+  try {
+    const next = await setDesktopLanApkPath(desktopApkPathInput.value.trim())
+    desktopLan.value = next
+    desktopApkPathInput.value = next.configuredApkPath || ''
+    showToast(
+      next.configuredApkPath ? '已指定局域网推送 APK 安装包' : '已清除自定义 APK 路径（回退自动扫描）',
+      'success',
+    )
+  } catch (err) {
+    desktopLanError.value = err instanceof Error ? err.message : '保存 APK 路径失败'
+    showToast(desktopLanError.value, 'error')
+  } finally {
+    desktopLanBusy.value = false
+  }
+}
+
+async function handleClearDesktopApkPath() {
+  desktopApkPathInput.value = ''
+  await handleSaveDesktopApkPath()
 }
 
 async function handleEnableDesktopLan() {
@@ -405,6 +560,33 @@ async function handleResetToBrowser() {
     <div v-if="!localMode" class="storage-card">
       <div class="storage-card-header">
         <span class="storage-card-title">数据文件路径（只读）</span>
+        <div class="storage-compact-meta">
+          <span
+            class="storage-mode-pill"
+            :data-mode="storageInfo?.storageMode === 'portable' ? 'directory' : 'browser'"
+            data-testid="storage-mode-pill"
+          >
+            {{ storageModeText }}
+          </span>
+          <span
+            v-if="isSingleFileSafe"
+            class="storage-mode-pill"
+            data-mode="directory"
+            data-testid="storage-safe-mode-pill"
+            title="当前位于便携/移动/同步目录，已自动启用单文件安全日志模式"
+          >
+            单文件安全模式
+          </span>
+          <span
+            v-if="isReadOnlyMode"
+            class="storage-mode-pill"
+            data-mode="browser"
+            data-testid="storage-readonly-pill"
+            title="当前处于只读浏览模式，已禁用写入操作"
+          >
+            只读浏览
+          </span>
+        </div>
       </div>
 
       <div class="storage-path-list">
@@ -433,14 +615,14 @@ async function handleResetToBrowser() {
               <span>{{ copiedKey === 'dataDir' ? '已复制' : '复制路径' }}</span>
             </button>
             <button
-              v-if="canOpenInFinder"
+              v-if="canOpenInFileManager"
               type="button"
               class="btn-sm"
               :disabled="!storageInfo?.dataDir.exists"
               @click="openInFinder('dataDir')"
             >
               <AppIcon name="folder" :size="13" />
-              <span>在 Finder 中打开</span>
+              <span>在 {{ fileManagerLabel }} 中打开</span>
             </button>
           </div>
         </div>
@@ -470,17 +652,72 @@ async function handleResetToBrowser() {
               <span>{{ copiedKey === 'contentDir' ? '已复制' : '复制路径' }}</span>
             </button>
             <button
-              v-if="canOpenInFinder"
+              v-if="canOpenInFileManager"
               type="button"
               class="btn-sm"
               :disabled="!storageInfo?.contentDir.exists"
               @click="openInFinder('contentDir')"
             >
               <AppIcon name="folder" :size="13" />
-              <span>在 Finder 中打开</span>
+              <span>在 {{ fileManagerLabel }} 中打开</span>
             </button>
           </div>
         </div>
+      </div>
+
+      <div class="storage-export-footer" style="margin-top: 10px">
+        <div class="storage-export-secondary-actions">
+          <button
+            type="button"
+            class="btn-sm"
+            :disabled="integrityBusy"
+            data-testid="storage-integrity-btn"
+            @click="handleIntegrityCheck('quick')"
+          >
+            <AppIcon name="check" :size="13" />
+            <span>{{ integrityBusy ? '校验中…' : '校验资料完整性' }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn-sm"
+            :disabled="integrityBusy"
+            data-testid="storage-integrity-deep-btn"
+            @click="handleIntegrityCheck('deep')"
+          >
+            <span>深度哈希校验</span>
+          </button>
+          <button
+            type="button"
+            class="btn-sm"
+            :disabled="migrateBusy"
+            data-testid="storage-prepare-migrate-btn"
+            @click="handlePrepareMigration"
+          >
+            <AppIcon name="database" :size="13" />
+            <span>{{ migrateBusy ? '准备中…' : '安全准备迁移' }}</span>
+          </button>
+        </div>
+
+        <p
+          v-if="integrityError || integritySummaryText"
+          class="storage-feedback"
+          :data-tone="integrityError || (integrityResult && !integrityResult.ok) ? 'error' : 'success'"
+          role="status"
+          aria-live="polite"
+          data-testid="storage-integrity-feedback"
+        >
+          {{ integrityError || integritySummaryText }}
+        </p>
+        <p
+          v-if="migrateFeedback"
+          class="storage-feedback"
+          :data-tone="migrateTone || 'idle'"
+          role="status"
+          aria-live="polite"
+          data-testid="storage-migrate-feedback"
+        >
+          {{ migrateFeedback }}
+        </p>
       </div>
     </div>
 
@@ -563,13 +800,24 @@ async function handleResetToBrowser() {
           class="storage-export-input"
           aria-label="默认导出路径"
           placeholder="留空则使用浏览器下载，例如 ~/Documents/learning-library-exports"
-          :disabled="saving"
+          :disabled="saving || isReadOnlyMode"
           @keydown.enter.prevent="handleSave"
         />
         <button
+          v-if="isDesktopShell"
+          type="button"
+          class="btn-sm"
+          :disabled="saving || pickingFolder || isReadOnlyMode"
+          data-testid="storage-pick-folder-btn"
+          @click="handlePickExportFolder"
+        >
+          <AppIcon name="folder" :size="13" />
+          <span>{{ pickingFolder ? '选择中…' : '选择文件夹' }}</span>
+        </button>
+        <button
           type="button"
           class="btn-primary btn-sm"
-          :disabled="saving"
+          :disabled="saving || isReadOnlyMode"
           @click="handleSave"
         >
           {{ saving ? '保存中…' : '保存路径' }}
@@ -582,10 +830,20 @@ async function handleResetToBrowser() {
           <span>目录不存在时自动创建</span>
         </label>
 
-        <div v-if="storageInfo?.suggestedExportDirs?.length" class="storage-suggestions">
+        <div v-if="storageInfo?.portableExportsAvailable || storageInfo?.suggestedExportDirs?.length" class="storage-suggestions">
           <span class="storage-suggestions-label">常用位置：</span>
           <button
-            v-for="suggestion in storageInfo.suggestedExportDirs"
+            v-if="storageInfo?.portableExportsAvailable"
+            type="button"
+            class="storage-suggestion-pill"
+            :title="storageInfo.portableExportsDir || 'portable://exports'"
+            :disabled="saving"
+            @click="applySuggestion('portable://exports')"
+          >
+            便携目录 exports/
+          </button>
+          <button
+            v-for="suggestion in storageInfo?.suggestedExportDirs || []"
             :key="suggestion"
             type="button"
             class="storage-suggestion-pill"
@@ -601,14 +859,14 @@ async function handleResetToBrowser() {
       <div class="storage-export-footer">
         <div class="storage-export-secondary-actions">
           <button
-            v-if="canOpenInFinder"
+            v-if="canOpenInFileManager"
             type="button"
             class="btn-sm"
             :disabled="!hasConfiguredExportDir || storageInfo?.defaultExportDirValid === false || saving"
             @click="openInFinder('exportDir')"
           >
             <AppIcon name="folder" :size="13" />
-            <span>在 Finder 中打开</span>
+            <span>在 {{ fileManagerLabel }} 中打开</span>
           </button>
           <button
             type="button"
@@ -726,10 +984,72 @@ async function handleResetToBrowser() {
         </button>
       </div>
 
+      <!-- Standalone Desktop Android APK Distribution Path -->
+      <div class="lan-subpanel" data-testid="desktop-lan-apk-panel">
+        <div class="lan-subpanel-head">
+          <strong>局域网推送 Android APK</strong>
+          <span class="storage-size">
+            {{
+              desktopLan?.latestApk?.available
+                ? `v${desktopLan.latestApk.versionName} (${formatBytes(desktopLan.latestApk.sizeBytes)})`
+                : '未就绪'
+            }}
+          </span>
+        </div>
+        <div class="storage-export-form">
+          <input
+            v-model="desktopApkPathInput"
+            type="text"
+            class="storage-export-input"
+            aria-label="本地 Android APK 路径"
+            placeholder="可选：指定本地 .apk 文件路径，或将 APK 放入本机缓存目录 apk/"
+            :disabled="desktopLanBusy"
+            data-testid="desktop-lan-apk-input"
+            @keydown.enter.prevent="handleSaveDesktopApkPath"
+          />
+          <button
+            v-if="isDesktopShell"
+            type="button"
+            class="btn-sm"
+            :disabled="desktopLanBusy || pickingApkFile"
+            data-testid="desktop-lan-pick-apk-btn"
+            @click="handlePickDesktopApkFile"
+          >
+            <span>{{ pickingApkFile ? '选择中…' : '选择 APK' }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn-sm"
+            :disabled="desktopLanBusy"
+            data-testid="desktop-lan-save-apk-btn"
+            @click="handleSaveDesktopApkPath"
+          >
+            <span>保存</span>
+          </button>
+          <button
+            v-if="desktopLan?.configuredApkPath"
+            type="button"
+            class="btn-ghost btn-sm"
+            :disabled="desktopLanBusy"
+            @click="handleClearDesktopApkPath"
+          >
+            <span>清除</span>
+          </button>
+        </div>
+        <p v-if="desktopLan?.apkCacheDir" class="storage-readonly-note">
+          默认缓存目录：<code>{{ desktopLan.apkCacheDir }}</code>
+        </p>
+      </div>
+
       <p v-if="desktopLanError" class="storage-feedback" data-tone="error" role="alert">
         {{ desktopLanError }}
       </p>
     </div>
+
+    <AppUpdateCard
+      :desktop-mode="true"
+      :storage-mode="storageInfo?.storageMode"
+    />
     </template>
   </section>
 </template>
