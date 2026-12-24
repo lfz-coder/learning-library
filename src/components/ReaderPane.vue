@@ -5,7 +5,7 @@ import type { DictionarySettings, ObjectAnnotateSettings } from '../composables/
 import { useLivePreview } from '../composables/useLivePreview'
 import { canRetryImport, isActiveImport, statusLabels } from '../lib/importStatus'
 import type { AnchorStatus, Passage } from '../lib/selectionAnchor'
-import { adjacentChapters, type TocItem } from '../lib/chapterTree'
+import type { TocItem } from '../lib/chapterTree'
 import AnnotatedSnapshot from './AnnotatedSnapshot.vue'
 import AppIcon from './AppIcon.vue'
 
@@ -15,6 +15,7 @@ const props = defineProps<{
   task?: ImportTask
   importError?: string
   page: ContentPage | null
+  neighbors: { prev: ContentPage | null; next: ContentPage | null }
   pages: ContentPage[]
   html: string
   loading: boolean
@@ -151,7 +152,7 @@ function handleUpdateNote(payload: {
   emit('update-note', payload)
 }
 
-const neighbors = computed(() => adjacentChapters(props.pages, props.page?.id))
+
 const activeTask = computed(() => props.task && isActiveImport(props.task) ? props.task : undefined)
 const taskError = computed(() => props.importError || props.task?.error)
 const retryableTask = computed(() => props.task && props.source?.homepage && canRetryImport(props.task)

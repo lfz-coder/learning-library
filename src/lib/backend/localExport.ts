@@ -416,6 +416,7 @@ export async function exportLocalBackup(
     chapterSubtitles: await db.query('SELECT * FROM chapter_subtitles'),
     importedPages,
     chapterEdits,
+    chapterOrders: await db.query("SELECT substr(key,15) AS source_id, CAST(value AS INTEGER) AS descending FROM app_meta WHERE key GLOB 'chapter-order:*'"),
     readingStates,
     notes,
     vocabulary,

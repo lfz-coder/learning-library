@@ -210,6 +210,7 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --press-brightness: 1.14;
   --bg: #161b18;
   --bg-elevated: #1c231f;
   --surface: #1b221e;
@@ -260,6 +261,7 @@
 
 :root[data-theme="midnight"] {
   color-scheme: dark;
+  --press-brightness: 1.14;
   --bg: #121822;
   --bg-elevated: #18202e;
   --surface: #151d29;
@@ -460,6 +462,7 @@
 
 :root[data-theme="forest"] {
   color-scheme: dark;
+  --press-brightness: 1.14;
   --bg: #121f1a;
   --bg-elevated: #182822;
   --surface: #16251f;
@@ -510,6 +513,7 @@
 
 :root[data-theme="mocha"] {
   color-scheme: dark;
+  --press-brightness: 1.14;
   --bg: #1d1815;
   --bg-elevated: #251f1b;
   --surface: #221c18;
@@ -560,6 +564,7 @@
 
 :root[data-theme="dusk"] {
   color-scheme: dark;
+  --press-brightness: 1.14;
   --bg: #181622;
   --bg-elevated: #201d2d;
   --surface: #1d1a29;
@@ -851,6 +856,7 @@
 /* Midnight Koma · 午夜轻漫暗色适配 */
 :root[data-theme="koma-night"] {
   color-scheme: dark;
+  --press-brightness: 1.14;
   --bg: #1c1917;
   --bg-elevated: #26221f;
   --surface: #302a26;
@@ -935,6 +941,21 @@
   ::-webkit-scrollbar-corner { background: transparent; }
 }
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+/* WebView inherits this tint even on delegated click targets. Leave text
+   selection, editable surfaces and keyboard focus indicators independent. */
+html { -webkit-tap-highlight-color: transparent; }
+button, summary {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Keep the magnetic transform and spring transitions owned by each control. */
+:where(button, summary, a[href], .source-card, [role="button"], [role="tab"],
+       [role="option"], [role="switch"], [role="radio"], [role="checkbox"],
+       [role="menuitem"], [role="menuitemradio"], [role="combobox"]):is(:active, [data-touch-pressed]):not(:where(:disabled, [aria-disabled="true"])) {
+  filter: brightness(var(--press-brightness, 0.93));
+}
+
 button, input, select, textarea { font: inherit; color: inherit; }
 button, summary { cursor: pointer; }
 button:disabled { opacity: 0.48; cursor: not-allowed; }
@@ -6035,8 +6056,8 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 .media-stream-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--surface);
@@ -6044,23 +6065,19 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 .media-stream-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
 .media-stream-title {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink);
-}
-.media-stream-count {
-  font-size: 11.5px;
-  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .media-stream-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 184px;
+  gap: 5px;
+  max-height: 176px;
   overflow-y: auto;
 }
 .media-stream-item {
@@ -6068,7 +6085,7 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 6px 9px;
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--bg);
@@ -7052,10 +7069,10 @@ kbd { font: 11px var(--mono); opacity: 0.75; }
 .source-form {
   border: 1px solid var(--line);
   border-radius: 10px;
-  padding: 16px;
+  padding: 14px;
   background: var(--surface);
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 .source-form label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
 .source-form input:not([type="checkbox"]), .source-form select { height: 36px; }
@@ -15173,7 +15190,6 @@ body {
     color: var(--muted);
     font-family: var(--sans);
     cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
     transition: color 150ms ease, background 150ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
@@ -15799,7 +15815,6 @@ body {
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
     transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), background 150ms ease, border-color 150ms ease, color 150ms ease;
   }
 
@@ -16269,10 +16284,10 @@ body {
   }
 
   .koma-hero-card {
-    padding: 14px 15px;
-    border-radius: 18px;
-    border: 1.5px solid var(--line-strong);
-    background: var(--surface);
+    padding: 12px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--bg-elevated);
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -16406,44 +16421,45 @@ body {
     line-height: 1.2;
   }
 
-  /* Comic-style Ink Borders & Offset Sticker Shadows for Koma Themes */
+  /* Soft Borders & Gentle Elevation for Library Manager Cards on Koma Themes (consistent with PC) */
   :root[data-theme^="koma-"] .koma-hero-card {
-    border: 1.5px solid var(--koma-ink-line);
+    border: 1px solid var(--line);
     background: var(--bg-elevated);
-    box-shadow: var(--koma-shadow);
+    box-shadow: 0 1px 3px rgba(42, 38, 33, 0.05);
   }
 
   :root[data-theme^="koma-"] .koma-hero-badge {
-    background: var(--koma-accent-warm);
-    color: var(--ink-strong);
-    border: 1.5px solid var(--koma-ink-line);
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
   }
 
   :root[data-theme^="koma-"] .koma-hero-cta {
-    border-color: var(--koma-ink-line);
-    box-shadow: var(--koma-shadow-sm);
+    border-color: transparent;
+    box-shadow: 0 1px 3px rgba(42, 38, 33, 0.08);
   }
 
   :root[data-theme^="koma-"] .koma-panel-tile {
-    border: 1.5px solid var(--koma-ink-line);
-    box-shadow: var(--koma-shadow-sm);
+    border: 1px solid var(--line);
+    box-shadow: 0 1px 3px rgba(42, 38, 33, 0.05);
   }
 
   :root[data-theme^="koma-"] .shelf-sidebar .shelf-item.active {
-    border: 1.5px solid var(--koma-ink-line);
-    box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--koma-ink-line) 20%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+    box-shadow: 0 1px 4px rgba(42, 38, 33, 0.07);
   }
 
   :root[data-theme^="koma-"] .source-card {
-    border-radius: 16px;
-    border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 75%, transparent);
+    border-radius: 14px;
+    border: 1px solid var(--line);
     background: var(--bg-elevated);
-    box-shadow: var(--koma-shadow-sm);
+    box-shadow: 0 1px 3px rgba(42, 38, 33, 0.05);
   }
 
   :root[data-theme^="koma-"] .source-card.active {
-    border-color: var(--koma-ink-line);
-    box-shadow: var(--koma-shadow);
+    border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
+    background: color-mix(in srgb, var(--accent-soft) 52%, var(--bg-elevated));
+    box-shadow: 0 2px 6px rgba(42, 38, 33, 0.08);
   }
 
   /* Reading Typography & Comic Framing */
@@ -17440,11 +17456,15 @@ body {
 :root[data-theme^="koma-"] .storage-card,
 :root[data-theme^="koma-"] .mcp-card,
 :root[data-theme^="koma-"] .companion-card,
-:root[data-theme^="koma-"] .review-card,
-:root[data-theme^="koma-"] .source-form,
-:root[data-theme^="koma-"] .task-card {
+:root[data-theme^="koma-"] .review-card {
   border: 1.5px solid color-mix(in srgb, var(--koma-ink-line) 42%, transparent);
   box-shadow: var(--koma-shadow-sm);
+}
+
+:root[data-theme^="koma-"] .source-form,
+:root[data-theme^="koma-"] .task-card {
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 3px rgba(42, 38, 33, 0.05);
 }
 
 /* Strip inner nested hard borders -> use soft surface tonal stepping & 8px-rhythm whitespace */
@@ -17744,4 +17764,20 @@ body {
   .review-page-crumb {
     max-width: 100%;
   }
+}
+
+.tree.windowed { overflow-anchor: none; scroll-behavior: auto; }
+.tree.windowed .tree-row { height: 33px; }
+.chapter-order {
+  display: inline-flex; align-items: center; gap: 3px; margin-left: auto;
+  padding: 3px 6px; min-height: 26px; border: none; border-radius: 6px;
+  color: inherit; background: transparent; font: inherit; white-space: nowrap;
+}
+.chapter-order:hover { background: var(--surface-hover); }
+.chapter-order:active, .chapter-order[data-touch-pressed] { color: var(--accent); background: var(--surface-active); }
+.chapter-order:focus-visible { outline: 2px solid var(--accent); }
+.chapter-order span { font-size: 14px; line-height: 1; }
+.chapter-order[aria-pressed=true] span { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .chapter-order span { transition: transform 160ms ease-out; }
 }

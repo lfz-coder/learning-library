@@ -241,6 +241,18 @@ export class LocalBackendRouter {
     if (sourcePurgeMatch && upperMethod === 'DELETE') {
       return this.purgeSource(decodeURIComponent(sourcePurgeMatch[1]))
     }
+    if (path.startsWith('/api/chapter-order/') && ['GET', 'PUT'].includes(upperMethod)) {
+      const id = decodeURIComponent(path.slice('/api/chapter-order/'.length))
+      const key = 'chapter-order:' + id
+      if (upperMethod === 'PUT') {
+        const descending = (body as { descending?: boolean })?.descending
+        if (typeof descending !== 'boolean') throw new Error('无效的章节顺序')
+        await this.db.run('INSERT OR REPLACE INTO app_meta(key,value) VALUES (?,?)', [key, descending ? '1' : '0'])
+        return { descending }
+      }
+      const rows = await this.db.query<{ value: string }>('SELECT value FROM app_meta WHERE key=?', [key])
+      return { descending: rows[0]?.value === '1' }
+    }
     const sourceStatesMatch = path.match(/^\/api\/sources\/([^/]+)\/states$/)
     if (sourceStatesMatch && upperMethod === 'GET') {
       return this.listSourceStates(decodeURIComponent(sourceStatesMatch[1]))
@@ -600,6 +612,7 @@ export class LocalBackendRouter {
       await tx.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [id])
       await tx.run('DELETE FROM chapter_edits WHERE source_id = ?', [id])
       await tx.run('DELETE FROM imported_pages WHERE source_id = ?', [id])
+      await tx.run('DELETE FROM app_meta WHERE key=?', ['chapter-order:' + id])
       await tx.run('DELETE FROM reading_states WHERE source_id = ?', [id])
       await tx.run('DELETE FROM notes WHERE source_id = ?', [id])
       await tx.run('DELETE FROM sources WHERE id = ?', [id])
@@ -786,7 +799,16 @@ export class LocalBackendRouter {
     const parentId = typeof payload.parentId === 'string' && payload.parentId ? payload.parentId : null
     const body = typeof payload.body === 'string' ? payload.body : ''
     const { pages } = await this.listChapters(sourceId)
-    const sortOrder = pages.length
+    const anchorId = payload.beforeId ?? payload.afterId
+    const anchor = pages.find(page => page.id === anchorId)
+    let sortOrder = pages.length
+    if (anchor) {
+      const before = !!payload.beforeId
+      const siblings = pages.filter(page => (page.parentId ?? null) === parentId)
+      const other = before ? siblings.filter(page => page.order < anchor.order).at(-1)
+        : siblings.find(page => page.order > anchor.order)
+      sortOrder = anchor.order + (other ? other.order - anchor.order : before ? -1 : 1) / 2
+    }
     await this.db.run(
       `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, revision, sort_order, explicit_parent)
        VALUES (?, ?, ?, ?, ?, 0, 1, ?, 1)`,

@@ -3,8 +3,8 @@ import { normalizeLanBaseUrl, normalizePairCode, type LanApkMeta } from './lanTr
 
 export const BUNDLED_APP_INFO = {
   applicationId: 'com.lfzcoder.learninglibrary',
-  versionName: '0.9.2',
-  versionCode: 24,
+  versionName: '0.9.3',
+  versionCode: 25,
   canRequestPackageInstalls: false,
 }
 

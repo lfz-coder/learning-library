@@ -3,6 +3,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+from urllib.parse import quote
 import sys
 import tempfile
 import threading
@@ -48,7 +49,18 @@ with tempfile.TemporaryDirectory() as tmp:
     IMPORTS.start_workers()
     source = root / "content/d2l-zh"
     source.mkdir(parents=True)
-    sample = '<main><p id="first">一段选文</p><p id="second">一段选文</p><p id="mixed">前<img alt="曲线图" src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'30\' height=\'20\'%3E%3Crect width=\'30\' height=\'20\'/%3E%3C/svg%3E"><span class="math inline">\\(x^2\\)</span>后</p><a href="second.html#chapter">转到下一节</a></main>'
+    chart = quote(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20" viewBox="0 0 30 20">'
+        '<rect x=".5" y=".5" width="29" height="19" rx="4" fill="#eef3ef" stroke="#9bb3a4"/>'
+        '<path d="M5 15 Q13 5 25 6" fill="none" stroke="#2e6b4f" stroke-width="2" stroke-linecap="round"/>'
+        '</svg>'
+    )
+    sample = (
+        '<main><p id="first">一段选文</p><p id="second">一段选文</p>'
+        f'<p id="mixed">前<img alt="曲线图" src="data:image/svg+xml,{chart}">'
+        r'<span class="math inline">\(x^2\)</span>后</p>'
+        '<a href="second.html#chapter">转到下一节</a></main>'
+    )
     (source / "page.html").write_text(sample)
     (source / "second.html").write_text('<main><h2 id="chapter">目标正文</h2></main>')
     (source / "manifest.json").write_text(json.dumps({"pages": [

@@ -41,6 +41,7 @@ RECOGNIZED_BACKUP_KEYS = (
     "archivedSources",
     "chapterEdits",
     "chapterEditHistory",
+    "chapterOrders",
     "readingStates",
     "notes",
     "importedPages",
@@ -82,6 +83,7 @@ def build_backup_payload(store: TaskStore) -> dict[str, Any]:
                 "FROM chapter_edit_history ORDER BY id ASC"
             ).fetchall()
         ]
+        chapter_orders = [dict(r) for r in conn.execute("SELECT * FROM chapter_orders")]
         reading_states = [dict(r) for r in conn.execute("SELECT * FROM reading_states").fetchall()]
         notes = [dict(r) for r in conn.execute("SELECT * FROM notes").fetchall()]
         imported_pages = [dict(r) for r in conn.execute("SELECT * FROM imported_pages").fetchall()]
@@ -101,6 +103,7 @@ def build_backup_payload(store: TaskStore) -> dict[str, Any]:
         "archivedSources": [store._source_row(r, include_archived_at=True) for r in archived_rows],
         "chapterEdits": chapter_edits,
         "chapterEditHistory": chapter_history,
+        "chapterOrders": chapter_orders,
         "readingStates": reading_states,
         "notes": notes,
         "importedPages": imported_pages,
@@ -394,6 +397,11 @@ def restore_backup_json(store: TaskStore, data: Any) -> dict[str, int]:
                 (sid, pid, h_title, h_body, h_origin, h_rev, len(h_body), h_created),
             )
             counts["history"] += 1
+
+        for pref in data.get("chapterOrders") or []:
+            if isinstance(pref, dict) and pref.get("source_id") and pref.get("descending") in (0, 1):
+                conn.execute("INSERT OR REPLACE INTO chapter_orders VALUES (?,?)",
+                             (pref["source_id"], pref["descending"]))
 
         for st in data.get("readingStates") or []:
             if not isinstance(st, dict) or not st.get("source_id") or not st.get("page_id"):

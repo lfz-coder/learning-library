@@ -901,6 +901,10 @@ test('Review fixes: backup export/re-import round-trip and ZIP export size guard
   await fs1.writeBytes('_media/sample.png', new Uint8Array([1, 2, 3]))
   await fs1.writeText('removed-book/private.txt', 'not part of this backup')
   // Export backup ZIP on device 1 and import into fresh device 2
+  const pref = '/api/chapter-order/' + imp.sourceId
+  assert.deepEqual(await router1.handle(pref, 'GET'), { descending: false })
+  await router1.handle(pref, 'PUT', { descending: true })
+  await assert.rejects(router1.handle(pref, 'PUT', { descending: 'false' }))
   const backupZip = await router1.exportPayload('/api/backup?format=zip')
   assert.ok(backupZip.bytes && backupZip.bytes.byteLength > 20)
 
@@ -911,6 +915,7 @@ test('Review fixes: backup export/re-import round-trip and ZIP export size guard
   const restored = await router2.importZip(backupZip.bytes, backupZip.filename)
   assert.equal(restored.format, 'backup-zip')
   assert.equal(restored.sourceName, '备份测试书')
+  assert.deepEqual(await router2.handle(pref, 'GET'), { descending: true })
 
   const sources2 = await router2.handle('/api/sources', 'GET')
   assert.equal(sources2.length, 1)
@@ -1159,4 +1164,35 @@ test('LAN snapshots preserve local edits, ignore export time and respect deletio
   await assert.rejects(receive('new desktop edit'), /已删除/)
   await assert.rejects(router.importZip(zipSync({ 'backup.json': strToU8('{}') }), 'x.zip', true), /整库/)
   assert.equal((await db.query('SELECT * FROM lan_receipts')).length, 2)
+})
+
+test('chapter index reverses siblings at every depth and preserves collapsed subtrees', async () => {
+  const { buildTreeRows, chapterIndex } = await import('../src/lib/chapterTree.ts')
+  const pages = ['a', 'aa', 'aaa', 'aab', 'ab', 'b', 'ba', 'bb', 'c'].map(id =>
+    Object.freeze({ id, title: id, parentId: id.slice(0, -1) || null }))
+  for (const collapsed of [new Set(), new Set(['aa'])]) {
+    const rows = buildTreeRows(pages, collapsed, false)
+    const index = chapterIndex(rows)
+    const expected = collapsed.size ? ['c','b','bb','ba','a','ab','aa'] : ['c','b','bb','ba','a','ab','aa','aab','aaa']
+    assert.equal(index.length, expected.length)
+    expected.forEach((id, i) => {
+      assert.equal(index.at(i, true).page.id, id)
+      assert.equal(index.position(id, true), i)
+      assert.equal(index.at(i, false), rows[i])
+    })
+  }
+})
+
+test('backup summary counts standalone chapters and excludes trashed chapters', async () => {
+  const db = new NodeSqliteExecutor()
+  await runMigrations(db)
+  const router = new LocalBackendRouter(db, new MemoryFileStore())
+  const backup = {
+    sources: [{ id: 'book-1', name: '自建书', kind: 'book' }],
+    chapterEdits: [0, 1].map(deleted => ({
+      source_id: 'book-1', id: 'c' + deleted, title: '测试章', body: '<p>正文</p>', deleted,
+    })),
+  }
+  const summary = await router.importZip(zipSync({ 'backup.json': strToU8(JSON.stringify(backup)) }), 'test.zip')
+  assert.equal(summary.pagesImported, 1)
 })

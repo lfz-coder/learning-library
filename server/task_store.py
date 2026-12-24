@@ -396,6 +396,8 @@ class TaskStore:
                 char_count INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL)""")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_chapter_history_lookup ON chapter_edit_history(source_id, page_id, id DESC)")
+            conn.execute("""CREATE TABLE IF NOT EXISTS chapter_orders(
+                source_id TEXT PRIMARY KEY, descending INTEGER NOT NULL DEFAULT 0)""")
             conn.execute("""CREATE TABLE IF NOT EXISTS reading_states(
                 source_id TEXT NOT NULL,page_id TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',
                 progress INTEGER NOT NULL DEFAULT 0,bookmarked INTEGER NOT NULL DEFAULT 0,
@@ -723,6 +725,7 @@ class TaskStore:
             conn.execute("DELETE FROM review_schedules WHERE source_id=? AND item_type IN ('cloze','chapter')", (source_id,))
             conn.execute("UPDATE vocabulary SET source_id=NULL, page_id=NULL WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM notes WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM chapter_orders WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM reading_states WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM imported_pages WHERE source_id=?", (source_id,))
             conn.execute("DELETE FROM page_versions WHERE source_id=?", (source_id,))

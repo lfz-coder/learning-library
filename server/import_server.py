@@ -1349,6 +1349,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send_empty(404)
 
     def do_GET(self) -> None:
+        if self.path.startswith("/api/chapter-order/"):
+            return self.chapter_order(unquote(self.path.split("/", 3)[3]), False)
         METRICS["requests"] += 1
         path_only, _, query = self.path.partition("?")
         if self.serve_content(path_only, head_only=False):
@@ -1565,7 +1567,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json(404, {"error": "Not found"})
 
+    def chapter_order(self, source_id: str, write: bool) -> None:
+        if not STORE.get_source(source_id) or STORE.is_archived(source_id):
+            return self.send_json(404, {"error": "资料源不存在或已移入回收站"})
+        if write:
+            try:
+                descending = self.read_json().get("descending")
+                if not isinstance(descending, bool):
+                    raise ValueError()
+            except (ValueError, AttributeError):
+                return self.send_json(400, {"error": "无效的章节顺序"})
+            with STORE.lock, STORE.db() as conn:
+                conn.execute("INSERT OR REPLACE INTO chapter_orders VALUES (?,?)", (source_id, descending))
+        else:
+            with STORE.db() as conn:
+                row = conn.execute("SELECT descending FROM chapter_orders WHERE source_id=?", (source_id,)).fetchone()
+                descending = bool(row and row[0])
+        return self.send_json(200, {"descending": descending})
+
     def do_PUT(self) -> None:
+        if self.path.startswith("/api/chapter-order/"):
+            return self.chapter_order(unquote(self.path.split("/", 3)[3]), True)
         if self.handle_mcp_admin("PUT"):
             return
         if self.handle_storage("PUT"):

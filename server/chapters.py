@@ -478,16 +478,21 @@ class Chapters:
                                 revision=old_rev,
                             )
                 sort_order = None
-                after_id = data.get("afterId")
-                if after_id and after_id in pages and after_id != page_id:
-                    anchor_order = float(pages[after_id].get("order", 0))
+                before_id = data.get("beforeId")
+                anchor_id = before_id or data.get("afterId")
+                if anchor_id and anchor_id in pages and anchor_id != page_id:
+                    anchor_order = float(pages[anchor_id].get("order", 0))
                     sibling_orders = sorted(
                         float(p.get("order", 0))
                         for p in pages.values()
                         if not p.get("deleted") and p["id"] != page_id and p.get("parentId") == parent
                     )
-                    following = [o for o in sibling_orders if o > anchor_order]
-                    sort_order = (anchor_order + following[0]) / 2.0 if following else anchor_order + 0.5
+                    if before_id:
+                        previous = [o for o in sibling_orders if o < anchor_order]
+                        sort_order = (anchor_order + previous[-1]) / 2.0 if previous else anchor_order - 0.5
+                    else:
+                        following = [o for o in sibling_orders if o > anchor_order]
+                        sort_order = (anchor_order + following[0]) / 2.0 if following else anchor_order + 0.5
                 deleted_flag = int(action == "delete")
                 deleted_at = utc_now() if deleted_flag else None
                 explicit_parent = 1 if ("parentId" in data and action != "delete") else 0

@@ -98,3 +98,59 @@ test('mobile UI polish: switch thumb bounds, single-row editor dock, media inser
   expect(insertBtnBox!.height).toBeLessThanOrEqual(36)
   expect(insertBtnBox!.width).toBeGreaterThanOrEqual(48)
 })
+
+test('mobile library manager: soft card borders/shadows and no duplicate continue strip when active is first', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/api/sources', route => route.fulfill({
+    json: [
+      { id: 'd2l-zh', name: '深度学习笔记', description: '从本地 Markdown 文件导入', kind: 'file', enabled: true, imported: true },
+    ],
+  }))
+  await page.route('**/api/import', route => route.fulfill({ json: [] }))
+  await page.goto('/')
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'koma-paper')
+  })
+
+  await page.locator('.mobile-bottom-nav').getByRole('button', { name: '资料' }).click()
+  const activeCard = page.locator('.source-card.active').first()
+  await expect(activeCard).toBeVisible()
+
+  // Single source (or active source already first): no duplicate "继续" hero strip
+  await expect(page.locator('.koma-shelf-hero')).toHaveCount(0)
+
+  // Soft 1px border & blurred soft shadow (no thick 1.5px dark border or hard 0px-blur offset shadow)
+  const cardStyle = await activeCard.evaluate(el => {
+    const cs = getComputedStyle(el)
+    return { borderWidth: cs.borderTopWidth, boxShadow: cs.boxShadow }
+  })
+  expect(parseFloat(cardStyle.borderWidth)).toBeLessThanOrEqual(1.1)
+  expect(cardStyle.boxShadow).not.toMatch(/\b[23]px\s+[23]px\s+0px/)
+
+  const pillStyle = await page.locator('.shelf-sidebar .shelf-item.active').first().evaluate(el => {
+    const cs = getComputedStyle(el)
+    return { borderWidth: cs.borderTopWidth, boxShadow: cs.boxShadow }
+  })
+  expect(parseFloat(pillStyle.borderWidth)).toBeLessThanOrEqual(1.1)
+  expect(pillStyle.boxShadow).not.toMatch(/\b1\.5px\s+1\.5px\s+0px/)
+})
+
+test('mobile library manager: shows continue strip when active source is not the first card', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/api/sources', route => route.fulfill({
+    json: [
+      { id: 'pinned-book', name: '置顶资料', description: '置顶项', kind: 'book', enabled: true, imported: true, pinned: true, pinnedAt: '2026-12-23T00:00:00Z' },
+      { id: 'd2l-zh', name: '深度学习笔记', description: '当前阅读', kind: 'file', enabled: true, imported: true },
+    ],
+  }))
+  await page.route('**/api/import', route => route.fulfill({ json: [] }))
+  await page.goto('/')
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'koma-paper')
+  })
+
+  await page.locator('.mobile-bottom-nav').getByRole('button', { name: '资料' }).click()
+  const hero = page.locator('.koma-shelf-hero')
+  await expect(hero).toBeVisible()
+  await expect(hero).toContainText('深度学习笔记')
+})

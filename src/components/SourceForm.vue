@@ -325,8 +325,6 @@ async function runProbeVideo(opts: { auto?: boolean } = {}) {
       probeResult.value = null
       if (inspected?.kind === 'audio' || inspected?.kind === 'image') {
         if (form.adapter === 'auto') form.adapter = 'media'
-      } else if (!opts.auto && inspected?.reason && !inspected?.protectedMedia) {
-        probeError.value = inspected.reason
       }
     }
   } catch (e) {
@@ -469,7 +467,7 @@ async function submit() {
     </div>
 
     <div
-      v-if="inspectResult && !probeResult"
+      v-if="inspectResult && !probeResult && distinctStreamCandidates.length <= 1"
       class="media-inspect-banner"
       :data-kind="inspectResult.kind"
       :data-protected="inspectResult.protectedMedia ? 'true' : undefined"
@@ -485,9 +483,9 @@ async function submit() {
       data-testid="media-stream-selector"
       aria-label="候选媒体流选择"
     >
-      <div class="media-stream-head">
-        <span class="media-stream-title">检测到多条公开媒体流</span>
-        <span class="media-stream-count">共 {{ distinctStreamCandidates.length }} 条</span>
+      <div class="media-stream-head" role="status">
+        <span v-if="inspectKindLabel" class="media-inspect-badge">{{ inspectKindLabel }}</span>
+        <span class="media-stream-title">{{ inspectResult?.reason || '检测到多条公开媒体流' }}</span>
       </div>
       <div class="media-stream-list" role="radiogroup" aria-label="选择要导入的媒体流">
         <button

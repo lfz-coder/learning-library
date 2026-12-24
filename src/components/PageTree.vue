@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ContentPage } from '../types/library'
-import { ancestorIds, buildTreeRows, resolveParentMap } from '../lib/chapterTree'
+import { ancestorIds, chapterIndex, buildTreeRows, resolveParentMap } from '../lib/chapterTree'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
+  index: ReturnType<typeof chapterIndex>
+  open: boolean
+  descending: boolean
   pages: ContentPage[]
   selected: ContentPage | null
   loading: boolean
@@ -26,7 +29,29 @@ const emit = defineEmits<{
 const DRAG_MIME = 'application/x-learning-chapter-id'
 const navRef = ref<HTMLElement>()
 const collapsed = ref(new Set<string>())
-const rows = computed(() => buildTreeRows(props.pages, collapsed.value, !!props.searching))
+const rows = computed(() => !collapsed.value.size || props.searching
+  ? props.index : chapterIndex(buildTreeRows(props.pages, collapsed.value, false)))
+const stride = 34
+const scrollTop = ref(0)
+const height = ref(800)
+const virtual = computed(() => rows.value.length > 48)
+const start = computed(() => virtual.value ? Math.max(0, Math.floor(scrollTop.value / stride) - 5) : 0)
+const windowRows = computed(() => {
+  const index = rows.value
+  const count = virtual.value ? Math.ceil(height.value / stride) + 11 : index.length
+  return Array.from({ length: Math.max(0, Math.min(count, index.length - start.value)) },
+    (_, i) => index.at(start.value + i, props.descending))
+})
+watch(navRef, (nav, _, cleanup) => {
+  if (!nav) return
+  const resize = new ResizeObserver(() => {
+    const opening = !height.value && nav.clientHeight
+    height.value = nav.clientHeight
+    if (opening) centerActiveRow(false)
+  })
+  resize.observe(nav)
+  cleanup(() => resize.disconnect())
+})
 const dragEnabled = computed(() => !props.searching && !props.loading)
 
 type DropZone = 'before' | 'inside' | 'after'
@@ -183,7 +208,7 @@ function onRowDrop(event: DragEvent, targetPage: ContentPage) {
     const existingChildren = props.pages
       .filter(p => (parentMap.get(p.id) ?? null) === nextParent && p.id !== sourceId)
       .map(p => p.id)
-    siblingIds = [...existingChildren, sourceId]
+    siblingIds = props.descending ? [sourceId, ...existingChildren] : [...existingChildren, sourceId]
     if (collapsed.value.has(targetPage.id)) {
       const next = new Set(collapsed.value)
       next.delete(targetPage.id)
@@ -196,7 +221,7 @@ function onRowDrop(event: DragEvent, targetPage: ContentPage) {
       .map(p => p.id)
     const targetIdx = siblings.indexOf(targetPage.id)
     if (targetIdx < 0) return
-    const insertIdx = currentDrop.zone === 'before' ? targetIdx : targetIdx + 1
+    const insertIdx = (currentDrop.zone === 'before') !== props.descending ? targetIdx : targetIdx + 1
     siblingIds = [...siblings.slice(0, insertIdx), sourceId, ...siblings.slice(insertIdx)]
   }
 
@@ -239,7 +264,16 @@ function toggle(id: string) {
 function centerActiveRow(smooth = true) {
   const nav = navRef.value
   const id = props.selected?.id
-  if (!nav || !id) return
+  if (!nav) return
+  if (virtual.value) {
+    const i = rows.value.position(id ?? '', props.descending)
+    const top = i < 0 ? 0 : Math.min(i * stride - nav.clientHeight * 0.36,
+      rows.value.length * stride + 16 - nav.clientHeight)
+    nav.scrollTop = Math.max(0, top)
+    scrollTop.value = nav.scrollTop
+    return
+  }
+  if (!id) return
   const activeEl = nav.querySelector<HTMLElement>(`.tree-row[data-page-id="${CSS.escape(id)}"]`)
   if (!activeEl) return
   const navRect = nav.getBoundingClientRect()
@@ -249,13 +283,23 @@ function centerActiveRow(smooth = true) {
   nav.scrollTo({ top: targetTop, behavior: smooth ? 'smooth' : 'auto' })
 }
 
+// A hidden rail has no scroll range. Reapply the selected position once visible.
+watch(() => props.open, open => {
+  if (open && virtual.value) centerActiveRow(false)
+}, { flush: 'post' })
+
+// Move the window before patching so a flip mounts only the final rows.
+watch(() => props.descending, () => {
+  if (virtual.value) centerActiveRow(false)
+  else void nextTick(() => centerActiveRow(false))
+})
 watch(
-  () => [props.selected?.id, props.pages.length] as const,
+  () => [props.selected?.id, props.index] as const,
   ([selectedId], prev) => {
     const prevId = prev?.[0]
-    if (!selectedId) return
+    if (!selectedId) return centerActiveRow(false)
     // Auto-expand any collapsed ancestor so the active chapter is always visible
-    const ancestors = ancestorIds(props.pages, selectedId)
+    const ancestors = collapsed.value.size ? ancestorIds(props.pages, selectedId) : []
     if (ancestors.some(id => collapsed.value.has(id))) {
       const next = new Set(collapsed.value)
       ancestors.forEach(id => next.delete(id))
@@ -267,7 +311,7 @@ watch(
 )
 </script>
 <template>
-  <nav ref="navRef" class="tree" aria-label="资料目录" @dragleave="onNavDragLeave">
+  <nav ref="navRef" @scroll="scrollTop = navRef?.scrollTop ?? 0" :class="{ windowed: virtual }" class="tree" aria-label="资料目录" @dragleave="onNavDragLeave">
     <p v-if="loading" class="tree-empty">正在加载目录…</p>
     <div v-else-if="error" class="tree-error">
       <strong>暂时无法打开这个资料源</strong>
@@ -286,7 +330,9 @@ watch(
     </p>
     <template v-else>
       <div
-        v-for="row in rows"
+        v-if="virtual" aria-hidden="true" :style="{ height: start * stride + 'px' }" />
+      <div
+        v-for="row in windowRows"
         :key="row.page.id"
         :data-page-id="row.page.id"
         class="tree-row"
@@ -389,6 +435,7 @@ watch(
           </button>
         </div>
       </div>
+      <div v-if="virtual" aria-hidden="true" :style="{ height: Math.max(0, rows.length - start - windowRows.length) * stride + 'px' }" />
     </template>
   </nav>
 </template>

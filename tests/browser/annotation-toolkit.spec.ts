@@ -37,6 +37,15 @@ test('multi-color highlights, underline/wavy styles, popover edits, LaTeX copy, 
   await page.goto('/')
   await expect(page.locator('#first')).toBeVisible()
   await expect(page.locator('#mixed .katex')).toBeVisible()
+  // The inline chart beside the formula should have a light background.
+  const chart = page.locator('#mixed img[alt="曲线图"]')
+  const pixel = await chart.evaluate(async (img: HTMLImageElement) => {
+    await img.decode()
+    const ctx = document.createElement('canvas').getContext('2d')!
+    ctx.drawImage(img, 0, 0)
+    return Array.from(ctx.getImageData(5, 5, 1, 1).data)
+  })
+  expect(Math.min(...pixel)).toBeGreaterThan(200)
 
   // 1. Pure highlight via color swatch dot (sky + wavy) without writing text
   await selectRange(page, '#first', 0, 4)

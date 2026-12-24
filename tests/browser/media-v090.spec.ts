@@ -124,11 +124,18 @@ test.describe('v0.9.0 Media Selector, yt-dlp Status, and Public Audio Playback',
     await urlInput.fill('https://cdn.example.com/single.mp3')
     await page.getByRole('button', { name: /智能识别/ }).click()
     await expect(page.getByTestId('media-stream-selector')).toHaveCount(0)
+    await expect(page.locator('.source-form .media-inspect-banner')).toHaveCount(1)
+    await expect(page.locator('.source-form .video-probe-note')).toHaveCount(0)
 
     await urlInput.fill('https://course.example.com/multi')
     await page.getByRole('button', { name: /智能识别/ }).click()
     const selector = page.getByTestId('media-stream-selector')
     await expect(selector).toBeVisible()
+    // Detected stream hint must appear exactly once (no duplicate banner or video-probe-note)
+    await expect(page.locator('.source-form .media-inspect-banner')).toHaveCount(0)
+    await expect(page.locator('.source-form .video-probe-note')).toHaveCount(0)
+    const formText = (await page.locator('.source-form').textContent()) ?? ''
+    expect(formText.match(/已在页面中探测到 3 条可用媒体流/g)).toHaveLength(1)
     const radios = selector.getByRole('radio')
     await expect(radios).toHaveCount(3)
     await expect(radios.nth(0)).toHaveAttribute('aria-checked', 'true')
@@ -191,5 +198,20 @@ test.describe('v0.9.0 Media Selector, yt-dlp Status, and Public Audio Playback',
     const box = await audioEl.boundingBox()
     expect(box).not.toBeNull()
     expect(box?.width ?? 999).toBeLessThanOrEqual(390)
+
+    const reason = '已在页面中探测到 2 条可用媒体流'
+    await page.route('**/api/media/inspect', route => route.fulfill({ json: {
+      kind: 'video', platform: 'html5', reason, canHostLocally: true,
+      candidates: [1, 2].map(n => ({ kind: 'video', url: `https://cdn.example.com/${n}.mp4`, label: `视频 ${n}`, streamType: 'direct' })),
+    } }))
+    await page.locator('.mobile-bottom-nav').getByRole('button', { name: '资料' }).click()
+    await page.getByRole('button', { name: '添加资料', exact: true }).click()
+    await page.getByRole('menuitem', { name: /新建在线/ }).click()
+    await page.getByLabel(/在线地址/).fill('https://course.example.com/multi')
+    await page.getByRole('button', { name: /智能识别/ }).click()
+    await expect(page.getByText(reason, { exact: true })).toHaveCount(1)
+    const selector = page.getByTestId('media-stream-selector')
+    await expect(selector.getByRole('radio')).toHaveCount(2)
+    expect(await selector.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true)
   })
 })

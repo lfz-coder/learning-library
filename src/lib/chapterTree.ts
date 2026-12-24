@@ -201,3 +201,36 @@ export function extractToc(root: HTMLElement): TocItem[] {
   }
   return items
 }
+
+// A subtree occupies a contiguous interval in preorder. In descending order,
+// all rows after that interval precede its root, as do its own ancestors.
+export function chapterIndex(rows: TreeRow[]) {
+  const positions = new Map<string, number>()
+  const nested = rows.some(row => row.folder)
+  const reverse = nested ? new Uint32Array(rows.length) : undefined
+  const inverse = nested ? new Uint32Array(rows.length) : undefined
+  const ends: number[] = []
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const { page, depth } = rows[i]
+    positions.set(page.id, i)
+    if (reverse && inverse) {
+      while (ends.length && rows[ends[ends.length - 1]].depth > depth) ends.pop()
+      const end = ends[ends.length - 1] ?? rows.length
+      const rank = rows.length - end + depth
+      reverse[rank] = i
+      inverse[i] = rank
+      ends.push(i)
+    }
+  }
+  return {
+    length: rows.length,
+    at(i: number, descending: boolean) {
+      return rows[descending ? reverse?.[i] ?? rows.length - 1 - i : i]
+    },
+    position(id: string, descending: boolean) {
+      const i = positions.get(id)
+      if (i === undefined) return -1
+      return descending ? inverse?.[i] ?? rows.length - 1 - i : i
+    },
+  }
+}

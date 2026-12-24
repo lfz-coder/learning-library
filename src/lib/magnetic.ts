@@ -38,8 +38,33 @@ function hideCapsule(group: HTMLElement) {
   if (cap) cap.classList.remove('visible')
 }
 
+// Android WebView can skip :active during a touch. Observe the primary
+// pointer without capturing it or cancelling scrolling and text selection.
+function initTouchFeedback() {
+  let pressed: Element | null = null
+  const clear = () => {
+    pressed?.removeAttribute('data-touch-pressed')
+    pressed = null
+  }
+  const options = { capture: true, passive: true }
+  document.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.pointerType !== 'touch') return
+    clear()
+    if (!(event.target instanceof Element)) return
+    pressed = event.target.closest('button, summary, a[href], [role], .source-card')
+    pressed?.setAttribute('data-touch-pressed', '')
+  }, options)
+  const release = (event: PointerEvent) => {
+    if (event.isPrimary && event.pointerType === 'touch') clear()
+  }
+  document.addEventListener('pointerup', release, options)
+  document.addEventListener('pointercancel', release, options)
+  window.addEventListener('blur', clear)
+}
+
 export function initMagneticInteractions() {
   if (typeof window === 'undefined') return
+  initTouchFeedback()
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
   const fine = window.matchMedia('(pointer: fine)')
   const enabled = () => !reduced.matches && fine.matches

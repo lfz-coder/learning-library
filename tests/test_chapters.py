@@ -31,3 +31,14 @@ class ChapterTests(unittest.TestCase):
             self.assertEqual(reopened.list("book")["pages"][1]["parentId"],"a")
             with self.assertRaises(ValueError):
                 reopened.change("book","a","update",{"parentId":"b"})
+
+    def test_insert_before_stable_id_keeps_original_siblings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'book').mkdir()
+            (root / 'book/manifest.json').write_text(json.dumps({
+                'pages': [{'id': 'a', 'title': 'A'}, {'id': 'b', 'title': 'B'}]
+            }))
+            chapters = Chapters(TaskStore(root / 'library.db'), root)
+            created = chapters.change('book', None, 'create', {'title': 'C', 'beforeId': 'b'})
+            self.assertEqual([p['id'] for p in chapters.list('book')['pages']], ['a', created['id'], 'b'])

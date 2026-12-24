@@ -72,6 +72,7 @@ async function stubApi(page: Page, state: StubState) {
     const url = new URL(request.url())
     const path = url.pathname
     const method = request.method()
+    if (method === 'GET' && path.startsWith('/api/chapter-order/')) return route.fulfill({ json: { descending: false } })
 
     if (path === '/api/convert/formats') {
       const ext = url.searchParams.get('ext')

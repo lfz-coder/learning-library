@@ -533,6 +533,14 @@ const matches = computed(() => {
   return [...pinned, ...regular]
 })
 
+// Hide the mobile continue-reading strip when the active source is already the first visible card
+const showContinueHero = computed(() => {
+  if (form.value || search.value.trim() || selectedShelf.value !== 'all') return false
+  const active = activeSourceItem.value
+  if (!active) return false
+  return matches.value.length > 1 && matches.value[0]?.id !== active.id
+})
+
 const contentEls = new Map<string, HTMLElement>()
 const overflowingIds = ref<Set<string>>(new Set())
 let resizeObserver: ResizeObserver | null = null
@@ -1107,8 +1115,8 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       </div>
 
       <div ref="sourceScrollRef" class="source-scroll">
-        <!-- Mobile Compact Continue-Reading Strip (hidden on desktop) -->
-        <section v-if="!form && !search.trim() && selectedShelf === 'all' && activeSourceItem" class="koma-shelf-hero" aria-label="继续阅读">
+        <!-- Mobile Compact Continue-Reading Strip (hidden on desktop or when active card is already first) -->
+        <section v-if="showContinueHero && activeSourceItem" class="koma-shelf-hero" aria-label="继续阅读">
           <div class="koma-hero-card">
             <div class="koma-hero-main">
               <span class="koma-hero-badge">继续</span>

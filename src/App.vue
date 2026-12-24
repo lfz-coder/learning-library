@@ -15,7 +15,8 @@ import { clearReadingPosition, getReadingPosition, saveReadingPosition } from '.
 import { clearVideoProgressByPage, clearVideoProgressBySource } from './lib/videoProgress'
 import { dispatchVideoSeek } from './lib/videoStudy'
 import { formatBlockquote } from './lib/selectionMarkdown'
-import type { TocItem } from './lib/chapterTree'
+import { useChapterOrder } from './composables/useChapterOrder'
+import { buildTreeRows, chapterIndex, type TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
 import { importLocalFile, isLocalBackend, SUPPORTED_LOCAL_IMPORT_ACCEPT } from './lib/backend'
 import { Capacitor, registerPlugin } from '@capacitor/core'
@@ -87,6 +88,7 @@ async function onOfflineZipPicked(event: Event) {
   try {
     const summary = await importLocalFile(file)
     await refreshSources()
+    if (summary.format === 'zip') reloadOrder()
     if (summary.sourceId) {
       activeId.value = summary.sourceId
       await library.load(summary.sourceId, summary.firstPageId ?? undefined)
@@ -179,6 +181,18 @@ const catalogPages = computed(() => {
     return filtered.value.filter(p => reviewIds.value.has(p.id))
   }
   return filtered.value
+})
+
+const { descending, ready: orderReady, toggle: toggleOrder, reload: reloadOrder } = useChapterOrder(activeId, message => showToast(message, 'error'))
+const catalogIndex = computed(() => chapterIndex(buildTreeRows(catalogPages.value, new Set(), true)))
+const neighbors = computed(() => {
+  const index = catalogIndex.value
+  const desc = descending.value
+  const i = index.position(selected.value?.id ?? '', desc)
+  return {
+    prev: i > 0 ? index.at(i - 1, desc).page : null,
+    next: i >= 0 && i + 1 < index.length ? index.at(i + 1, desc).page : null,
+  }
 })
 
 function toggleBookmark() {
@@ -827,11 +841,16 @@ async function deleteChapter(page: ContentPage) {
   })
   if (!ok) return
   try {
-    await api(chapterUrl(activeId.value, page.id), 'DELETE')
+    const sid = activeId.value
+    const target = selected.value?.id === page.id
+      ? neighbors.value.next?.id ?? neighbors.value.prev?.id ?? page.parentId
+      : selected.value?.id
+    await api(chapterUrl(sid, page.id), 'DELETE')
+    if (sid !== activeId.value) return
     if (selected.value?.id === page.id) authoring.value = null
     exportPopover.invalidateFrameworks(activeId.value)
     showToast('章节已移入回收站', 'info')
-    await library.load(activeId.value, page.parentId ?? undefined)
+    await library.load(sid, target ?? undefined)
   } catch (e) {
     showToast(e instanceof Error ? e.message : '删除章节失败', 'error')
   }
@@ -1506,6 +1525,18 @@ function onDrop(event: DragEvent) {
 function onGlobalShortcut(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return
 
+  if (!event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+      !authoring.value && !paletteOpen.value && !document.querySelector('dialog[open], [role="dialog"]') &&
+      !(event.target as HTMLElement)?.closest?.('input, textarea, select, button, [contenteditable], video, audio, [role="slider"], [role="tab"]')) {
+    const page = event.key === 'ArrowLeft' ? neighbors.value.prev : neighbors.value.next
+    if (page) {
+      event.preventDefault()
+      void choosePage(page)
+    }
+    return
+  }
+
   const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
   const isCmdK = isMacPlatform
     ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
@@ -1568,6 +1599,7 @@ onBeforeUnmount(() => {
 })
 
 async function onBackupRestored() {
+  reloadOrder()
   exportPopover.invalidateFrameworks()
   await refreshSources()
   await library.load(activeId.value, selected.value?.id)
@@ -2217,10 +2249,18 @@ watch(tasks, (next, previous) => {
                 >
                   回收站 ({{ chapterTrash.length }})
                 </button>
+                <button type="button" class="chapter-order" data-sound="none" :disabled="!orderReady"
+                  :aria-pressed="descending" :title="descending ? '切换为正序' : '切换为倒序'" @click="toggleOrder">
+                  <span aria-hidden="true">↑</span>{{ descending ? '倒序' : '正序' }}
+                </button>
               </div>
             </div>
 
             <PageTree
+              :key="activeId"
+              :descending="descending"
+              :open="leftOpen"
+              :index="catalogIndex"
               :searching="!!query.trim() || catalogFilter !== 'all'"
               :filter-mode="catalogFilter"
               :bookmarked-ids="bookmarkedIds"
@@ -2267,6 +2307,7 @@ watch(tasks, (next, previous) => {
             :page="selected"
             :pages="pages"
             :html="localHtml"
+            :descending="descending"
             :anchor-page="authoring.anchorPage"
             :mode="authoring.mode"
             :initial-anchor="editorInitialAnchor"
@@ -2307,6 +2348,7 @@ watch(tasks, (next, previous) => {
           <div v-else :key="'read-' + activeId + '/' + selected?.id">
             <ReaderPane
               ref="readerRef"
+              :neighbors="neighbors"
               :source="activeSource"
               :importing="!!activeId && isBusy(activeId)"
               :task="currentTask"

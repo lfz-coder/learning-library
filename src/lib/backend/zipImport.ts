@@ -648,6 +648,7 @@ async function importBackupZip(
     importedPages?: BackupRow[]
     chapterEdits?: BackupRow[]
     notes?: BackupRow[]
+    chapterOrders?: BackupRow[]
     readingStates?: BackupRow[]
     vocabulary?: BackupRow[]
     reviewSchedules?: BackupRow[]
@@ -661,7 +662,7 @@ async function importBackupZip(
   if (!payload || !['sources', 'notes', 'readingStates', 'archivedSources', 'chapterEdits', 'vocabulary', 'sourceGroups'].some(k => Array.isArray(Reflect.get(payload, k)))) {
     throw new Error('备份文件格式无效')
   }
-  for (const key of ['sources', 'archivedSources', 'notes', 'readingStates', 'chapterEdits', 'sourceGroups',
+  for (const key of ['sources', 'archivedSources', 'notes', 'chapterOrders', 'readingStates', 'chapterEdits', 'sourceGroups',
     'importedPages', 'chapterSubtitles', 'vocabulary', 'reviewSchedules']) {
     if (key in payload && !Array.isArray(Reflect.get(payload, key))) throw new Error('备份数据表格式无效')
   }
@@ -723,7 +724,7 @@ async function importBackupZip(
     }
   }
 
-  let pagesImported = 0
+  const restoredPages = new Set<string>()
   let notesImported = 0
 
   await db.transaction(async (tx = db) => {
@@ -766,20 +767,23 @@ async function importBackupZip(
       for (let i = 0; i < mPages.length; i++) {
         if (!str(mPages[i].id)) continue
         await insertPage(sid, mPages[i], i)
-        pagesImported++
+        restoredPages.add(JSON.stringify([sid, str(mPages[i].id)]))
       }
     }
     for (const p of list(payload.importedPages)) {
       const sid = str(p.source_id)
       if (!sourceIds.has(sid) || manifestPages.has(sid) || !str(p.id)) continue
       if (p.status && !['succeeded', 'completed'].includes(str(p.status))) continue
-      await insertPage(sid, p, pagesImported)
-      pagesImported++
+      await insertPage(sid, p, restoredPages.size)
+      restoredPages.add(JSON.stringify([sid, str(p.id)]))
     }
 
     for (const e of list(payload.chapterEdits)) {
       const sid = str(e.source_id)
       if (!sourceIds.has(sid) || !str(e.id)) continue
+      const key = JSON.stringify([sid, str(e.id)])
+      if (e.deleted) restoredPages.delete(key)
+      else restoredPages.add(key)
       await tx.run(
         `INSERT OR REPLACE INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -788,6 +792,12 @@ async function importBackupZip(
       )
     }
 
+    for (const pref of list(payload.chapterOrders)) {
+      const sid = str(pref.source_id)
+      if (sourceIds.has(sid) && (pref.descending === 0 || pref.descending === 1)) {
+        await tx.run('INSERT OR REPLACE INTO app_meta(key,value) VALUES (?,?)', ['chapter-order:' + sid, String(pref.descending)])
+      }
+    }
     for (const st of list(payload.readingStates)) {
       const sid = str(st.source_id)
       if (!sourceIds.has(sid) || !str(st.page_id)) continue
@@ -854,7 +864,7 @@ async function importBackupZip(
     format: 'backup-zip',
     sourceId: firstSource?.id || '',
     sourceName: sources.length > 1 ? `${firstSource.name} 等 ${sources.length} 个资料源` : firstSource?.name || '备份知识库',
-    pagesImported,
+    pagesImported: restoredPages.size,
     assetsImported,
     notesImported,
     subtitlesIndexed: 0,

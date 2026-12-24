@@ -72,6 +72,8 @@ class BackupZipTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_zip_roundtrip_excludes_sensitive_data_and_versions(self) -> None:
+        with self.store1.db() as conn:
+            conn.execute("INSERT INTO chapter_orders VALUES (?,?)", ("book-a", 1))
         zip_path, filename, meta = create_backup_zip(self.store1, self.root1)
         try:
             self.assertTrue(filename.endswith(".zip"))
@@ -106,6 +108,8 @@ class BackupZipTests(unittest.TestCase):
 
             self.assertEqual(res["restoredFiles"], 3)
             self.assertEqual(ensure_mcp_config(store2)["token"], local_token_before)
+            with store2.db() as conn:
+                self.assertEqual(conn.execute("SELECT descending FROM chapter_orders WHERE source_id='book-a'").fetchone()[0], 1)
             self.assertIsNotNone(store2.get_source("book-a"))
             self.assertIn("修订正文含图片", chapters2.body("book-a", self.pid)["body"])
             self.assertEqual(len(chapters2.list_history("book-a", self.pid)["items"]), 1)

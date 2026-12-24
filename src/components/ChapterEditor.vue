@@ -29,6 +29,7 @@ const props = defineProps<{
   page: ContentPage | null
   pages: ContentPage[]
   html: string
+  descending?: boolean
   anchorPage?: ContentPage | null
   mode: 'create' | 'edit'
   initialAnchor?: ViewportAnchor | null
@@ -240,7 +241,7 @@ const parentOptions = computed(() => {
   })
 })
 
-function computeAfterId(): string | undefined {
+function insertionAnchor(): string | undefined {
   if (props.mode !== 'create' || !props.anchorPage) return undefined
   const targetParent = parentId.value || null
   // Walk up from anchorPage to find the node whose parent matches targetParent so insertion lands right below it.
@@ -391,10 +392,10 @@ async function save() {
   error.value = ''
   try {
     const isEdit = props.mode === 'edit' && !!props.page
-    const payload: { title: string; parentId: string | null; afterId?: string; body?: string; revision?: number } = {
+    const payload: { title: string; parentId: string | null; afterId?: string; beforeId?: string; body?: string; revision?: number } = {
       title: cleanTitle,
       parentId: parentId.value || null,
-      afterId: computeAfterId(),
+      [props.descending ? 'beforeId' : 'afterId']: insertionAnchor(),
       revision: isEdit ? (props.page!.revision ?? 0) : undefined,
     }
     const finalRichBody = editorMode.value === 'rich' ? flushCurrentRichToBacking() : richBody.value
