@@ -101,9 +101,9 @@ jobs:
   build-desktop:
     name: Build Desktop (${{ matrix.platform }})
     needs: verify
-    fail-fast: false
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - platform: win-x64
