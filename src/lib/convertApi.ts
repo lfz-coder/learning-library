@@ -78,17 +78,51 @@ async function postJson<T>(url: string, body: unknown, fallback: string): Promis
   return readJson<T>(response, fallback)
 }
 
-/** One request per file; the returned task is the normal import task shape. */
-export async function uploadForIngest(file: File, target: 'html' | 'md'): Promise<ImportTask> {
+/** Strip the trailing file extension for cleaner default source display names. */
+export function stripFileExtension(filename: string): string {
+  const trimmed = (filename || '').trim()
+  if (!trimmed) return ''
+  const stripped = trimmed.replace(/\.[^./\\]+$/, '').trim()
+  return stripped || trimmed
+}
+
+/** One request per file; the returned task is the normal import task shape.
+ * When `options.replaceSourceId` is provided, replaces an existing file source in place.
+ */
+export async function uploadForIngest(
+  file: File,
+  target: 'html' | 'md',
+  options?: { replaceSourceId?: string },
+): Promise<ImportTask> {
   const data = await fileToDataUrl(file)
+  const replaceSourceId = options?.replaceSourceId?.trim() || undefined
+  const body: Record<string, unknown> = {
+    filename: file.name,
+    data,
+    target,
+    ...(replaceSourceId ? { replaceSourceId } : { name: stripFileExtension(file.name) }),
+  }
   return postJson<ImportTask>(
     '/api/import/file',
-    { name: file.name, filename: file.name, data, target },
-    '上传文件失败',
+    body,
+    replaceSourceId ? '重新上传并替换文件失败' : '上传文件失败',
   )
 }
 
 export async function startFileConvert(files: File[], target: string): Promise<ConvertJob> {
+  if (typeof FormData !== 'undefined') {
+    const form = new FormData()
+    form.append('target', target)
+    for (const file of files) {
+      form.append('files', file, file.name)
+    }
+    const response = await backendFetch('/api/convert/file', {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT),
+    })
+    return readJson<ConvertJob>(response, '提交转换失败')
+  }
   const payload = await Promise.all(
     files.map(async file => ({ filename: file.name, data: await fileToDataUrl(file) })),
   )
@@ -129,6 +163,7 @@ export interface ImportedChapterResult {
   parentId: string | null
   format: 'md' | 'html'
   assetCount: number
+  warnings?: string[]
 }
 
 /** Import one local document directly as a new chapter inside an existing source. */

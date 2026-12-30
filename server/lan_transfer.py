@@ -16,27 +16,32 @@ from __future__ import annotations
 import hashlib
 import html as html_lib
 import json
+import mimetypes
 import os
 import posixpath
 import re
 import secrets
 import shutil
 import socket
+import stat as stat_mod
 import tempfile
 import threading
 import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
-from urllib.parse import quote, unquote
+from typing import Any, Callable
+from urllib.parse import parse_qsl, quote, unquote
 
+from .auto_backup import build_hot_snapshot_temp_zip
+from .backup import _select_source_folders
 from .chapters import Chapters
-from .exporter import export_source_zip
+from .exporter import build_single_source_meta, export_source_zip_to_path
 from .file_import import markdown_wrapper
-from .models import FILE_SOURCE_KIND, SourceConfig
+from .models import UPLOAD_SOURCE_ORIGIN, SourceConfig, normalize_imported_kind
 from .snapshot_files import identifier, publish
 from .task_store import TaskStore
+from .trash import validate_safe_id
 
 DEFAULT_LAN_PORT = 8788
 DEFAULT_TTL_SECONDS = 30 * 60  # 30 minutes
@@ -46,6 +51,102 @@ MAX_ZIP_UPLOAD_BYTES = 512 * 1024 * 1024  # 512 MB
 MAX_ZIP_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024  # 1 GB
 MAX_ZIP_ENTRIES = 5000
 STREAM_CHUNK_BYTES = 64 * 1024
+MEDIA_STREAM_CHUNK_BYTES = 256 * 1024
+
+_EXCLUDED_MEDIA_FILENAMES_LOWER = frozenset({".ds_store", "thumbs.db", ".mirror-index.json"})
+_EXCLUDED_MEDIA_SUFFIXES = (".tmp", ".part")
+_ALLOWED_SOURCE_HTML_EXTS = frozenset({".html", ".htm"})
+_DEFAULT_MEDIA_MANIFEST_LIMIT = 2000
+_MAX_MEDIA_MANIFEST_LIMIT = 10000
+_MEDIA_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".vtt": "text/vtt; charset=utf-8",
+    ".srt": "text/plain; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".drawio": "application/xml; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
+    ".pdf": "application/pdf",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".ogv": "video/ogg",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
+
+
+def _guess_media_content_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in _MEDIA_MIME_TYPES:
+        return _MEDIA_MIME_TYPES[ext]
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+def _parse_byte_range(range_header: str | None, file_size: int) -> tuple[int, int] | None:
+    if not range_header:
+        return None
+    raw = range_header.strip()
+    if not raw.lower().startswith("bytes="):
+        return None
+    spec = raw[6:].strip()
+    if not spec or "," in spec:
+        return None
+    start_str, sep, end_str = spec.partition("-")
+    if not sep:
+        return None
+    start_str = start_str.strip()
+    end_str = end_str.strip()
+    # Validate syntax strictly with ASCII digits BEFORE checking file_size <= 0
+    if not start_str:
+        if not end_str or not (end_str.isascii() and end_str.isdigit()):
+            return None
+        suffix = int(end_str)
+        if file_size <= 0 or suffix <= 0:
+            raise ValueError("unsatisfiable suffix range")
+        start = max(0, file_size - suffix)
+        return start, file_size - 1
+    if not (start_str.isascii() and start_str.isdigit()):
+        return None
+    if end_str and not (end_str.isascii() and end_str.isdigit()):
+        return None
+    start = int(start_str)
+    if file_size <= 0 or start >= file_size:
+        raise ValueError("range start beyond end of file")
+    if not end_str:
+        end = file_size - 1
+    else:
+        end = int(end_str)
+        if end < start:
+            raise ValueError("range end before start")
+        end = min(end, file_size - 1)
+    return start, end
+
+
+def _is_excluded_media_name(name: str) -> bool:
+    if not name:
+        return True
+    lower = name.lower()
+    if lower in _EXCLUDED_MEDIA_FILENAMES_LOWER:
+        return True
+    return lower.endswith(_EXCLUDED_MEDIA_SUFFIXES) or lower.startswith(".koma-mirror-")
 
 
 def _is_private_lan_ip(ip: str) -> bool:
@@ -154,8 +255,10 @@ def _parse_frontmatter(md_text: str) -> tuple[dict[str, str], str]:
         k, v = line.split(":", 1)
         key = k.strip()
         val = v.strip()
-        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-            val = val[1:-1].replace('\\"', '"')
+        if val.startswith('"') and val.endswith('"') and len(val) >= 2:
+            val = re.sub(r'\\(["\\])', r"\1", val[1:-1])
+        elif val.startswith("'") and val.endswith("'") and len(val) >= 2:
+            val = val[1:-1]
         if key:
             meta[key] = val
     return meta, normalized[end_idx + 5:].lstrip("\n")
@@ -363,10 +466,15 @@ def import_offline_zip_to_desktop(
             pages: list[dict[str, Any]] = []
             depth_stack: list[tuple[int, str]] = []
             markdown_bodies: list[tuple[dict[str, Any], str, str]] = []
+            incoming_source_kind = ""
 
             for order_idx, (toc_title, rel, depth) in enumerate(ordered):
                 raw_md = zf.read(safe_entries[rel]).decode("utf-8", errors="replace")
                 meta, body = _parse_frontmatter(raw_md)
+                if not incoming_source_kind and meta.get("source_kind"):
+                    cand_kind = meta["source_kind"].strip()
+                    if cand_kind and cand_kind.lower() != "file":
+                        incoming_source_kind = cand_kind
                 # Preserve the sender’s note appendix in the independent copy.
                 title = (meta.get("title") or toc_title or Path(rel).stem or f"章节 {order_idx + 1}").strip()
                 rewritten_md = _rewrite_markdown_assets(body, rel, source_id)
@@ -415,7 +523,8 @@ def import_offline_zip_to_desktop(
                 name=base_name,
                 homepage="",
                 description=readme_desc or "通过手机局域网快传同步导入",
-                kind=FILE_SOURCE_KIND,
+                kind=normalize_imported_kind(incoming_source_kind, default="notes"),
+                sourceOrigin=UPLOAD_SOURCE_ORIGIN,
             )
             from .file_commit import file_commit
             files = [(p, Path(source_id) / p.relative_to(source_dir)) for p in source_dir.rglob("*") if p.is_file()]
@@ -463,6 +572,7 @@ class LanTransferManager:
         project_root: Path | None = None,
         cache_dir: Path | None = None,
         local_prefs_path: Path | None = None,
+        on_mutation: Callable[[str], None] | None = None,
     ) -> None:
         self.store = store
         self.chapters = chapters
@@ -471,6 +581,7 @@ class LanTransferManager:
         self.project_root = project_root or Path(__file__).resolve().parents[1]
         self.cache_dir = cache_dir
         self.local_prefs_path = local_prefs_path
+        self.on_mutation = on_mutation
         self._lock = threading.RLock()
         self._enabled = False
         self._pair_code = ""
@@ -480,6 +591,10 @@ class LanTransferManager:
         self._thread: threading.Thread | None = None
         self._port = 0
         self._apk_sha_cache: tuple[str, float, int, str] | None = None
+        self._media_sha_cache: dict[str, tuple[int, int, str]] = {}
+        self._full_manifest_cache: tuple[float, list[dict[str, Any]], int] | None = None
+        self._auth_failures: dict[str, list[float]] = {}
+        self._auth_lockout_until: dict[str, float] = {}
         self._custom_apk_path: Path | None = self._load_configured_apk_path()
 
     def _load_configured_apk_path(self) -> Path | None:
@@ -661,12 +776,45 @@ class LanTransferManager:
     def _generate_code(self) -> str:
         return f"{secrets.randbelow(1_000_000):06d}"
 
-    def verify_pair_code(self, provided: str | None) -> bool:
+    _AUTH_MAX_FAILURES = 10
+    _AUTH_FAILURE_WINDOW_SECONDS = 60.0
+    _AUTH_LOCKOUT_SECONDS = 30.0
+    _FULL_MANIFEST_CACHE_TTL_SECONDS = 20.0
+
+    def verify_pair_code_with_status(self, provided: str | None, client_ip: str = "") -> tuple[bool, bool]:
+        """Verify pair code with per-client rate-limit protection against brute-force guessing.
+        Returns `(ok, rate_limited)`.
+        """
+        key = (client_ip or "global").strip() or "global"
+        now = time.monotonic()
         with self._lock:
             self._check_expired_locked()
-            if not self._enabled or not self._pair_code or not provided:
-                return False
-            return secrets.compare_digest(provided.strip(), self._pair_code)
+            if not self._enabled or not self._pair_code:
+                return False, False
+            lockout_until = self._auth_lockout_until.get(key, 0.0)
+            if now < lockout_until:
+                return False, True
+            if provided and secrets.compare_digest(provided.strip(), self._pair_code):
+                self._auth_failures.pop(key, None)
+                self._auth_lockout_until.pop(key, None)
+                return True, False
+            # Record failed attempt within sliding window
+            recent = [t for t in self._auth_failures.get(key, []) if now - t <= self._AUTH_FAILURE_WINDOW_SECONDS]
+            recent.append(now)
+            if len(recent) >= self._AUTH_MAX_FAILURES:
+                self._auth_failures[key] = []
+                self._auth_lockout_until[key] = now + self._AUTH_LOCKOUT_SECONDS
+                return False, True
+            self._auth_failures[key] = recent
+            return False, False
+
+    def verify_pair_code(self, provided: str | None, client_ip: str = "") -> bool:
+        ok, _rate_limited = self.verify_pair_code_with_status(provided, client_ip=client_ip)
+        return ok
+
+    def invalidate_manifest_cache(self) -> None:
+        with self._lock:
+            self._full_manifest_cache = None
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -724,6 +872,9 @@ class LanTransferManager:
             self._pair_code = self._generate_code()
             self._expires_at = time.time() + ttl
             self._enabled = True
+            self._auth_failures.clear()
+            self._auth_lockout_until.clear()
+            self._full_manifest_cache = None
 
             t = threading.Thread(
                 target=server.serve_forever,
@@ -747,6 +898,8 @@ class LanTransferManager:
                 new_code = self._generate_code()
             self._pair_code = new_code
             self._expires_at = time.time() + self._ttl_seconds
+            self._auth_failures.clear()
+            self._auth_lockout_until.clear()
             return self.status()
 
     def _stop_server_locked(self) -> None:
@@ -758,6 +911,9 @@ class LanTransferManager:
         self._port = 0
         self._server = None
         self._thread = None
+        self._auth_failures.clear()
+        self._auth_lockout_until.clear()
+        self._full_manifest_cache = None
         if server is not None:
             try:
                 server.shutdown()
@@ -785,20 +941,400 @@ class LanTransferManager:
                 pages = self.chapters.list(sid).get("pages", [])
             except Exception:
                 pages = []
-            folder = self.root / sid
-            if not folder.is_dir() and sid == "d2l-zh":
-                folder = self.root / "d2l"
+            try:
+                folder_name = self._resolve_folder_for_source_id(sid)
+            except (KeyError, ValueError):
+                folder_name = sid
+            folder = self.root / folder_name
             est_bytes = _estimate_dir_bytes(folder)
             result.append({
                 "id": sid,
                 "name": s.get("name") or sid,
                 "description": s.get("description") or "",
-                "kind": s.get("kind") or "web",
+                "kind": s.get("kind") or "website",
                 "pageCount": len(pages),
                 "estimatedBytes": est_bytes,
                 "imported": (folder / "manifest.json").is_file() or len(pages) > 0,
             })
         return result
+
+    def _all_sources_map(self) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        try:
+            with self.store.lock, self.store.db() as conn:
+                rows = conn.execute("SELECT id, payload FROM sources ORDER BY created_at").fetchall()
+                for r in rows:
+                    sid = str(r["id"] or "")
+                    if not sid:
+                        continue
+                    try:
+                        payload = json.loads(r["payload"]) if r["payload"] else {}
+                    except Exception:
+                        payload = {}
+                    out[sid] = payload if isinstance(payload, dict) else {}
+                return out
+        except Exception:
+            for s in self.store.list_sources():
+                sid = str(s.get("id") or "")
+                if sid:
+                    out[sid] = s
+            return out
+
+    def _all_source_ids(self) -> list[str]:
+        return list(self._all_sources_map().keys())
+
+    def _source_folder_hints(self, sources_map: dict[str, dict[str, Any]] | None = None) -> dict[str, str]:
+        smap = sources_map if sources_map is not None else self._all_sources_map()
+        hints: dict[str, str] = {}
+        for sid, payload in smap.items():
+            raw = str(payload.get("folder") or "").strip()
+            if raw and "/" not in raw and "\\" not in raw and raw not in (".", ".."):
+                hints[sid] = raw
+        return hints
+
+    def _allowed_source_folders(self) -> list[str]:
+        smap = self._all_sources_map()
+        return _select_source_folders(
+            self.root.resolve(),
+            list(smap.keys()),
+            source_folder_hints=self._source_folder_hints(smap),
+        )
+
+    def _resolve_folder_for_source_id(
+        self,
+        source_id: str,
+        *,
+        sources_map: dict[str, dict[str, Any]] | None = None,
+    ) -> str:
+        sid = validate_safe_id(source_id, "资料源 ID")
+        smap = sources_map if sources_map is not None else self._all_sources_map()
+        if sid not in smap and self.store.get_source(sid) is None:
+            raise KeyError("资料源不存在")
+        root_resolved = self.root.resolve()
+        if (root_resolved / sid).is_dir():
+            return sid
+        payload = smap.get(sid) or self.store.get_source(sid) or {}
+        hint = str(payload.get("folder") or "").strip()
+        if hint and "/" not in hint and "\\" not in hint and hint not in (".", ".."):
+            if (root_resolved / hint).is_dir():
+                return hint
+        if sid == "d2l-zh" and (root_resolved / "d2l").is_dir():
+            return "d2l"
+        return sid
+
+    def _load_db_media_hints(self, source_id: str | None = None) -> dict[str, tuple[int, str, str]]:
+        """Read known (size, sha256, content_type) hints keyed by logical relPath (`<source_id>/...` or `_media/...`)."""
+        hints: dict[str, tuple[int, str, str]] = {}
+        try:
+            with self.store.lock, self.store.db() as conn:
+                if source_id:
+                    rows = conn.execute(
+                        "SELECT source_id, local_path, size, checksum, content_type FROM imported_assets WHERE source_id=?",
+                        (source_id,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT source_id, local_path, size, checksum, content_type FROM imported_assets"
+                    ).fetchall()
+                for r in rows:
+                    sid = str(r["source_id"] or "")
+                    lp = str(r["local_path"] or "").replace("\\", "/").lstrip("/")
+                    if not sid or not lp:
+                        continue
+                    rel = lp if lp.startswith(f"{sid}/") else f"{sid}/{lp}"
+                    hints[rel] = (
+                        int(r["size"] or 0),
+                        str(r["checksum"] or "").strip().lower(),
+                        str(r["content_type"] or "").strip(),
+                    )
+                if not source_id:
+                    mrows = conn.execute(
+                        "SELECT local_path, size, checksum, content_type FROM media"
+                    ).fetchall()
+                    for r in mrows:
+                        lp = str(r["local_path"] or "").replace("\\", "/").lstrip("/")
+                        if lp:
+                            hints[lp] = (
+                                int(r["size"] or 0),
+                                str(r["checksum"] or "").strip().lower(),
+                                str(r["content_type"] or "").strip(),
+                            )
+                # Also reuse SHA-256 checksums recorded for imported HTML pages
+                if source_id:
+                    prows = conn.execute(
+                        "SELECT source_id, local_path, checksum FROM imported_pages WHERE source_id=?",
+                        (source_id,),
+                    ).fetchall()
+                else:
+                    prows = conn.execute(
+                        "SELECT source_id, local_path, checksum FROM imported_pages"
+                    ).fetchall()
+                for r in prows:
+                    sid = str(r["source_id"] or "")
+                    lp = str(r["local_path"] or "").replace("\\", "/").lstrip("/")
+                    chk = str(r["checksum"] or "").strip().lower()
+                    if not sid or not lp or len(chk) != 64:
+                        continue
+                    rel = lp if lp.startswith(f"{sid}/") else f"{sid}/{lp}"
+                    if rel not in hints:
+                        # size=-1 signals page checksum is available but disk size isn't stored in imported_pages
+                        hints[rel] = (-1, chk, "text/html; charset=utf-8")
+        except Exception:
+            pass
+        return hints
+
+    def _compute_or_get_media_sha256(
+        self,
+        rel_path: str,
+        file_path: Path,
+        st: os.stat_result,
+        hint: tuple[int, str, str] | None,
+    ) -> str:
+        size = int(st.st_size)
+        mtime_ns = int(st.st_mtime_ns)
+        if hint is not None:
+            hint_size, hint_sha, _ = hint
+            if hint_size == size and len(hint_sha) == 64 and all(c in "0123456789abcdef" for c in hint_sha):
+                return hint_sha
+        with self._lock:
+            cached = self._media_sha_cache.get(rel_path)
+            if cached is not None and cached[0] == size and cached[1] == mtime_ns:
+                return cached[2]
+        hasher = hashlib.sha256()
+        with file_path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(MEDIA_STREAM_CHUNK_BYTES), b""):
+                hasher.update(chunk)
+        digest = hasher.hexdigest()
+        with self._lock:
+            self._media_sha_cache[rel_path] = (size, mtime_ns, digest)
+        return digest
+
+    def list_media_manifest(
+        self,
+        source_id: str | None = None,
+        *,
+        offset: int | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Return a read-only manifest of cold content/media files available for delta sync.
+
+        - Reports logical `relPath` (`<source_id>/...` or `_media/...`) so historical folders like
+          `d2l` for `sourceId="d2l-zh"` map seamlessly to Android's `<sourceId>/...` layout.
+        - Strictly enforces single-layer `.html`/`.htm` whitelist under `<source>/source/` and
+          excludes `versions/`, symlinks, and temp/system files.
+        - Supports optional `offset`/`limit` pagination for large libraries (18,000+ files).
+        """
+        files: list[dict[str, Any]] | None = None
+        total_bytes = 0
+        if not source_id:
+            with self._lock:
+                cached_full = self._full_manifest_cache
+                if cached_full is not None and (time.monotonic() - cached_full[0]) < self._FULL_MANIFEST_CACHE_TTL_SECONDS:
+                    files = cached_full[1]
+                    total_bytes = cached_full[2]
+
+        if files is None:
+            root_resolved = self.root.resolve()
+            smap = self._all_sources_map()
+            hints = self._load_db_media_hints(source_id=source_id)
+            # (base_dir, logical_prefix, is_source_root)
+            scan_roots: list[tuple[Path, str, bool]] = []
+
+            if source_id:
+                sid = validate_safe_id(source_id, "资料源 ID")
+                folder = self._resolve_folder_for_source_id(sid, sources_map=smap)
+                folder_dir = root_resolved / folder
+                if folder_dir.is_dir() and not folder_dir.is_symlink():
+                    scan_roots.append((folder_dir, sid, True))
+            else:
+                media_dir = root_resolved / "_media"
+                if media_dir.is_dir() and not media_dir.is_symlink():
+                    scan_roots.append((media_dir, "_media", False))
+                seen_dirs: set[Path] = set()
+                for sid in smap:
+                    try:
+                        folder = self._resolve_folder_for_source_id(sid, sources_map=smap)
+                    except (KeyError, ValueError):
+                        continue
+                    folder_dir = root_resolved / folder
+                    if folder_dir.is_dir() and not folder_dir.is_symlink():
+                        resolved_dir = folder_dir.resolve()
+                        if resolved_dir not in seen_dirs:
+                            seen_dirs.add(resolved_dir)
+                            scan_roots.append((folder_dir, sid, True))
+
+            files = []
+            seen: set[str] = set()
+            total_bytes = 0
+
+            for base_dir, logical_prefix, is_source_root in scan_roots:
+                for walk_root, dirs, filenames in os.walk(base_dir, followlinks=False):
+                    walk_path = Path(walk_root)
+                    rel_dir = walk_path.relative_to(base_dir)
+                    in_source_subdir = is_source_root and len(rel_dir.parts) >= 1 and rel_dir.parts[0].lower() == "source"
+                    kept_dirs: list[str] = []
+                    for d in sorted(dirs):
+                        if is_source_root and not rel_dir.parts and d.lower() == "versions":
+                            continue
+                        # Never descend into nested directories under `source/` (single-layer HTML only)
+                        if in_source_subdir:
+                            continue
+                        if (walk_path / d).is_symlink():
+                            continue
+                        kept_dirs.append(d)
+                    dirs[:] = kept_dirs
+
+                    seen_source_lower: set[str] = set()
+                    for name in sorted(filenames):
+                        if _is_excluded_media_name(name):
+                            continue
+                        fp = walk_path / name
+                        if in_source_subdir:
+                            if len(rel_dir.parts) != 1 or name.startswith(".") or fp.suffix.lower() not in _ALLOWED_SOURCE_HTML_EXTS:
+                                continue
+                            low_name = name.lower()
+                            if low_name in seen_source_lower:
+                                continue
+                            seen_source_lower.add(low_name)
+                        try:
+                            st = fp.lstat()
+                        except OSError:
+                            continue
+                        if stat_mod.S_ISLNK(st.st_mode) or not stat_mod.S_ISREG(st.st_mode):
+                            continue
+                        sub_posix = fp.relative_to(base_dir).as_posix()
+                        rel_posix = f"{logical_prefix}/{sub_posix}"
+                        if rel_posix in seen:
+                            continue
+                        seen.add(rel_posix)
+                        hint = hints.get(rel_posix)
+                        sha256 = self._compute_or_get_media_sha256(rel_posix, fp, st, hint)
+                        ct = (hint[2] if hint and hint[2] else "") or _guess_media_content_type(fp)
+                        size = int(st.st_size)
+                        total_bytes += size
+                        files.append({
+                            "relPath": rel_posix,
+                            "size": size,
+                            "sha256": sha256,
+                            "contentType": ct,
+                        })
+
+            files.sort(key=lambda item: item["relPath"])
+            if not source_id:
+                with self._lock:
+                    self._full_manifest_cache = (time.monotonic(), files, total_bytes)
+        total_files = len(files)
+
+        paginated = offset is not None or limit is not None
+        if paginated:
+            eff_offset = max(0, int(offset or 0))
+            eff_limit = max(1, min(_MAX_MEDIA_MANIFEST_LIMIT, int(limit or _DEFAULT_MEDIA_MANIFEST_LIMIT)))
+            page_files = files[eff_offset:eff_offset + eff_limit]
+            has_more = (eff_offset + len(page_files)) < total_files
+            return {
+                "sourceId": source_id or None,
+                "totalFiles": total_files,
+                "totalBytes": total_bytes,
+                "offset": eff_offset,
+                "limit": eff_limit,
+                "hasMore": has_more,
+                "files": page_files,
+            }
+
+        return {
+            "sourceId": source_id or None,
+            "totalFiles": total_files,
+            "totalBytes": total_bytes,
+            "offset": 0,
+            "limit": None,
+            "hasMore": False,
+            "files": files,
+        }
+
+    def resolve_media_file(self, raw_rel_path: str) -> Path:
+        """Strictly validate and resolve a content-relative path for `/lan/media-file`.
+
+        Only allows regular, non-symlink files inside `_media/` or a valid source folder
+        (excluding top-level `versions/`, `.DS_Store`, `Thumbs.db`, `*.tmp`, `*.part`, and
+        requiring single-layer `.html`/`.htm` inside `source/`).
+        Supports logical `<sourceId>/...` mapping to physical legacy folders (e.g., `d2l-zh` -> `d2l`).
+        Raises PermissionError on traversal/symlink/disallowed access and FileNotFoundError if missing.
+        """
+        if not isinstance(raw_rel_path, str):
+            raise ValueError("缺少媒体文件路径参数 path")
+        cleaned = raw_rel_path.strip()
+        if not cleaned:
+            raise ValueError("缺少媒体文件路径参数 path")
+        if (
+            "\x00" in cleaned
+            or any(ord(ch) < 32 for ch in cleaned)
+            or "\\" in cleaned
+            or cleaned.startswith("/")
+            or cleaned.endswith("/")
+            or "//" in cleaned
+            or re.match(r"^[A-Za-z]:", cleaned)
+        ):
+            raise PermissionError("检测到非法媒体路径")
+
+        # Defense-in-depth against double-encoded URL traversal (%252e%252e, %255c, %2500, etc.)
+        decoded_again = unquote(cleaned)
+        if decoded_again != cleaned:
+            if (
+                "\x00" in decoded_again
+                or any(ord(ch) < 32 for ch in decoded_again)
+                or "\\" in decoded_again
+                or decoded_again.startswith("/")
+                or re.match(r"^[A-Za-z]:", decoded_again)
+                or any(p in (".", "..") for p in decoded_again.split("/"))
+            ):
+                raise PermissionError("检测到多重编码路径穿越")
+
+        parts = cleaned.split("/")
+        if len(parts) < 2 or any(not p or p in (".", "..") for p in parts):
+            raise PermissionError("检测到路径穿越或无效媒体路径")
+
+        top = parts[0]
+        physical_top = top
+        if top != "_media":
+            smap = self._all_sources_map()
+            allowed_folders = set(
+                _select_source_folders(
+                    self.root.resolve(),
+                    list(smap.keys()),
+                    source_folder_hints=self._source_folder_hints(smap),
+                )
+            )
+            if top in smap:
+                physical_top = self._resolve_folder_for_source_id(top, sources_map=smap)
+            elif top not in allowed_folders:
+                raise PermissionError("不允许访问未授权目录")
+            if parts[1].lower() == "versions":
+                raise PermissionError("不允许访问历史版本归档目录")
+            if parts[1].lower() == "source":
+                if len(parts) != 3 or parts[2].startswith(".") or Path(parts[2]).suffix.lower() not in _ALLOWED_SOURCE_HTML_EXTS:
+                    raise PermissionError("不允许访问非合规 source 文件")
+
+        if _is_excluded_media_name(parts[-1]):
+            raise PermissionError("不允许访问该系统或临时文件")
+
+        root_resolved = self.root.resolve()
+        physical_parts = [physical_top, *parts[1:]]
+        cur = root_resolved
+        for part in physical_parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise PermissionError("禁止访问符号链接媒体路径")
+
+        try:
+            resolved = cur.resolve()
+        except OSError as exc:
+            raise FileNotFoundError("媒体文件不存在") from exc
+
+        if not resolved.is_relative_to(root_resolved):
+            raise PermissionError("媒体路径越界")
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError("媒体文件不存在")
+        return resolved
 
     def _build_handler_class(self):
         manager = self
@@ -813,9 +1349,9 @@ class LanTransferManager:
                 origin = self.headers.get("Origin")
                 self.send_header("Access-Control-Allow-Origin", origin if origin else "*")
                 self.send_header("Vary", "Origin")
-                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Pair-Code, X-Filename")
-                self.send_header("Access-Control-Expose-Headers", "Content-Disposition, Content-Length")
+                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Pair-Code, X-Filename, Range")
+                self.send_header("Access-Control-Expose-Headers", "Content-Disposition, Content-Length, Content-Range, Accept-Ranges")
                 self.send_header("Connection", "close")
 
             def _send_json(self, code: int, payload: Any) -> None:
@@ -841,14 +1377,27 @@ class LanTransferManager:
                     f"attachment; filename=\"download\"; filename*=UTF-8''{encoded}",
                 )
                 self.end_headers()
-                with file_path.open("rb") as f:
-                    for chunk in iter(lambda: f.read(STREAM_CHUNK_BYTES), b""):
-                        self.wfile.write(chunk)
+                try:
+                    with file_path.open("rb") as f:
+                        for chunk in iter(lambda: f.read(STREAM_CHUNK_BYTES), b""):
+                            self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    return
 
-            def _require_auth(self) -> bool:
+            def _require_auth(self, *, head_only: bool = False) -> bool:
                 code = self.headers.get("X-Pair-Code")
-                if not manager.verify_pair_code(code):
-                    self._send_json(401, {"error": "配对码无效或局域网快传已关闭"})
+                client_ip = str(self.client_address[0]) if self.client_address else ""
+                ok, rate_limited = manager.verify_pair_code_with_status(code, client_ip=client_ip)
+                if not ok:
+                    status_code = 429 if rate_limited else 401
+                    if head_only:
+                        self.send_response(status_code)
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    else:
+                        msg = "配对码连续验证失败次数过多，请稍后再试" if rate_limited else "配对码无效或局域网快传已关闭"
+                        self._send_json(status_code, {"error": msg})
                     return False
                 return True
 
@@ -858,14 +1407,172 @@ class LanTransferManager:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
+            def _stream_media_file(self, file_path: Path, *, head_only: bool = False) -> None:
+                file_size = file_path.stat().st_size
+                content_type = _guess_media_content_type(file_path)
+                range_header = self.headers.get("Range")
+                try:
+                    byte_range = _parse_byte_range(range_header, file_size)
+                except ValueError:
+                    self.send_response(416)
+                    self._send_cors_headers()
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                if byte_range is not None:
+                    start, end = byte_range
+                    length = end - start + 1
+                    self.send_response(206)
+                    self._send_cors_headers()
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+                    self.send_header("Content-Length", str(length))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    if head_only:
+                        return
+                    remaining = length
+                    try:
+                        with file_path.open("rb") as fh:
+                            fh.seek(start)
+                            while remaining > 0:
+                                chunk = fh.read(min(MEDIA_STREAM_CHUNK_BYTES, remaining))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                remaining -= len(chunk)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        pass
+                    return
+
+                self.send_response(200)
+                self._send_cors_headers()
+                self.send_header("Content-Type", content_type)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(file_size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if head_only:
+                    return
+                try:
+                    with file_path.open("rb") as fh:
+                        for chunk in iter(lambda: fh.read(MEDIA_STREAM_CHUNK_BYTES), b""):
+                            self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+
+            def do_HEAD(self) -> None:
+                if not self._require_auth(head_only=True):
+                    return
+                path, _, query = self.path.partition("?")
+                if path == "/lan/media-file":
+                    params = dict(parse_qsl(query))
+                    raw_rel = params.get("path") or ""
+                    try:
+                        target = manager.resolve_media_file(raw_rel)
+                        self._stream_media_file(target, head_only=True)
+                    except PermissionError:
+                        self.send_response(403)
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    except FileNotFoundError:
+                        self.send_response(404)
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    except ValueError:
+                        self.send_response(400)
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    return
+                self.send_response(404)
+                self._send_cors_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def do_GET(self) -> None:
                 if not self._require_auth():
                     return
-                path = self.path.partition("?")[0]
+                path, _, query = self.path.partition("?")
+
+                if path == "/lan/hot-snapshot":
+                    tmp_path: Path | None = None
+                    try:
+                        tmp_path, filename, _manifest = build_hot_snapshot_temp_zip(
+                            manager.store,
+                            trigger="lan-sync",
+                            tier="manual",
+                        )
+                        self._stream_file(tmp_path, "application/zip", filename)
+                    except Exception as exc:
+                        self._send_json(500, {"error": f"生成热快照失败：{exc}"})
+                    finally:
+                        if tmp_path is not None:
+                            tmp_path.unlink(missing_ok=True)
+                    return
+
+                if path == "/lan/media-manifest":
+                    params = dict(parse_qsl(query))
+                    source_id = (params.get("sourceId") or "").strip() or None
+                    raw_offset = (params.get("offset") or "").strip()
+                    raw_limit = (params.get("limit") or "").strip()
+                    try:
+                        offset_val: int | None = None
+                        limit_val: int | None = None
+                        if raw_offset:
+                            offset_val = int(raw_offset)
+                            if offset_val < 0:
+                                raise ValueError("offset 必须为非负整数")
+                        if raw_limit:
+                            limit_val = int(raw_limit)
+                            if limit_val <= 0:
+                                raise ValueError("limit 必须为正整数")
+                        self._send_json(
+                            200,
+                            manager.list_media_manifest(
+                                source_id=source_id,
+                                offset=offset_val,
+                                limit=limit_val,
+                            ),
+                        )
+                    except KeyError as exc:
+                        self._send_json(404, {"error": str(exc.args[0] if exc.args else "资料源不存在")})
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                    except Exception as exc:
+                        self._send_json(500, {"error": f"读取媒体清单失败：{exc}"})
+                    return
+
+                if path == "/lan/media-file":
+                    params = dict(parse_qsl(query))
+                    raw_rel = params.get("path") or ""
+                    try:
+                        target = manager.resolve_media_file(raw_rel)
+                        self._stream_media_file(target, head_only=False)
+                    except PermissionError as exc:
+                        self._send_json(403, {"error": str(exc)})
+                    except FileNotFoundError as exc:
+                        self._send_json(404, {"error": str(exc)})
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                    except OSError as exc:
+                        self._send_json(500, {"error": f"读取媒体文件失败：{exc}"})
+                    return
 
                 if path == "/lan/ping":
                     dict_path = manager._find_dictionary_path()
                     sources = manager.list_sources_payload()
+                    capabilities = {
+                        "supportsHotSnapshot": True,
+                        "supportsMediaManifestPagination": True,
+                        "supportsSingleSourceMeta": True,
+                    }
                     self._send_json(200, {
                         "ok": True,
                         "host": socket.gethostname(),
@@ -873,6 +1580,8 @@ class LanTransferManager:
                         "hasDictionary": dict_path is not None,
                         "dictionaryBytes": dict_path.stat().st_size if dict_path is not None else 0,
                         "latestApk": manager._public_apk_info(),
+                        "capabilities": capabilities,
+                        **capabilities,
                     })
                     return
 
@@ -880,19 +1589,54 @@ class LanTransferManager:
                     self._send_json(200, {"sources": manager.list_sources_payload()})
                     return
 
+                if path.startswith("/lan/sources/") and path.endswith("/meta"):
+                    parts = [unquote(p) for p in path.strip("/").split("/")]
+                    if len(parts) == 4 and parts[0] == "lan" and parts[1] == "sources" and parts[3] == "meta":
+                        source_id = parts[2]
+                        params = dict(parse_qsl(query))
+                        raw_inc_hist = (params.get("includeHistory") or "1").strip().lower()
+                        include_history = raw_inc_hist not in ("0", "false", "no")
+                        try:
+                            sid = validate_safe_id(source_id, "资料源 ID")
+                            meta = build_single_source_meta(
+                                manager.store,
+                                manager.chapters,
+                                sid,
+                                include_history=include_history,
+                            )
+                            folder_name = manager._resolve_folder_for_source_id(sid)
+                            meta["estimatedBytes"] = _estimate_dir_bytes(manager.root / folder_name)
+                            self._send_json(200, meta)
+                        except KeyError as exc:
+                            self._send_json(404, {"error": str(exc.args[0] if exc.args else "资料源不存在")})
+                        except ValueError as exc:
+                            self._send_json(400, {"error": str(exc)})
+                        except Exception as exc:
+                            self._send_json(500, {"error": f"读取资料元数据失败：{exc}"})
+                        return
+
                 if path.startswith("/lan/sources/") and path.endswith("/zip"):
                     parts = [unquote(p) for p in path.strip("/").split("/")]
                     if len(parts) == 4 and parts[0] == "lan" and parts[1] == "sources" and parts[3] == "zip":
                         source_id = parts[2]
                         tmp_path: Path | None = None
                         try:
-                            filename, zip_bytes = export_source_zip(manager.store, manager.chapters, source_id)
-                            with tempfile.NamedTemporaryFile(prefix="lan-export-", suffix=".zip", delete=False) as tf:
-                                tf.write(zip_bytes)
-                                tmp_path = Path(tf.name)
+                            sid = validate_safe_id(source_id, "资料源 ID")
+                            fd, tmp_name = tempfile.mkstemp(prefix="lan-export-", suffix=".zip")
+                            os.close(fd)
+                            tmp_path = Path(tmp_name)
+                            filename = export_source_zip_to_path(
+                                manager.store,
+                                manager.chapters,
+                                sid,
+                                tmp_path,
+                                include_source_meta=True,
+                            )
                             self._stream_file(tmp_path, "application/zip", filename)
                         except KeyError as exc:
                             self._send_json(404, {"error": str(exc.args[0] if exc.args else "资料源不存在")})
+                        except ValueError as exc:
+                            self._send_json(400, {"error": str(exc)})
                         except Exception as exc:
                             self._send_json(500, {"error": f"导出资料包失败：{exc}"})
                         finally:
@@ -977,6 +1721,13 @@ class LanTransferManager:
                         tmp_path,
                         filename=filename,
                     )
+                    if not summary.get("duplicate"):
+                        manager.invalidate_manifest_cache()
+                        if manager.on_mutation is not None:
+                            try:
+                                manager.on_mutation("lan_import_zip")
+                            except Exception:
+                                pass
                     self._send_json(200, summary)
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})

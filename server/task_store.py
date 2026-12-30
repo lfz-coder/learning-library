@@ -789,6 +789,46 @@ class TaskStore:
         self._notify_search("delete_source", source_id)
         return task_ids
 
+    def delete_empty_file_source(self, source_id: str, *, root: Path | None = None) -> bool:
+        """Roll back a newly created file source that failed before publishing manifest.json.
+
+        Keeps import_tasks and diagnostics rows so the failure remains inspectable in task history.
+        Allows cleaning unpublished imported_pages rows when no manifest.json exists and chapter_edits == 0.
+        Returns True if the empty/unpublished source row was removed.
+        """
+        content_root = root if root is not None else self.content_root
+        manifest_exists = bool(content_root and (content_root / source_id / "manifest.json").is_file())
+        with self.lock, self.db() as conn:
+            row = conn.execute("SELECT payload FROM sources WHERE id=?", (source_id,)).fetchone()
+            if not row:
+                return False
+            try:
+                payload = json.loads(row["payload"] or "{}")
+            except (TypeError, ValueError):
+                return False
+            from .models import is_upload_source
+            if not is_upload_source(payload):
+                return False
+            page_count = conn.execute(
+                "SELECT COUNT(*) FROM imported_pages WHERE source_id=?", (source_id,)
+            ).fetchone()[0]
+            edit_count = conn.execute(
+                "SELECT COUNT(*) FROM chapter_edits WHERE source_id=?", (source_id,)
+            ).fetchone()[0]
+            if edit_count > 0:
+                return False
+            if page_count > 0 and (manifest_exists or content_root is None):
+                return False
+            conn.execute("DELETE FROM imported_pages WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM page_versions WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM imported_assets WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM chapter_orders WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM reading_states WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM notes WHERE source_id=?", (source_id,))
+            conn.execute("DELETE FROM sources WHERE id=?", (source_id,))
+        self._notify_search("delete_source", source_id)
+        return True
+
     def is_archived(self, source_id):
         with self.db() as conn:
             row = conn.execute("SELECT archived FROM sources WHERE id=?", (source_id,)).fetchone()

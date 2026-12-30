@@ -59,6 +59,30 @@ const visualViewportHeight = ref<number | null>(null)
 const keyboardInset = ref(0)
 
 let currentXml = DEFAULT_EMPTY_XML
+const startupFailed = ref(false)
+let startupTimer: number | undefined
+
+function failStartup(reason = '图表编辑器加载失败，请重试') {
+  if (!props.open || ready.value) return
+  window.clearTimeout(startupTimer)
+  loadAbort?.abort()
+  startupFailed.value = true
+  statusText.value = reason
+}
+
+function startEditor() {
+  window.clearTimeout(startupTimer)
+  startupFailed.value = false
+  statusText.value = '正在启动离线图表编辑器…'
+  startupTimer = window.setTimeout(() => failStartup('图表编辑器启动超时，请重试'), 25000)
+}
+
+function checkEditorResponse() {
+  // HTTP error pages also fire iframe load. Reject them before displaying the frame.
+  const doc = iframeRef.value?.contentDocument
+  if (doc && doc.URL !== 'about:blank' && !doc.scripts.length) failStartup()
+}
+
 let saveTimer: number | undefined
 let loadAbort: AbortController | null = null
 let listenersAttached = false
@@ -221,6 +245,7 @@ function popBackHistoryGuard() {
 }
 
 function releaseIframeAndBuffers() {
+  window.clearTimeout(startupTimer)
   loadAbort?.abort()
   loadAbort = null
   window.clearTimeout(saveTimer)
@@ -365,15 +390,15 @@ function onWindowMessage(event: MessageEvent) {
         autosave: 1,
         title: titleInput.value.trim() || 'draw.io 架构图',
       })
-    }).catch(err => {
+    }).catch(() => {
       if (!props.open || event.source !== iframeRef.value?.contentWindow) return
-      statusText.value = '加载原图表失败'
-      showToast(err.message, 'error')
+      failStartup('原图表加载失败，请重试')
     })
     return
   }
 
   if (ev === 'load') {
+    window.clearTimeout(startupTimer)
     ready.value = true
     statusText.value = '离线就绪'
     return
@@ -431,7 +456,7 @@ watch(
   isOpen => {
     if (isOpen) {
       titleInput.value = props.initialTitle || '系统架构图'
-      statusText.value = '正在启动离线 draw.io 引擎...'
+      startEditor()
       saving.value = false
       dirty.value = false
       ready.value = false
@@ -508,10 +533,17 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </header>
-      <div class="drawio-editor-frame-wrap" :inert="saving || !ready">
+      <div v-if="startupFailed" class="drawio-editor-error" role="alert">
+        <span>{{ statusText }}</span>
+        <button type="button" class="btn-primary" @click="startEditor">重试</button>
+      </div>
+      <div v-else class="drawio-editor-frame-wrap" :inert="saving || !ready">
+        <div v-if="!ready" class="drawio-editor-loading" role="status">{{ statusText }}</div>
         <iframe
           ref="iframeRef"
           :src="iframeSrc"
+          @load="checkEditorResponse"
+          @error="failStartup()"
           class="drawio-editor-iframe"
           title="离线 draw.io 编辑器"
           allow="clipboard-read; clipboard-write"

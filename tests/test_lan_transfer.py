@@ -243,6 +243,49 @@ class LanTransferTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(len(apk_bytes), apk_file.stat().st_size)
 
+    def test_lan_import_preserves_source_kind_and_list_sources_fallback_is_website(self) -> None:
+        from server.models import SourceConfig
+
+        self.store.save_source(SourceConfig("empty-kind-src", "无类型源", "https://example.com/", kind=""))
+        listed = self.manager.list_sources_payload()
+        empty_item = next(item for item in listed if item["id"] == "empty-kind-src")
+        self.assertEqual(empty_item["kind"], "website")
+
+        st = self.manager.enable(port=0)
+        base = f"http://127.0.0.1:{st['port']}"
+        headers = {"X-Pair-Code": st["pairCode"]}
+
+        art_buf = io.BytesIO()
+        with zipfile.ZipFile(art_buf, "w") as zf:
+            zf.writestr("README.md", "# 手机文章专栏\n\n## 目录\n\n- [一](01.md)\n")
+            zf.writestr("01.md", '---\ntitle: "一"\nsource_kind: "  ARTICLE "\n---\n\n内容\n')
+        code, body = self._req(f"{base}/lan/import-zip", method="POST", headers=headers, data=art_buf.getvalue())
+        self.assertEqual(code, 200)
+        art_src = self.store.get_source(json.loads(body.decode("utf-8"))["sourceId"])
+        self.assertEqual(art_src["kind"], "article")
+        self.assertEqual(art_src.get("sourceOrigin"), "upload")
+
+        file_buf = io.BytesIO()
+        with zipfile.ZipFile(file_buf, "w") as zf:
+            zf.writestr("README.md", "# 旧文件快传\n\n## 目录\n\n- [一](01.md)\n")
+            zf.writestr("01.md", '---\ntitle: "一"\nsource_kind: "file"\n---\n\n内容\n')
+        code, body = self._req(f"{base}/lan/import-zip", method="POST", headers=headers, data=file_buf.getvalue())
+        self.assertEqual(code, 200)
+        file_src = self.store.get_source(json.loads(body.decode("utf-8"))["sourceId"])
+        self.assertEqual(file_src["kind"], "notes")
+        self.assertEqual(file_src.get("sourceOrigin"), "upload")
+
+        mixed_buf = io.BytesIO()
+        with zipfile.ZipFile(mixed_buf, "w") as zf:
+            zf.writestr("README.md", "# 混合快传\n\n## 目录\n\n- [一](01.md)\n- [二](02.md)\n")
+            zf.writestr("01.md", '---\ntitle: "一"\nsource_kind: "file"\n---\n\n内容1\n')
+            zf.writestr("02.md", '---\ntitle: "二"\nsource_kind: "paper"\n---\n\n内容2\n')
+        code, body = self._req(f"{base}/lan/import-zip", method="POST", headers=headers, data=mixed_buf.getvalue())
+        self.assertEqual(code, 200)
+        mixed_src = self.store.get_source(json.loads(body.decode("utf-8"))["sourceId"])
+        self.assertEqual(mixed_src["kind"], "paper")
+        self.assertEqual(mixed_src.get("sourceOrigin"), "upload")
+
 
 if __name__ == "__main__":
     unittest.main()

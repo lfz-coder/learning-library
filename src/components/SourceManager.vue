@@ -1,16 +1,32 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
-import { backendFetch, isLocalBackend, importOfflineZipFile } from '../lib/backend'
+import {
+  backendFetch,
+  importHotSnapshotFile,
+  importLocalFile,
+  importOfflineZipFile,
+  isLocalBackend,
+  SUPPORTED_LOCAL_REUPLOAD_ACCEPT,
+} from '../lib/backend'
+import { MAX_IMPORT_ZIP_BYTES } from '../lib/backend/zipImport'
 import SourceForm from './SourceForm.vue'
 import AppIcon from './AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './AppActionMenu.vue'
+import TimeMachineDialog from './TimeMachineDialog.vue'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { useStoragePaths } from '../composables/useStoragePaths'
-import { acceptFromSources, defaultUploadTarget } from '../lib/convertFormats'
+import { acceptFromSources, defaultUploadTarget, formatSourceHint } from '../lib/convertFormats'
 import { downloadExport, exportSourceUrl } from '../lib/exportDownload'
 import { fetchFrameworks } from '../lib/convertApi'
 import { activeImports, canRetryImport, latestImports, statusLabels } from '../lib/importStatus'
+import {
+  getSourceKindIcon,
+  getSourceKindLabel,
+  getSourceKindSearchText,
+  isUploadSource,
+  normalizeSourceKind,
+} from '../lib/sourceKinds'
 import type { ImportTask, SourceConfig, SourceGroup, SourceInput } from '../types/library'
 
 const props = withDefaults(
@@ -28,7 +44,11 @@ const props = withDefaults(
     moveSourceToGroup?: (id: string, groupId: string | null) => Promise<SourceConfig>
     /** Source extensions accepted by the converter; empty hides the upload entry. */
     convertSources?: string[]
-    uploadFiles?: (files: File[], target: 'html' | 'md' | ((file: File) => 'html' | 'md')) => Promise<ImportTask[]>
+    uploadFiles?: (
+      files: File[],
+      target: 'html' | 'md' | ((file: File) => 'html' | 'md'),
+      options?: { replaceSourceId?: string },
+    ) => Promise<ImportTask[]>
   }>(),
   {
     groups: () => [],
@@ -40,8 +60,12 @@ const { showExportSuccessToast } = useStoragePaths()
 const exportingKey = ref('')
 const frameworkPrompt = ref<{ source: SourceConfig; format: 'zip' | 'md'; frameworks: string[] } | null>(null)
 const uploadInput = ref<HTMLInputElement>()
+const reuploadInput = ref<HTMLInputElement>()
+const reuploadTargetSource = ref<SourceConfig | null>(null)
 const uploading = ref(false)
 const uploadAccept = computed(() => acceptFromSources(props.convertSources ?? []))
+const reuploadAccept = computed(() => (localMode ? SUPPORTED_LOCAL_REUPLOAD_ACCEPT : uploadAccept.value))
+const uploadFormatHint = computed(() => formatSourceHint(props.convertSources ?? []))
 const canUpload = computed(() => !!props.uploadFiles && (props.convertSources?.length ?? 0) > 0)
 const localMode = isLocalBackend()
 const isMobileViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 768 : false)
@@ -54,12 +78,6 @@ const selectedCustomGroup = computed(() =>
   props.groups.find(g => g.id === selectedShelf.value) ?? null,
 )
 const activeSourceItem = computed(() => props.sources.find(s => s.id === props.activeId) ?? props.sources[0] ?? null)
-const kindBadgeLabels: Record<SourceConfig['kind'], string> = {
-  book: '书籍',
-  course: '课程',
-  website: '网站',
-  file: '文件',
-}
 
 // Shelf navigation state
 type ShelfFilter = 'all' | 'pinned' | 'ungrouped' | string
@@ -365,6 +383,39 @@ async function onUploadPicked(event: Event) {
   }
 }
 
+function startReupload(source: SourceConfig) {
+  reuploadTargetSource.value = source
+  reuploadInput.value?.click()
+}
+
+async function onReuploadPicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const target = reuploadTargetSource.value
+  reuploadTargetSource.value = null
+  if (!file || !target) return
+  uploading.value = true
+  try {
+    if (localMode) {
+      await importLocalFile(file, { replaceSourceId: target.id })
+      showToast(`已原地更新「${target.name}」（原笔记与进度已保留）`, 'success')
+      emit('restored')
+      return
+    }
+    if (!props.uploadFiles) return
+    const created = await props.uploadFiles([file], defaultUploadTarget, { replaceSourceId: target.id })
+    if (created[0]?.sourceId) {
+      showToast(`正在原地更新「${target.name}」，保留原笔记与阅读进度…`, 'info')
+      emit('uploaded', created[0].sourceId)
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '重新上传文件失败', 'error')
+  } finally {
+    uploading.value = false
+  }
+}
+
 const { confirm } = useConfirm()
 type SourceFormState = { mode: 'new' | 'edit' | 'clone'; source?: SourceConfig }
 const form = ref<SourceFormState | null>(null)
@@ -373,6 +424,7 @@ const sourceFormRef = ref<InstanceType<typeof SourceForm>>()
 const search = ref('')
 const backupInput = ref<HTMLInputElement>()
 const restoring = ref(false)
+const timeMachineOpen = ref(false)
 
 async function openSourceForm(next: SourceFormState) {
   form.value = next
@@ -392,7 +444,46 @@ async function onBackupFilePicked(event: Event) {
 
   if (isLocalBackend()) {
     if (!isZip) {
-      showToast('手机端请使用 ZIP 备份恢复，JSON 仅含元数据。', 'error')
+      showToast('手机端请使用 ZIP 备份或 .koma-snap.zip 热快照恢复。', 'error')
+      return
+    }
+    if (lowerName.endsWith('.koma-snap.zip')) {
+      const MAX_SNAPSHOT_IMPORT_BYTES = 256 * 1024 * 1024
+      if (file.size > MAX_SNAPSHOT_IMPORT_BYTES) {
+        const mb = (file.size / (1024 * 1024)).toFixed(0)
+        showToast(
+          `该热快照体积为 ${mb} MB，超过 256 MB 安全上限。请确认是否为完整备份包或使用「设置 → 局域网快传」一键同步。`,
+          'error',
+        )
+        return
+      }
+      if (!await confirm({
+        title: '从热快照恢复',
+        message: '将先自动保存当前手机保护快照，再合并恢复该热快照中的全部书架分组、笔记、学习计划与阅读进度。确定继续吗？',
+        confirmText: '确认恢复',
+      })) return
+      restoring.value = true
+      try {
+        const res = await importHotSnapshotFile(file, 'merge')
+        const r = (res.restored as Record<string, number> | undefined) ?? {}
+        showToast(
+          `热快照恢复成功：${r.sources ?? 0} 个资料源、${r.notes ?? 0} 条笔记；如需补齐正文与图片，请使用「设置 → 局域网快传」一键同步`,
+          'success',
+        )
+        emit('restored')
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : '热快照恢复失败', 'error')
+      } finally {
+        restoring.value = false
+      }
+      return
+    }
+    if (file.size > MAX_IMPORT_ZIP_BYTES) {
+      const mb = (file.size / (1024 * 1024)).toFixed(0)
+      showToast(
+        `该备份包体积为 ${mb} MB，超过手机单文件 512 MB 上限。请前往「设置 → 局域网快传 → 一键完整同步」无上限流式同步。`,
+        'error',
+      )
       return
     }
     if (!await confirm({
@@ -430,10 +521,21 @@ async function onBackupFilePicked(event: Event) {
       })
       const result = await res.json<{
         error?: string
+        format?: string
+        sourceName?: string
+        pagesImported?: number
         restored?: Record<string, number>
         restoredFiles?: number
       }>().catch(() => null)
       if (!res.ok) throw new Error(result?.error || 'ZIP 备份恢复失败')
+      if (result?.format === 'single-source-zip') {
+        showToast(
+          `已导入单源离线包「${result.sourceName || file.name}」：${result.pagesImported ?? 0} 篇章节`,
+          'success',
+        )
+        emit('restored')
+        return
+      }
       const r = result?.restored ?? {}
       const filesCount = Number(result?.restoredFiles ?? 0)
       const vocabExtra = r.vocabulary ? `、${r.vocabulary} 条生词` : ''
@@ -512,13 +614,6 @@ async function onBackupFilePicked(event: Event) {
   }
 }
 
-const kindLabels: Record<SourceConfig['kind'], string> = {
-  book: '书籍',
-  course: '课程',
-  website: '网站',
-  file: '文件',
-}
-
 const matches = computed(() => {
   const shelf = selectedShelf.value
   const term = search.value.trim().toLocaleLowerCase()
@@ -527,7 +622,7 @@ const matches = computed(() => {
     if (shelf === 'ungrouped' && !!sourceGroup(s)) return false
     if (shelf !== 'all' && shelf !== 'pinned' && shelf !== 'ungrouped' && s.groupId !== shelf) return false
     if (!term) return true
-    return (s.name + ' ' + s.description).toLocaleLowerCase().includes(term)
+    return (s.name + ' ' + s.description + ' ' + getSourceKindSearchText(s.kind)).toLocaleLowerCase().includes(term)
   })
   // Keep pinned sources surfaced first while preserving original order within each tier.
   const pinned: SourceConfig[] = []
@@ -662,9 +757,18 @@ async function archive(source: SourceConfig) {
 
 const backupMenuItems = computed<ActionMenuItem[]>(() => [
   {
+    id: 'time-machine',
+    label: '时光机恢复（热快照）',
+    description: '浏览准实时自动快照时间线、一键回滚或跨端导入',
+    icon: 'rotate-ccw',
+    disabled: restoring.value,
+    onSelect: () => { timeMachineOpen.value = true },
+  },
+  {
     id: 'export-zip',
     label: backingUp.value ? '正在打包备份…' : '导出完整备份 (ZIP)',
     icon: 'folder',
+    dividerBefore: true,
     disabled: backingUp.value || restoring.value,
     onSelect: () => void downloadBackup('zip'),
   },
@@ -697,7 +801,7 @@ const addMenuItems = computed<ActionMenuItem[]>(() => [
   {
     id: 'upload-local',
     label: uploading.value ? '上传中…' : '上传本地文档',
-    description: 'PDF / DOCX / EPUB / MD / HTML',
+    description: uploadFormatHint.value,
     icon: 'upload',
     disabled: uploading.value,
     onSelect: () => uploadInput.value?.click(),
@@ -746,12 +850,15 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
       icon: 'rotate-ccw',
       onSelect: () => emit('import', s.id),
     })
-  } else if (s.kind === 'file' && canUpload.value && !props.isBusy(s.id)) {
+  }
+  const canReupload = isUploadSource(s, { localMode }) && (canUpload.value || localMode)
+  if (canReupload && !props.isBusy(s.id)) {
     items.push({
       id: 'reupload',
       label: '重新上传文件',
+      description: '原地替换内容，保留笔记与进度',
       icon: 'upload',
-      onSelect: () => uploadInput.value?.click(),
+      onSelect: () => startReupload(s),
     })
   }
 
@@ -1076,7 +1183,7 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
             icon="database"
             :label="restoring ? '恢复中…' : backingUp ? '打包中…' : '数据备份'"
             aria-label="数据备份"
-            title="导出完整 ZIP 备份、轻量 JSON 备份，或从备份恢复"
+            title="时光机热快照、导出完整 ZIP/JSON 备份，或从备份恢复"
             variant="ghost"
             size="md"
             :menu-width="320"
@@ -1117,6 +1224,15 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
             :accept="uploadAccept"
             style="display: none"
             @change="onUploadPicked"
+          />
+          <input
+            v-if="canUpload || localMode"
+            ref="reuploadInput"
+            type="file"
+            :accept="reuploadAccept"
+            style="display: none"
+            aria-label="重新上传文件替换原资料源"
+            @change="onReuploadPicked"
           />
         </div>
       </div>
@@ -1194,7 +1310,10 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
                     <span class="status-pill-dot" aria-hidden="true" />
                     <span class="status-pill-text">{{ localMode ? '离线' : '本地副本' }}</span>
                   </span>
-                  <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
+                  <span class="kind-tag" :data-kind="normalizeSourceKind(s.kind)">
+                    <AppIcon :name="getSourceKindIcon(s.kind)" :size="11" />
+                    <span>{{ getSourceKindLabel(s.kind) }}</span>
+                  </span>
                 </div>
               </div>
               <div v-if="sourceGroup(s)" class="source-card-shelf-row">
@@ -1307,5 +1426,9 @@ function moreMenuItems(s: SourceConfig): ActionMenuItem[] {
         </div>
       </div>
     </div>
+    <TimeMachineDialog
+      v-model:open="timeMachineOpen"
+      @restored="emit('restored')"
+    />
   </section>
 </template>

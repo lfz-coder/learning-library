@@ -10,6 +10,12 @@ from urllib.parse import unquote
 
 from . import snapshot_files
 from .task_store import TaskStore, compute_plan_progress, normalize_plan_items, utc_now
+from .text_encoding import (
+    decode_text_bytes,
+    detect_rich_html_hint,
+    normalize_html_charset_for_utf8,
+    strip_meta_refresh,
+)
 
 _ASSET_REF_RE = re.compile(r"(?:\.\./|\./|/)?(assets/[^\s\"'<>()#?]+)")
 
@@ -24,6 +30,26 @@ class Chapters:
     def __init__(self, store: TaskStore, root: Path):
         self.store = store
         self.root = root
+        self._prefer_original_cache: dict[str, tuple[int, int, bool]] = {}
+
+    def _detect_prefer_original_cached(self, resolved: Path) -> bool:
+        try:
+            st = resolved.stat()
+        except OSError:
+            return False
+        key = str(resolved)
+        cached = self._prefer_original_cache.get(key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        try:
+            text = decode_text_bytes(resolved.read_bytes(), is_html=True)
+            result = detect_rich_html_hint(text)
+        except OSError:
+            return False
+        if len(self._prefer_original_cache) >= 512:
+            self._prefer_original_cache.pop(next(iter(self._prefer_original_cache)))
+        self._prefer_original_cache[key] = (st.st_mtime_ns, st.st_size, result)
+        return result
 
     def catalog(self, source_id, conn):
         folder = source_id
@@ -32,13 +58,26 @@ class Chapters:
             folder = "d2l"
             manifest = self.root / folder / "manifest.json"
         pages = {}
+        manifest_preservation_source: str | None = None
         if manifest.is_file():
-            for order, item in enumerate(json.loads(manifest.read_text())["pages"]):
-                pages[item["id"]] = dict(id=item["id"], title=item["title"], order=item.get("order", order),
+            manifest_data = json.loads(manifest.read_text())
+            preservation = manifest_data.get("layout_preservation")
+            if isinstance(preservation, dict) and isinstance(preservation.get("source"), str):
+                manifest_preservation_source = preservation["source"]
+            for order, item in enumerate(manifest_data["pages"]):
+                entry = dict(id=item["id"], title=item["title"], order=item.get("order", order),
                     sourceId=source_id, snapshotFolder=folder, parentId=item.get("parent_id", item.get("parentId")),
                     localPath=item.get("local_path", item.get("localPath")), slug=item.get("slug", ""),
                     originalUrl=item.get("original_url", item.get("originalUrl", "")),
-                    pageType=item.get("page_type", item.get("pageType", "article")))
+                    pageType=item.get("page_type", item.get("pageType", "article")),
+                    _fromManifest=True)
+                if isinstance(item.get("original_html"), str) and item["original_html"]:
+                    entry["_originalHtmlRel"] = item["original_html"]
+                if isinstance(item.get("layout_source"), str) and item["layout_source"]:
+                    entry["_layoutSourceRel"] = item["layout_source"]
+                if isinstance(item.get("prefer_original_html"), bool):
+                    entry["_preferOriginalHtml"] = item["prefer_original_html"]
+                pages[item["id"]] = entry
         else:
             # Stream already-completed pages live while a brand-new source is still importing.
             for order, row in enumerate(conn.execute(
@@ -80,7 +119,123 @@ class Chapters:
         }
         for pid, page in pages.items():
             page["historyCount"] = history_counts.get(pid, 0)
+        source_dir = (self.root / folder / "source").resolve()
+        if source_dir.is_dir():
+            page_count = len(pages)
+            for pid, page in pages.items():
+                resolved = self._resolve_original_html_path(
+                    source_dir,
+                    page,
+                    manifest_preservation_source=manifest_preservation_source,
+                    single_page=(page_count == 1),
+                )
+                if resolved is not None:
+                    page["hasOriginalHtml"] = True
+                    if page.get("edited"):
+                        page["preferOriginalHtml"] = False
+                    elif "_preferOriginalHtml" in page:
+                        page["preferOriginalHtml"] = bool(page["_preferOriginalHtml"])
+                    else:
+                        page["preferOriginalHtml"] = self._detect_prefer_original_cached(resolved)
         return pages
+
+    @staticmethod
+    def _validate_path_id(value: str, label: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned or "/" in cleaned or "\\" in cleaned or ".." in cleaned or "\x00" in cleaned:
+            raise ValueError(f"无效的{label}")
+        return cleaned
+
+    @staticmethod
+    def _resolve_original_html_path(
+        source_dir: Path,
+        page: dict,
+        *,
+        manifest_preservation_source: str | None = None,
+        single_page: bool = False,
+    ) -> Path | None:
+        """Strictly resolve an original HTML file inside ``<source>/source/`` with path-traversal protection."""
+        candidates: list[str] = []
+        for key in ("_originalHtmlRel", "_layoutSourceRel"):
+            rel = page.get(key)
+            if isinstance(rel, str) and rel.strip():
+                candidates.append(rel.strip())
+        pid = str(page.get("id") or "").strip()
+        if pid and "/" not in pid and "\\" not in pid and ".." not in pid:
+            candidates.extend([f"source/{pid}.html", f"source/{pid}.htm"])
+        if manifest_preservation_source:
+            if single_page and (page.get("_fromManifest") or page.get("localPath") or page.get("originalUrl")):
+                candidates.append(manifest_preservation_source)
+            else:
+                orig_url = str(page.get("originalUrl") or "")
+                if orig_url.startswith("file:///"):
+                    url_name = Path(unquote(orig_url[8:])).name
+                    if url_name and url_name == Path(manifest_preservation_source).name:
+                        candidates.append(manifest_preservation_source)
+        orig_url = str(page.get("originalUrl") or "")
+        if orig_url.startswith("file:///"):
+            url_name = Path(unquote(orig_url[8:])).name
+            if url_name and Path(url_name).suffix.lower() in (".html", ".htm"):
+                candidates.append(f"source/{url_name}")
+
+        folder_root = source_dir.parent.resolve()
+        for rel in candidates:
+            clean_rel = rel.lstrip("/")
+            if not clean_rel or "\\" in clean_rel or "\x00" in clean_rel:
+                continue
+            rel_parts = [p for p in clean_rel.split("/") if p]
+            if not rel_parts or any(p in (".", "..") for p in rel_parts):
+                continue
+            candidate_path = (folder_root / Path(*rel_parts)) if rel_parts[0] == "source" else (source_dir / Path(*rel_parts))
+            try:
+                resolved = candidate_path.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(source_dir):
+                continue
+            if resolved.suffix.lower() not in (".html", ".htm"):
+                continue
+            if resolved.is_file():
+                return resolved
+        return None
+
+    def read_original_html(self, source_id: str, page_id: str) -> bytes:
+        """Return UTF-8 encoded original HTML bytes for a chapter's safe sandbox view."""
+        sid = self._validate_path_id(source_id, "资料源 ID")
+        pid = self._validate_path_id(page_id, "章节 ID")
+        if not self.store.get_source(sid) or self.store.is_archived(sid):
+            raise LookupError("资料源不存在或已移入回收站")
+        with self.store.db() as conn:
+            pages = self.catalog(sid, conn)
+        page = pages.get(pid)
+        if not page or page.get("deleted"):
+            raise LookupError("章节不存在或已删除")
+        folder = str(page.get("snapshotFolder") or sid)
+        source_dir = (self.root / folder / "source").resolve()
+        if not source_dir.is_dir():
+            raise LookupError("该章节没有保存原版 HTML 文件")
+        manifest_source: str | None = None
+        manifest = self.root / folder / "manifest.json"
+        if manifest.is_file():
+            try:
+                m_data = json.loads(manifest.read_text(encoding="utf-8"))
+                pres = m_data.get("layout_preservation")
+                if isinstance(pres, dict) and isinstance(pres.get("source"), str):
+                    manifest_source = pres["source"]
+            except (OSError, ValueError):
+                manifest_source = None
+        resolved = self._resolve_original_html_path(
+            source_dir,
+            page,
+            manifest_preservation_source=manifest_source,
+            single_page=(len(pages) == 1),
+        )
+        if resolved is None:
+            raise LookupError("该章节没有保存原版 HTML 文件")
+        raw = resolved.read_bytes()
+        decoded = decode_text_bytes(raw, is_html=True)
+        normalized = strip_meta_refresh(normalize_html_charset_for_utf8(decoded))
+        return normalized.encode("utf-8")
 
     def list(self, source_id):
         with self.store.db() as conn:
@@ -88,15 +243,16 @@ class Chapters:
         # Removing a folder promotes its children; restoring it restores the original tree.
         visible, trash = [], []
         for page in pages.values():
-            if page.get("deleted"):
-                trash.append(page)
+            clean = {k: v for k, v in page.items() if not k.startswith("_")}
+            if clean.get("deleted"):
+                trash.append(clean)
                 continue
-            parent = page["parentId"]
-            seen = {page["id"]}
+            parent = clean["parentId"]
+            seen = {clean["id"]}
             while parent in pages and pages[parent].get("deleted") and parent not in seen:
                 seen.add(parent)
                 parent = pages[parent]["parentId"]
-            visible.append({**page, "parentId": parent if parent in pages and parent not in seen else None})
+            visible.append({**clean, "parentId": parent if parent in pages and parent not in seen else None})
         visible.sort(key=lambda item: (float(item.get("order", 0)), item["id"]))
         return {"pages": visible, "trash": trash}
 
@@ -336,6 +492,38 @@ class Chapters:
             "createdAt": row["created_at"],
         }
 
+    def delete_history_entry(self, source_id: str, page_id: str, history_id: int) -> dict:
+        with self.store.lock, self.store.db() as conn:
+            cur = conn.execute(
+                "DELETE FROM chapter_edit_history WHERE source_id=? AND page_id=? AND id=?",
+                (source_id, page_id, int(history_id)),
+            )
+            if cur.rowcount == 0:
+                raise LookupError("历史版本不存在")
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM chapter_edit_history WHERE source_id=? AND page_id=?",
+                (source_id, page_id),
+            ).fetchone()
+            remaining = int(row["cnt"] or 0) if row else 0
+        return {
+            "ok": True,
+            "deletedId": int(history_id),
+            "historyCount": remaining,
+        }
+
+    def clear_history(self, source_id: str, page_id: str) -> dict:
+        with self.store.lock, self.store.db() as conn:
+            cur = conn.execute(
+                "DELETE FROM chapter_edit_history WHERE source_id=? AND page_id=?",
+                (source_id, page_id),
+            )
+            deleted_count = int(cur.rowcount or 0)
+        return {
+            "ok": True,
+            "deletedCount": deleted_count,
+            "historyCount": 0,
+        }
+
     def restore_history(
         self,
         source_id: str,
@@ -541,14 +729,21 @@ class Chapters:
 
             _assert_no_cycle(page_id, parent_id)
 
-            # Build normalized ordered sibling list.
+            # Build normalized ordered sibling list (ignore cross-parent IDs so other parents stay intact).
             ordered_siblings: list[str] = []
             seen_sibs: set[str] = set()
             if sibling_ids is not None:
                 for sid in sibling_ids:
-                    if sid in pages and not pages[sid].get("deleted") and sid not in seen_sibs:
-                        ordered_siblings.append(sid)
-                        seen_sibs.add(sid)
+                    candidate = pages.get(sid)
+                    if not candidate or candidate.get("deleted") or sid in seen_sibs:
+                        continue
+                    cand_parent = candidate.get("parentId")
+                    same_parent = cand_parent == parent_id
+                    adoptable_root = parent_id is not None and cand_parent is None
+                    if sid != page_id and not same_parent and not adoptable_root:
+                        continue
+                    ordered_siblings.append(sid)
+                    seen_sibs.add(sid)
             if page_id not in seen_sibs:
                 ordered_siblings.append(page_id)
                 seen_sibs.add(page_id)
@@ -675,6 +870,8 @@ class Chapters:
 
                 # Remove from source's own manifest.json (never mutate bundled d2l/ demo).
                 manifest_pages: list[dict] = []
+                purged_source_rels: set[str] = set()
+                remaining_source_rels: set[str] = set()
                 manifest_path = (source_dir / "manifest.json") if source_dir else None
                 if manifest_path and manifest_path.is_file():
                     manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -686,7 +883,15 @@ class Chapters:
                             changed = True
                             if not local_path:
                                 local_path = item.get("local_path") or item.get("localPath")
+                            for key in ("original_html", "layout_source"):
+                                val = item.get(key)
+                                if isinstance(val, str) and val.strip():
+                                    purged_source_rels.add(val.strip())
                             continue
+                        for key in ("original_html", "layout_source"):
+                            val = item.get(key)
+                            if isinstance(val, str) and val.strip():
+                                remaining_source_rels.add(val.strip())
                         if item.get("parent_id") == page_id:
                             item["parent_id"] = new_parent_id
                             changed = True
@@ -697,6 +902,16 @@ class Chapters:
                     manifest_pages = updated_pages
                     if changed:
                         manifest_data["pages"] = updated_pages
+                        pres = manifest_data.get("layout_preservation")
+                        if (
+                            isinstance(pres, dict)
+                            and isinstance(pres.get("source"), str)
+                            and pres["source"]
+                            and (pres["source"] in purged_source_rels or not updated_pages)
+                            and pres["source"] not in remaining_source_rels
+                        ):
+                            purged_source_rels.add(pres["source"])
+                            pres["source"] = None
                         snapshot_files.publish(
                             manifest_path,
                             json.dumps(manifest_data, ensure_ascii=False, indent=2).encode("utf-8"),
@@ -833,6 +1048,33 @@ class Chapters:
                 if version_dir.parent == versions_root and version_dir.is_dir():
                     freed_bytes += dir_size(version_dir)
                     shutil.rmtree(version_dir, ignore_errors=True)
+                orig_source_root = (source_dir / "source").resolve()
+                if orig_source_root.is_dir():
+                    source_candidates: list[Path] = [
+                        orig_source_root / f"{page_id}.html",
+                        orig_source_root / f"{page_id}.htm",
+                    ]
+                    for rel_src in purged_source_rels - remaining_source_rels:
+                        clean_rel = rel_src.lstrip("/")
+                        if clean_rel and "\\" not in clean_rel and ".." not in clean_rel.split("/"):
+                            cand = (source_dir / clean_rel) if clean_rel.startswith("source/") else (orig_source_root / clean_rel)
+                            source_candidates.append(cand)
+                    seen_src_files: set[Path] = set()
+                    for cand in source_candidates:
+                        try:
+                            resolved_src = cand.resolve()
+                        except OSError:
+                            continue
+                        if resolved_src in seen_src_files or not resolved_src.is_relative_to(orig_source_root):
+                            continue
+                        seen_src_files.add(resolved_src)
+                        if resolved_src.is_file():
+                            try:
+                                freed_bytes += resolved_src.stat().st_size
+                                resolved_src.unlink(missing_ok=True)
+                                self._prefer_original_cache.pop(str(resolved_src), None)
+                            except OSError:
+                                pass
                 assets_root = (source_dir / "assets").resolve()
                 for rel_asset in orphan_assets:
                     asset_file = (source_dir / rel_asset).resolve()

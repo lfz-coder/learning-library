@@ -11,12 +11,18 @@ import {
   pingLanDesktop,
   pullSourceFromLanDesktop,
   pushSourceToLanDesktop,
+  runFullLanSync,
   saveLanUrl,
+  scanLanMissingMedia,
   syncDictionaryFromLanDesktop,
+  syncMissingLanMedia,
   type LanDesktopSource,
+  type LanMediaDeltaScanResult,
   type LanPingInfo,
 } from '../lib/lanTransfer'
+import { getLocalBackend } from '../lib/backend'
 import { clearDictionaryLookupCache } from '../lib/dictionary'
+import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { playUiSound } from '../lib/uiSound'
 import AppIcon from './AppIcon.vue'
@@ -33,6 +39,7 @@ const emit = defineEmits<{
 }>()
 
 const { showToast } = useToast()
+const { confirm } = useConfirm()
 
 const urlInput = ref(loadSavedLanUrl())
 const pairCodeInput = ref('')
@@ -50,6 +57,18 @@ const progressLabel = ref('')
 const feedbackText = ref('')
 const feedbackTone = ref<'success' | 'error' | ''>('')
 const selectedMobileSourceId = ref('')
+const scanningMedia = ref(false)
+const mediaDeltaScan = ref<LanMediaDeltaScanResult | null>(null)
+const fullSyncMode = ref<'merge' | 'replace'>('merge')
+let mediaAbortController: AbortController | null = null
+let fullSyncAbortController: AbortController | null = null
+
+const supportsHotSnapshot = computed(() =>
+  Boolean(pingInfo.value?.supportsHotSnapshot ?? pingInfo.value?.capabilities?.supportsHotSnapshot),
+)
+const supportsSingleSourceMeta = computed(() =>
+  Boolean(pingInfo.value?.supportsSingleSourceMeta ?? pingInfo.value?.capabilities?.supportsSingleSourceMeta),
+)
 
 const mobileSources = computed(() => (props.sources || []).filter(s => !s.archivedAt))
 const mobileSourceOptions = computed<Array<SelectOption<string>>>(() =>
@@ -104,12 +123,21 @@ async function handleConnect() {
 }
 
 function handleDisconnect(clearAddress = false) {
+  if (mediaAbortController) {
+    mediaAbortController.abort()
+    mediaAbortController = null
+  }
+  if (fullSyncAbortController) {
+    fullSyncAbortController.abort()
+    fullSyncAbortController = null
+  }
   connected.value = false
   connectedBaseUrl.value = ''
   connectedPairCode.value = ''
   pairCodeInput.value = ''
   pingInfo.value = null
   desktopSources.value = []
+  mediaDeltaScan.value = null
   if (clearAddress) {
     urlInput.value = ''
     clearSavedLanUrl()
@@ -131,6 +159,80 @@ async function refreshDesktopSources() {
   }
 }
 
+async function handleFullSync() {
+  if (busyAction.value || !connected.value) return
+  if (fullSyncMode.value === 'replace') {
+    const ok = await confirm({
+      title: '以电脑为准完全覆盖',
+      message: '将先为手机本地数据自动生成保护快照，再完整同步电脑全部资料、笔记、学习计划与媒体文件。确定继续吗？',
+      confirmText: '开始覆盖同步',
+    })
+    if (!ok) return
+  }
+
+  fullSyncAbortController = new AbortController()
+  busyAction.value = 'full-sync'
+  progressPercent.value = 3
+  progressLabel.value = '1/3 正在拉取电脑热数据快照…'
+  setFeedback('', '')
+  try {
+    const res = await runFullLanSync(connectedBaseUrl.value, connectedPairCode.value, {
+      mode: fullSyncMode.value,
+      signal: fullSyncAbortController.signal,
+      onProgress: ev => {
+        progressPercent.value = ev.percent
+        progressLabel.value = ev.label
+      },
+    })
+    emit('synced')
+    if (res.cancelled) {
+      setFeedback(
+        `已暂停完整同步（热数据已恢复，已补全 ${res.media.downloadedFiles} 个媒体，再次点击可断点续传）`,
+        '',
+      )
+      showToast('已暂停完整同步，下次可继续补全', 'info')
+    } else if (res.media.failedFiles.length > 0) {
+      const first = res.media.failedFiles[0]
+      const name = first.relPath.split('/').pop() || first.relPath
+      setFeedback(
+        `热数据与索引已同步，媒体新增 ${res.media.downloadedFiles} 个，${res.media.failedFiles.length} 个失败（${name}：${first.error}）`,
+        'error',
+      )
+      showToast(`部分媒体同步失败（${res.media.failedFiles.length} 个）`, 'error')
+    } else {
+      const mediaNote = res.media.downloadedFiles > 0
+        ? `补全 ${res.media.downloadedFiles} 个媒体（${formatBytes(res.media.downloadedBytes)}）`
+        : `媒体已齐全（${res.media.skippedFiles} 项）`
+      setFeedback(
+        `一键完整同步完成：${res.reindexedSources.length} 个资料源已重建搜索，${mediaNote}`,
+        'success',
+      )
+      showToast('一键完整同步完成', 'success')
+      playUiSound('chime')
+    }
+    if (connected.value) {
+      mediaDeltaScan.value = await scanLanMissingMedia(connectedBaseUrl.value, connectedPairCode.value).catch(() => null)
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '一键完整同步失败'
+    if (!/取消/.test(msg)) {
+      setFeedback(msg, 'error')
+      showToast(msg, 'error')
+    }
+  } finally {
+    fullSyncAbortController = null
+    busyAction.value = ''
+    progressPercent.value = 0
+    progressLabel.value = ''
+  }
+}
+
+function handleCancelFullSync() {
+  if (fullSyncAbortController) {
+    fullSyncAbortController.abort()
+  }
+}
+
 async function handlePullSource(src: LanDesktopSource) {
   if (busyAction.value || !connected.value) return
   busyAction.value = `pull:${src.id}`
@@ -149,6 +251,10 @@ async function handlePullSource(src: LanDesktopSource) {
           ev.phase === 'importing'
             ? `正在落盘并建立检索索引「${src.name}」…`
             : `正在流式拉取「${src.name}」 ${ev.percent}%`
+      },
+      {
+        estimatedBytes: src.estimatedBytes,
+        supportsSingleSourceMeta: supportsSingleSourceMeta.value,
       },
     )
     emit('synced')
@@ -250,9 +356,134 @@ async function handleCancelDict() {
   await cancelLanDictionarySync()
 }
 
+async function handleScanMissingMedia(verifySha256 = false) {
+  if (scanningMedia.value || busyAction.value || !connected.value) return
+  scanningMedia.value = true
+  setFeedback('', '')
+  try {
+    const scan = await scanLanMissingMedia(connectedBaseUrl.value, connectedPairCode.value, {
+      verifySha256,
+    })
+    mediaDeltaScan.value = scan
+    if (scan.missingFiles.length === 0) {
+      setFeedback(
+        verifySha256
+          ? `深度校验通过：全部 ${scan.skippedFiles} 个媒体文件均完整无损`
+          : `全部 ${scan.skippedFiles} 个媒体文件已齐全，无需补全`,
+        'success',
+      )
+    } else {
+      setFeedback(
+        verifySha256
+          ? `深度校验发现 ${scan.missingFiles.length} 个缺失或损坏媒体（${formatBytes(scan.missingBytes)}），可一键重新补全`
+          : `检测到 ${scan.missingFiles.length} 个缺失媒体（${formatBytes(scan.missingBytes)}），已有 ${scan.skippedFiles} 个将自动跳过`,
+        '',
+      )
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '扫描缺失媒体失败'
+    setFeedback(msg, 'error')
+    showToast(msg, 'error')
+  } finally {
+    scanningMedia.value = false
+  }
+}
+
+async function handleSyncMissingMedia() {
+  if (busyAction.value || !connected.value) return
+  if (!mediaDeltaScan.value) {
+    await handleScanMissingMedia(false)
+  }
+  const scan = mediaDeltaScan.value
+  if (!scan || scan.missingFiles.length === 0) return
+
+  mediaAbortController = new AbortController()
+  busyAction.value = 'media-delta'
+  progressPercent.value = 3
+  progressLabel.value = `准备补全 ${scan.missingFiles.length} 个媒体文件…`
+  setFeedback('', '')
+  try {
+    const res = await syncMissingLanMedia(connectedBaseUrl.value, connectedPairCode.value, {
+      files: scan.missingFiles,
+      signal: mediaAbortController.signal,
+      onProgress: ev => {
+        progressPercent.value = ev.percent
+        const name = ev.currentFile.split('/').pop() || ev.currentFile
+        progressLabel.value = `补全媒体 ${ev.completedFiles}/${ev.totalFiles}（${ev.percent}%）· ${name}`
+      },
+    })
+    if (res.downloadedFiles > 0) {
+      progressLabel.value = '正在重建全文检索索引…'
+      const affectedIds = Array.from(
+        new Set(
+          scan.missingFiles
+            .map(f => f.relPath.split('/')[0])
+            .filter(id => Boolean(id) && id !== '_media'),
+        ),
+      )
+      if (affectedIds.length) {
+        const router = await getLocalBackend()
+        await router.reindexSources(affectedIds).catch(() => {})
+      }
+      emit('synced')
+    }
+    if (res.cancelled) {
+      setFeedback(
+        `已取消补全（已下载 ${res.downloadedFiles} 个，再次点击将自动跳过已存在文件继续）`,
+        '',
+      )
+      showToast('已暂停媒体补全，下次可断点续传', 'info')
+    } else if (res.failedFiles.length > 0) {
+      const first = res.failedFiles[0]
+      const firstName = first.relPath.split('/').pop() || first.relPath
+      const detail = `${firstName}：${first.error}`
+      setFeedback(
+        `已补全 ${res.downloadedFiles} 个媒体（${formatBytes(res.downloadedBytes)}），${res.failedFiles.length} 个失败（${detail}）`,
+        'error',
+      )
+      showToast(`部分媒体补全失败（${res.failedFiles.length} 个）`, 'error')
+    } else {
+      setFeedback(
+        `媒体补全完成：新增 ${res.downloadedFiles} 个（${formatBytes(res.downloadedBytes)}），跳过已有 ${scan.skippedFiles + res.skippedFiles} 个`,
+        'success',
+      )
+      showToast(`已补全 ${res.downloadedFiles} 个媒体文件`, 'success')
+      playUiSound('chime')
+    }
+    // Re-scan to refresh remaining delta state
+    if (connected.value) {
+      progressLabel.value = '正在更新媒体清单…'
+      mediaDeltaScan.value = await scanLanMissingMedia(connectedBaseUrl.value, connectedPairCode.value).catch(() => null)
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '补全媒体失败'
+    setFeedback(msg, 'error')
+    showToast(msg, 'error')
+  } finally {
+    mediaAbortController = null
+    busyAction.value = ''
+    progressPercent.value = 0
+    progressLabel.value = ''
+  }
+}
+
+function handleCancelMediaDelta() {
+  if (mediaAbortController) {
+    mediaAbortController.abort()
+  }
+}
+
 onBeforeUnmount(() => {
   if (busyAction.value === 'dict') {
     void cancelLanDictionarySync()
+  }
+  if (mediaAbortController) {
+    mediaAbortController.abort()
+    mediaAbortController = null
+  }
+  if (fullSyncAbortController) {
+    fullSyncAbortController.abort()
+    fullSyncAbortController = null
   }
 })
 </script>
@@ -325,6 +556,24 @@ onBeforeUnmount(() => {
         >
           取消
         </button>
+        <button
+          v-else-if="busyAction === 'media-delta'"
+          type="button"
+          class="btn-sm"
+          data-testid="lan-cancel-media-btn"
+          @click="handleCancelMediaDelta"
+        >
+          取消
+        </button>
+        <button
+          v-else-if="busyAction === 'full-sync'"
+          type="button"
+          class="btn-sm"
+          data-testid="lan-cancel-full-sync-btn"
+          @click="handleCancelFullSync"
+        >
+          取消
+        </button>
       </div>
       <div class="progress-track">
         <div class="progress-bar-inner animated" :style="{ width: Math.max(4, progressPercent) + '%' }" />
@@ -333,6 +582,96 @@ onBeforeUnmount(() => {
 
     <!-- Connected panel -->
     <template v-if="connected">
+      <!-- One-click full sync (recommended) -->
+      <div v-if="supportsHotSnapshot" class="lan-subpanel lan-full-sync-panel" data-testid="lan-full-sync-panel">
+        <div class="lan-subpanel-head">
+          <strong>一键完整同步（推荐）</strong>
+          <span class="storage-size">热数据 + 媒体 + 搜索</span>
+        </div>
+        <div class="lan-connect-actions">
+          <button
+            type="button"
+            class="btn-sm"
+            :class="{ 'btn-primary': fullSyncMode === 'merge' }"
+            :disabled="Boolean(busyAction)"
+            data-testid="lan-full-sync-mode-merge"
+            @click="fullSyncMode = 'merge'"
+          >
+            合并同步
+          </button>
+          <button
+            type="button"
+            class="btn-sm"
+            :class="{ 'btn-primary': fullSyncMode === 'replace' }"
+            :disabled="Boolean(busyAction)"
+            data-testid="lan-full-sync-mode-replace"
+            @click="fullSyncMode = 'replace'"
+          >
+            完全覆盖
+          </button>
+          <button
+            type="button"
+            class="btn-sm btn-primary"
+            :disabled="Boolean(busyAction)"
+            data-testid="lan-full-sync-btn"
+            @click="handleFullSync"
+          >
+            <AppIcon name="download" :size="13" />
+            <span>{{ busyAction === 'full-sync' ? '同步中…' : '开始完整同步' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Incremental large media delta sync -->
+      <div class="lan-subpanel" data-testid="lan-media-delta-panel">
+        <div class="lan-subpanel-head">
+          <strong>大媒体增量补全</strong>
+          <span v-if="mediaDeltaScan" class="storage-size">
+            {{
+              mediaDeltaScan.missingFiles.length > 0
+                ? `缺 ${mediaDeltaScan.missingFiles.length} 项 · ${formatBytes(mediaDeltaScan.missingBytes)}`
+                : `已齐全（${mediaDeltaScan.skippedFiles} 项）`
+            }}
+          </span>
+        </div>
+        <p v-if="mediaDeltaScan && mediaDeltaScan.missingFiles.length > 0" class="storage-readonly-note">
+          检测到 {{ mediaDeltaScan.missingFiles.length }} 个缺失媒体（{{ formatBytes(mediaDeltaScan.missingBytes) }}），已有 {{ mediaDeltaScan.skippedFiles }} 个自动跳过
+        </p>
+        <div class="lan-connect-actions">
+          <button
+            type="button"
+            class="btn-sm"
+            :disabled="scanningMedia || Boolean(busyAction)"
+            data-testid="lan-scan-media-btn"
+            @click="handleScanMissingMedia(false)"
+          >
+            <AppIcon name="refresh" :size="13" />
+            <span>{{ scanningMedia ? '扫描中…' : '扫描缺失媒体' }}</span>
+          </button>
+          <button
+            v-if="mediaDeltaScan && mediaDeltaScan.missingFiles.length > 0"
+            type="button"
+            class="btn-sm btn-primary"
+            :disabled="scanningMedia || Boolean(busyAction)"
+            data-testid="lan-sync-media-btn"
+            @click="handleSyncMissingMedia"
+          >
+            <AppIcon name="download" :size="13" />
+            <span>开始补全</span>
+          </button>
+          <button
+            v-else-if="mediaDeltaScan && mediaDeltaScan.skippedFiles > 0"
+            type="button"
+            class="btn-sm"
+            :disabled="scanningMedia || Boolean(busyAction)"
+            data-testid="lan-verify-media-btn"
+            @click="handleScanMissingMedia(true)"
+          >
+            <AppIcon name="check" :size="13" />
+            <span>深度校验</span>
+          </button>
+        </div>
+      </div>
       <!-- One-click offline dictionary sync -->
       <div v-if="pingInfo?.hasDictionary" class="lan-subpanel">
         <div class="lan-subpanel-head">

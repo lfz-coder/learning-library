@@ -5,11 +5,12 @@ import { sanitizeImportedHtml } from './htmlSanitize'
 import { saveLocalDiagramPair, type LocalSavedDiagramResult } from './diagramSanitize'
 import { indexChapter, reindexSource } from './searchIndex'
 import { importOfflinePackageZip } from './zipImport'
+import { inferKindForFormat, isUploadSource } from '../sourceKinds'
 import type { FileStore, SqlExecutor } from './types'
 import type { WebScraperBridge } from './webScraper'
 import type { SourceConfig } from '../../types/library'
 
-export type LocalImportFormat = 'zip' | 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'video' | 'drawio'
+export type LocalImportFormat = 'zip' | 'md' | 'txt' | 'html' | 'epub' | 'docx' | 'pdf' | 'video' | 'drawio'
 
 export interface LocalImportSummary {
   format: LocalImportFormat
@@ -38,6 +39,8 @@ interface ParsedChapter {
   parentId: string | null
   title: string
   html: string
+  markdown?: string
+  originalHtml?: string
   pageType?: 'article' | 'group'
 }
 
@@ -46,6 +49,8 @@ export const SUPPORTED_LOCAL_IMPORT_EXTENSIONS = [
   '.md',
   '.markdown',
   '.txt',
+  '.html',
+  '.htm',
   '.epub',
   '.docx',
   '.pdf',
@@ -56,6 +61,32 @@ export const SUPPORTED_LOCAL_IMPORT_EXTENSIONS = [
 ] as const
 
 export const SUPPORTED_LOCAL_IMPORT_ACCEPT = SUPPORTED_LOCAL_IMPORT_EXTENSIONS.join(',')
+
+export const SUPPORTED_LOCAL_REUPLOAD_EXTENSIONS = [
+  '.md',
+  '.markdown',
+  '.txt',
+  '.html',
+  '.htm',
+  '.epub',
+  '.docx',
+  '.pdf',
+  '.drawio',
+  '.mp4',
+  '.webm',
+  '.m4v',
+] as const
+
+export const SUPPORTED_LOCAL_REUPLOAD_ACCEPT = SUPPORTED_LOCAL_REUPLOAD_EXTENSIONS.join(',')
+
+export interface PendingVideoPoster {
+  sourceId: string
+  chapterIndex: number
+  pageId: string
+  videoRelPath: string
+  posterRelPath: string
+  publicPosterUrl: string
+}
 
 export const MAX_LOCAL_DOC_BYTES = 256 * 1024 * 1024 // 256 MB for docs
 export const MAX_LOCAL_VIDEO_BYTES = 1024 * 1024 * 1024 // 1 GB for videos (streamed in chunks)
@@ -141,12 +172,38 @@ export function detectLocalImportFormat(filename: string): LocalImportFormat | n
   if (lower.endsWith('.zip')) return 'zip'
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'md'
   if (lower.endsWith('.txt')) return 'txt'
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html'
   if (lower.endsWith('.epub')) return 'epub'
   if (lower.endsWith('.docx')) return 'docx'
   if (lower.endsWith('.pdf')) return 'pdf'
   if (lower.endsWith('.drawio')) return 'drawio'
   if (lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.m4v')) return 'video'
   return null
+}
+
+const RICH_HTML_HINT_RE =
+  /<svg\b|<style\b|<canvas\b|<foreignObject\b|class\s*=\s*["'][^"']*\bmermaid\b|\b(?:echarts|Plotly|Highcharts|d3\.select)\b/i
+const RICH_HTML_CHART_CTOR_RE = /\bnew\s+Chart\s*\(/
+const META_REFRESH_RE = /<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"\s*refresh\s*"|'\s*refresh\s*'|refresh\b)[^>]*>/gi
+const CHARSET_META_SUB_RE = /(<meta[^>]+charset\s*=\s*["']?\s*)([A-Za-z0-9._-]+)/i
+
+export function detectRichHtmlHint(htmlText: string): boolean {
+  if (!htmlText) return false
+  return RICH_HTML_HINT_RE.test(htmlText) || RICH_HTML_CHART_CTOR_RE.test(htmlText)
+}
+
+export function stripMetaRefresh(htmlText: string): string {
+  if (!htmlText) return htmlText
+  return htmlText.replace(META_REFRESH_RE, '')
+}
+
+export function normalizeHtmlCharsetForUtf8(htmlText: string): string {
+  if (!htmlText) return htmlText
+  return htmlText.replace(CHARSET_META_SUB_RE, '$1utf-8')
+}
+
+export function wrapPersonalMarkdown(source: string, rendered: string): string {
+  return `<div class="personal-markdown" data-markdown="${escapeAttr(source)}">${rendered}</div>`
 }
 
 function sanitizeZipPath(raw: string): string | null {
@@ -364,26 +421,208 @@ function safeRenderMarkdown(md: string): string {
   return html
 }
 
-function decodeUtf8Text(bytes: Uint8Array): string {
-  let text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
-  if (text.startsWith('\uFEFF')) text = text.slice(1)
-  return text.replace(/\r\n?/g, '\n')
-}
-
-function stripFrontmatter(md: string): { title?: string; body: string } {
-  if (!md.startsWith('---\n')) return { body: md }
-  const endIdx = md.indexOf('\n---\n', 4)
-  if (endIdx < 0) return { body: md }
-  const header = md.slice(4, endIdx)
-  let title: string | undefined
-  for (const line of header.split('\n')) {
-    const m = line.match(/^title\s*:\s*(.+)$/i)
-    if (m) {
-      title = m[1].trim().replace(/^["']|["']$/g, '')
-      break
+function decodeUtf32(bytes: Uint8Array, littleEndian: boolean): string {
+  const usable = bytes.byteLength - (bytes.byteLength % 4)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, usable)
+  const chunks: string[] = []
+  let buf = ''
+  for (let i = 0; i < usable; i += 4) {
+    const cp = view.getUint32(i, littleEndian)
+    const ch = cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)
+      ? String.fromCodePoint(cp)
+      : '\ufffd'
+    buf += ch
+    if (buf.length >= 4096) {
+      chunks.push(buf)
+      buf = ''
     }
   }
-  return { title, body: md.slice(endIdx + 5).replace(/^\n+/, '') }
+  if (buf) chunks.push(buf)
+  return chunks.join('')
+}
+
+function countNativeLevel1Pairs(bytes: Uint8Array, encoding: 'gb18030' | 'big5'): number {
+  let common = 0
+  let i = 0
+  const len = bytes.byteLength
+  while (i < len) {
+    const b0 = bytes[i]
+    if (b0 < 0x80) {
+      i += 1
+      continue
+    }
+    if (i + 1 >= len) break
+    const b1 = bytes[i + 1]
+    if (encoding === 'gb18030') {
+      if (b1 >= 0x30 && b1 <= 0x39 && i + 3 < len) {
+        i += 4
+        continue
+      }
+      if (b0 >= 0xb0 && b0 <= 0xd7 && b1 >= 0xa1 && b1 <= 0xfe) {
+        common += 1
+      }
+      i += 2
+    } else {
+      if (b0 >= 0xa4 && b0 <= 0xc6 && ((b1 >= 0x40 && b1 <= 0x7e) || (b1 >= 0xa1 && b1 <= 0xfe))) {
+        common += 1
+      }
+      i += 2
+    }
+  }
+  return common
+}
+
+function scoreCjkDecodedText(encoding: 'gb18030' | 'big5', text: string, rawBytes: Uint8Array): number {
+  let kana = 0
+  let noiseSyms = 0
+  let cjkExtA = 0
+  let cjk = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if ((code >= 0x3040 && code <= 0x30ff) || (code >= 0x3100 && code <= 0x312f)) {
+      kana++
+    } else if (
+      (code >= 0xe000 && code <= 0xf8ff) ||
+      (code >= 0xff61 && code <= 0xff9f) ||
+      (code >= 0x2500 && code <= 0x257f) ||
+      (code >= 0xac00 && code <= 0xd7af)
+    ) {
+      noiseSyms++
+    } else if (code >= 0x3400 && code <= 0x4dbf) {
+      cjkExtA++
+    } else if (code >= 0x4e00 && code <= 0x9fff) {
+      cjk++
+    }
+  }
+  const commonLevel1 = countNativeLevel1Pairs(rawBytes, encoding)
+  const noise = kana * 30 + noiseSyms * 20 + cjkExtA * 8
+  return noise - commonLevel1 * 5 - cjk
+}
+
+export function decodeTextBytes(bytes: Uint8Array): string {
+  if (!bytes || !bytes.byteLength) return ''
+  // Check 4-byte UTF-32 BOMs BEFORE 2-byte UTF-16 BOMs (FF FE 00 00 starts with FF FE).
+  if (bytes.byteLength >= 4 && bytes[0] === 0xff && bytes[1] === 0xfe && bytes[2] === 0x00 && bytes[3] === 0x00) {
+    return decodeUtf32(bytes.subarray(4), true).replace(/\r\n?/g, '\n')
+  }
+  if (bytes.byteLength >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0xfe && bytes[3] === 0xff) {
+    return decodeUtf32(bytes.subarray(4), false).replace(/\r\n?/g, '\n')
+  }
+  // Check explicit UTF-8 / UTF-16 BOM
+  if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(3)).replace(/\r\n?/g, '\n')
+  }
+  if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le', { fatal: false }).decode(bytes.subarray(2)).replace(/\r\n?/g, '\n')
+  }
+  if (bytes.byteLength >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be', { fatal: false }).decode(bytes.subarray(2)).replace(/\r\n?/g, '\n')
+  }
+  // 1. Strict UTF-8 first
+  try {
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return decoded.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  } catch {
+    // Non-UTF-8: disambiguate GB18030 vs Big5
+  }
+  // 2. Try both GB18030 and Big5 strictly and score them so Big5 is not shadowed by GB18030
+  const candidates: Array<{ label: 'gb18030' | 'big5'; text: string; score: number }> = []
+  for (const label of ['gb18030', 'big5'] as const) {
+    try {
+      const decoded = new TextDecoder(label, { fatal: true }).decode(bytes)
+      candidates.push({
+        label,
+        text: decoded,
+        score: scoreCjkDecodedText(label, decoded, bytes),
+      })
+    } catch {
+      // Unsupported or invalid byte sequence for this encoding
+    }
+  }
+  if (candidates.length === 1) {
+    return candidates[0].text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  }
+  if (candidates.length > 1) {
+    candidates.sort((a, b) => {
+      if (a.score !== b.score) return a.score - b.score
+      return a.label === 'gb18030' ? -1 : 1
+    })
+    return candidates[0].text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  }
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+}
+
+/**
+ * Decode document bytes with automatic multi-encoding detection
+ * (UTF-8 / BOM / UTF-16 / UTF-32 / GB18030 / Big5).
+ */
+function decodeDocumentText(bytes: Uint8Array): string {
+  return decodeTextBytes(bytes)
+}
+
+export function stripFrontmatter(md: string): { title?: string; body: string } {
+  const normalized = (md || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  if (!normalized.startsWith('---\n')) return { body: normalized }
+  const tail = normalized.slice(4)
+  const closeMatch = /\n(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(tail)
+  if (!closeMatch) return { body: normalized }
+  const header = tail.slice(0, closeMatch.index)
+  let title: string | undefined
+  let hasYamlKv = false
+  for (const rawLine of header.split('\n')) {
+    const stripped = rawLine.trim()
+    if (!stripped || stripped.startsWith('#') || stripped.startsWith('- ')) continue
+    if (rawLine.startsWith(' ') || rawLine.startsWith('\t')) continue
+    const kv = /^([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s*(.*)$/.exec(stripped)
+    if (!kv) {
+      // Not valid YAML frontmatter (e.g. a horizontal rule separating normal prose).
+      return { body: normalized }
+    }
+    hasYamlKv = true
+    const key = kv[1].trim().toLowerCase()
+    let val = kv[2].trim()
+    if (
+      val.length >= 2 &&
+      ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+    ) {
+      val = val.slice(1, -1).replace(/\\"/g, '"').replace(/\\'/g, "'")
+    }
+    if (key === 'title' && title === undefined) {
+      title = val
+    }
+  }
+  if (!hasYamlKv) return { body: normalized }
+  const body = tail.slice(closeMatch.index + closeMatch[0].length).replace(/^\n+/, '')
+  return { title, body }
+}
+
+function updateMarkdownFenceState(
+  line: string,
+  fenceChar: '`' | '~' | null,
+  fenceLen: number,
+): { fenceChar: '`' | '~' | null; fenceLen: number; toggled: boolean } {
+  if (fenceChar === null) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (m) {
+      const delim = m[1]
+      const info = m[2]
+      const ch = delim[0] as '`' | '~'
+      if (ch === '`' && info.includes('`')) {
+        return { fenceChar: null, fenceLen: 0, toggled: false }
+      }
+      if (ch === '~' && new RegExp(`~{${delim.length},}[ \\t]*$`).test(info)) {
+        return { fenceChar: null, fenceLen: 0, toggled: false }
+      }
+      return { fenceChar: ch, fenceLen: delim.length, toggled: true }
+    }
+    return { fenceChar: null, fenceLen: 0, toggled: false }
+  }
+  const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*$`)
+  if (closeRe.test(line)) {
+    return { fenceChar: null, fenceLen: 0, toggled: true }
+  }
+  return { fenceChar, fenceLen, toggled: false }
 }
 
 // ==================== 1. Markdown & Plain Text ====================
@@ -393,41 +632,42 @@ export function parseMarkdownDocument(
   filename: string,
   splitIntoChapters: boolean,
 ): { title: string; chapters: ParsedChapter[] } {
-  const raw = decodeUtf8Text(bytes)
+  const raw = decodeDocumentText(bytes)
   const { title: fmTitle, body } = stripFrontmatter(raw)
   const fallbackTitle = stripExtension(filename)
 
-  // Check if there are multiple top-level H1 sections (outside fenced code blocks)
+  // Check if there are multiple top-level H1 sections (outside CommonMark fenced & 4-space indented code blocks)
   const lines = body.split('\n')
-  const sections: Array<{ title: string; lines: string[] }> = []
-  let current: { title: string; lines: string[] } | null = null
-  let inFence = false
+  const sections: Array<{ title: string; lines: string[]; startsWithH1: boolean }> = []
+  let current: { title: string; lines: string[]; startsWithH1: boolean } | null = null
+  let fenceChar: '`' | '~' | null = null
+  let fenceLen = 0
   let firstH1 = ''
 
   for (const line of lines) {
-    if (/^[ \t]*(```|~~~)/.test(line)) {
-      inFence = !inFence
-    }
-    if (!inFence) {
-      const h1 = line.match(/^#\s+(.+?)\s*#*$/)
+    const nextFence = updateMarkdownFenceState(line, fenceChar, fenceLen)
+    fenceChar = nextFence.fenceChar
+    fenceLen = nextFence.fenceLen
+    if (fenceChar === null && !nextFence.toggled) {
+      const h1 = /^ {0,3}#\s+(.+?)(?:\s+#+)?[ \t]*$/.exec(line)
       if (h1) {
         const headingText = h1[1].trim()
         if (!firstH1) firstH1 = headingText
         if (splitIntoChapters) {
-          if (current && (current.lines.some(l => l.trim()) || current.title)) {
+          if (current && (current.lines.some(l => l.trim()) || current.startsWithH1)) {
             sections.push(current)
           }
-          current = { title: headingText, lines: [line] }
+          current = { title: headingText, lines: [line], startsWithH1: true }
           continue
         }
       }
     }
     if (!current) {
-      current = { title: fmTitle || fallbackTitle, lines: [] }
+      current = { title: fmTitle || fallbackTitle, lines: [], startsWithH1: false }
     }
     current.lines.push(line)
   }
-  if (current && current.lines.some(l => l.trim())) {
+  if (current && (current.lines.some(l => l.trim()) || current.startsWithH1)) {
     sections.push(current)
   }
 
@@ -436,17 +676,59 @@ export function parseMarkdownDocument(
     const html = safeRenderMarkdown(body) || '<p></p>'
     return {
       title: docTitle,
-      chapters: [{ id: makeShortId('md'), parentId: null, title: docTitle, html }],
+      chapters: [{ id: makeShortId('md'), parentId: null, title: docTitle, html, markdown: body }],
     }
   }
 
-  const chapters: ParsedChapter[] = sections.map((sec, idx) => ({
-    id: `md-${idx + 1}-${shortHash(sec.title + idx)}`,
-    parentId: null,
-    title: sec.title || `${docTitle} (${idx + 1})`,
-    html: safeRenderMarkdown(sec.lines.join('\n')),
-  }))
+  const chapters: ParsedChapter[] = sections.map((sec, idx) => {
+    // Strip the redundant leading H1 line when splitting into chapters so ReaderPane's
+    // top <h1>{{ page.title }}</h1> does not show duplicate chapter headings.
+    let contentLines = sec.lines
+    if (sec.startsWithH1 && contentLines.length > 1) {
+      const rest = contentLines.slice(1)
+      if (rest.some(l => l.trim())) {
+        let firstNonBlank = 0
+        while (firstNonBlank < rest.length && !rest[firstNonBlank].trim()) firstNonBlank++
+        contentLines = rest.slice(firstNonBlank)
+      }
+    }
+    const secMd = contentLines.join('\n')
+    return {
+      id: `md-${idx + 1}-${shortHash(sec.title + idx)}`,
+      parentId: null,
+      title: sec.title || `${docTitle} (${idx + 1})`,
+      html: safeRenderMarkdown(secMd) || '<p></p>',
+      markdown: secMd,
+    }
+  })
   return { title: docTitle, chapters }
+}
+
+export function parseHtmlDocument(
+  bytes: Uint8Array,
+  filename: string,
+): { title: string; chapters: ParsedChapter[] } {
+  const decoded = decodeTextBytes(bytes)
+  const fallbackTitle = stripExtension(filename)
+  const { title: extractedTitle, bodyHtml } = extractBodyInnerHtml(decoded)
+  const docTitle = extractedTitle || fallbackTitle
+  let sanitized = sanitizeImportedHtml(bodyHtml).trim()
+  if (!sanitized) {
+    sanitized =
+      '<p class="rich-html-placeholder">该 HTML 页面主要包含自定义样式或交互脚本，请切换到「原版视图」查看完整效果。</p>'
+  }
+  return {
+    title: docTitle,
+    chapters: [
+      {
+        id: makeShortId('html'),
+        parentId: null,
+        title: docTitle,
+        html: sanitized,
+        originalHtml: decoded,
+      },
+    ],
+  }
 }
 
 const TXT_HEADING_RE =
@@ -457,7 +739,7 @@ export function parsePlainTextDocument(
   filename: string,
   splitIntoChapters: boolean,
 ): { title: string; chapters: ParsedChapter[] } {
-  const raw = decodeUtf8Text(bytes).trim()
+  const raw = decodeDocumentText(bytes).trim()
   const docTitle = stripExtension(filename)
   if (!raw) {
     return {
@@ -714,13 +996,25 @@ export async function parseEpubDocument(
     const xhtmlDir = item.href.includes('/') ? item.href.slice(0, item.href.lastIndexOf('/')) : ''
     const { title: extractedTitle, bodyHtml: rawBody } = extractBodyInnerHtml(strFromU8(xhtmlBytes))
 
-    // Rewrite image & media src / xlink:href and extract to local assets
+    // Rewrite image & media src / poster / xlink:href and SVG2 <image href="..."> (P2-5)
     const replacements: Array<{ rawUrl: string; resolvedUrl: string }> = []
     const mediaAttrRe = /\b(?:src|poster|xlink:href)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi
-    let mm: RegExpExecArray | null
-    while ((mm = mediaAttrRe.exec(rawBody)) !== null) {
-      const rawUrl = mm[1] ?? mm[2] ?? ''
-      if (!rawUrl || /^(?:https?:|data:|mailto:|#|\/content\/)/i.test(rawUrl)) continue
+    const svgImageHrefRe = /<image\b[^>]*?\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi
+    const collectRawUrls = (re: RegExp) => {
+      let mm: RegExpExecArray | null
+      while ((mm = re.exec(rawBody)) !== null) {
+        const rawUrl = mm[1] ?? mm[2] ?? ''
+        if (!rawUrl || /^(?:https?:|data:|mailto:|#|\/content\/)/i.test(rawUrl)) continue
+        candidates.push(rawUrl)
+      }
+    }
+    const candidates: string[] = []
+    collectRawUrls(mediaAttrRe)
+    collectRawUrls(svgImageHrefRe)
+    const seenUrls = new Set<string>()
+    for (const rawUrl of candidates) {
+      if (seenUrls.has(rawUrl)) continue
+      seenUrls.add(rawUrl)
       let decoded = rawUrl
       try {
         decoded = decodeURIComponent(rawUrl)
@@ -972,11 +1266,96 @@ function buildPageHtmlFromTextItems(items: PdfTextItemLike[], pageNum: number): 
   return parts.join('\n')
 }
 
+const MAX_SCANNED_PDF_PAGES = 50
+const MIN_SCANNED_PAGE_TEXT_CHARS = 12
+
+export interface ParsePdfOptions {
+  /** Optional asset writer returning relative HTML src (e.g. `../assets/pdf-page-0001.png`). */
+  saveScannedPagePng?: (filename: string, pngBytes: Uint8Array) => Promise<string>
+  /** Optional custom page-to-PNG renderer (used in tests or headless environments). */
+  renderPageToPng?: (page: unknown, pageNum: number) => Promise<Uint8Array | null>
+  /** Cap for scanned page rasterization to bound mobile memory/storage. */
+  maxScannedPages?: number
+}
+
+function isPdfPasswordError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const rec = err as { name?: unknown; code?: unknown; message?: unknown }
+  const name = String(rec.name || '')
+  const msg = String(rec.message || '')
+  return (
+    name === 'PasswordException' ||
+    /password|encrypted|need.*pass/i.test(msg)
+  )
+}
+
+async function renderPdfPageViaCanvas(page: unknown): Promise<Uint8Array | null> {
+  if (typeof document === 'undefined') return null
+  const pdfPage = page as {
+    getViewport?: (opts: { scale: number }) => { width: number; height: number }
+    render?: (opts: { canvasContext: CanvasRenderingContext2D; viewport: { width: number; height: number } }) => { promise: Promise<void> }
+  }
+  if (typeof pdfPage?.getViewport !== 'function' || typeof pdfPage?.render !== 'function') {
+    return null
+  }
+  const baseViewport = pdfPage.getViewport({ scale: 1 })
+  const maxWidth = 1400
+  const scale = baseViewport.width > 0 ? Math.min(1.5, maxWidth / baseViewport.width) : 1.25
+  const viewport = pdfPage.getViewport({ scale: Math.max(0.5, scale) })
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(viewport.width))
+  canvas.height = Math.max(1, Math.round(viewport.height))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  try {
+    await pdfPage.render({ canvasContext: ctx, viewport }).promise
+    if (typeof canvas.toBlob === 'function') {
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+      if (blob) {
+        return new Uint8Array(await blob.arrayBuffer())
+      }
+    }
+    const dataUrl = canvas.toDataURL('image/png')
+    const base64 = dataUrl.split(',', 2)[1]
+    if (!base64) return null
+    const bin = atob(base64)
+    const out = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+    return out
+  } catch {
+    return null
+  } finally {
+    canvas.width = 0
+    canvas.height = 0
+  }
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize)
+    bin += String.fromCharCode(...slice)
+  }
+  return btoa(bin)
+}
+
+function countNonWhitespaceChars(items: PdfTextItemLike[]): number {
+  let total = 0
+  for (const item of items) {
+    if (item?.str) {
+      total += item.str.replace(/\s+/g, '').length
+    }
+  }
+  return total
+}
+
 export async function parsePdfDocument(
   bytes: Uint8Array,
   filename: string,
   splitIntoChapters: boolean,
-): Promise<{ title: string; chapters: ParsedChapter[] }> {
+  options?: ParsePdfOptions,
+): Promise<{ title: string; chapters: ParsedChapter[]; assetsImported: number }> {
   const pdfjs = await loadPdfJs()
   const isNode = typeof window === 'undefined'
   const loadingTask = pdfjs.getDocument({
@@ -986,8 +1365,16 @@ export async function parsePdfDocument(
     ...(isNode ? { disableWorker: true } : {}),
   } as Parameters<typeof pdfjs.getDocument>[0])
 
-  const pdf = await loadingTask.promise
   try {
+    let pdf: Awaited<typeof loadingTask.promise>
+    try {
+      pdf = await loadingTask.promise
+    } catch (err) {
+      if (isPdfPasswordError(err)) {
+        throw new Error('该 PDF 已加密受密码保护，请先解除密码后再导入')
+      }
+      throw err
+    }
     const totalPages = Math.min(pdf.numPages, MAX_PDF_PAGES)
     let docTitle = stripExtension(filename)
     try {
@@ -1022,15 +1409,57 @@ export async function parsePdfDocument(
     }
 
     // Extract pages sequentially and release each page immediately to cap memory usage
+    const maxScanned = options?.maxScannedPages ?? MAX_SCANNED_PDF_PAGES
+    let scannedRendered = 0
+    let scannedOmitted = 0
+    let assetsImported = 0
     const pageHtmls: string[] = []
     for (let p = 1; p <= totalPages; p++) {
       const page = await pdf.getPage(p)
       try {
         const textContent = await page.getTextContent()
-        pageHtmls.push(buildPageHtmlFromTextItems(textContent.items as PdfTextItemLike[], p))
+        const items = textContent.items as PdfTextItemLike[]
+        const charCount = countNonWhitespaceChars(items)
+        if (charCount < MIN_SCANNED_PAGE_TEXT_CHARS) {
+          if (scannedRendered < maxScanned) {
+            const pngBytes = options?.renderPageToPng
+              ? await options.renderPageToPng(page, p)
+              : await renderPdfPageViaCanvas(page)
+            if (pngBytes && pngBytes.byteLength > 0) {
+              scannedRendered++
+              const assetName = `pdf-page-${String(p).padStart(4, '0')}.png`
+              let imgSrc: string
+              if (options?.saveScannedPagePng) {
+                imgSrc = await options.saveScannedPagePng(assetName, pngBytes)
+                assetsImported++
+              } else {
+                imgSrc = `data:image/png;base64,${uint8ToBase64(pngBytes)}`
+              }
+              pageHtmls.push(
+                `<section class="pdf-page pdf-page-scanned" data-page="${p}"><figure class="pdf-scanned-figure"><img src="${escapeAttr(imgSrc)}" alt="第 ${p} 页" loading="lazy" /></figure></section>`,
+              )
+              continue
+            }
+          } else {
+            scannedOmitted++
+          }
+        }
+        pageHtmls.push(buildPageHtmlFromTextItems(items, p))
       } finally {
         page.cleanup()
       }
+    }
+
+    const truncationNotice = scannedOmitted > 0
+      ? `<blockquote class="pdf-scan-truncated"><p>扫描件页数截断提示：该 PDF 含超过 ${maxScanned} 页低文本密度扫描页，已渲染前 ${maxScanned} 页图像，其余 ${scannedOmitted} 页未渲染。</p></blockquote>`
+      : ''
+
+    const appendNoticeToLastChapter = (chapters: ParsedChapter[]): ParsedChapter[] => {
+      if (truncationNotice && chapters.length > 0) {
+        const last = chapters[chapters.length - 1]
+        last.html = `${last.html}\n${truncationNotice}`
+      }
+      return chapters
     }
 
     // Build chapters from outline ranges if valid
@@ -1063,7 +1492,7 @@ export async function parsePdfDocument(
             html: `<h1>${escapeHtml(deduped[i].title)}</h1>\n${pageHtmls.slice(start - 1, end).join('\n')}`,
           })
         }
-        if (chapters.length) return { title: docTitle, chapters }
+        if (chapters.length) return { title: docTitle, chapters: appendNoticeToLastChapter(chapters), assetsImported }
       }
     }
 
@@ -1080,19 +1509,20 @@ export async function parsePdfDocument(
           html: `<h1>${escapeHtml(chTitle)}</h1>\n${pageHtmls.slice(start - 1, end).join('\n')}`,
         })
       }
-      return { title: docTitle, chapters }
+      return { title: docTitle, chapters: appendNoticeToLastChapter(chapters), assetsImported }
     }
 
     return {
       title: docTitle,
-      chapters: [
+      chapters: appendNoticeToLastChapter([
         {
           id: makeShortId('pdf'),
           parentId: null,
           title: docTitle,
           html: `<h1>${escapeHtml(docTitle)}</h1>\n${pageHtmls.join('\n')}`,
         },
-      ],
+      ]),
+      assetsImported,
     }
   } finally {
     await loadingTask.destroy()
@@ -1172,6 +1602,7 @@ async function parseFileToChapters(
   fs: FileStore,
   scraper?: WebScraperBridge,
   onExternalAssetWritten?: (fullRelPath: string) => void,
+  deferVideoPosters?: PendingVideoPoster[],
 ): Promise<{ title: string; description: string; chapters: ParsedChapter[]; assetsImported: number }> {
   const byteLength = inputByteLength(input)
   const maxBytes = format === 'video' ? MAX_LOCAL_VIDEO_BYTES : MAX_LOCAL_DOC_BYTES
@@ -1187,27 +1618,41 @@ async function parseFileToChapters(
     const assetRel = `assets/vid-${vidHash}${ext}`
     await writeAssetInput(assetRel, input)
     const publicUrl = `/content/${encodeURIComponent(sourceId)}/${assetRel}`
+    const chId = makeShortId('vid')
 
     let posterAttr = ''
     let assetsImported = 1
     if (typeof scraper?.extractVideoPoster === 'function') {
       const posterRel = `assets/poster-${vidHash}.jpg`
       const posterFullRel = `${sourceId}/${posterRel}`
-      try {
-        const extracted = await scraper.extractVideoPoster({
+      const publicPosterUrl = `/content/${encodeURIComponent(sourceId)}/${posterRel}`
+      if (deferVideoPosters) {
+        // Under stageImport, the video binary is only moved into content/<sourceId>/assets/
+        // after transaction commit; defer native poster extraction until after publish.
+        deferVideoPosters.push({
+          sourceId,
+          chapterIndex: 0,
+          pageId: chId,
           videoRelPath: `${sourceId}/${assetRel}`,
           posterRelPath: posterFullRel,
-          timeUs: 1_000_000,
-          maxWidth: 960,
+          publicPosterUrl,
         })
-        if (extracted?.ok && extracted.bytes > 0) {
-          onExternalAssetWritten?.(posterFullRel)
-          assetsImported++
-          const publicPosterUrl = `/content/${encodeURIComponent(sourceId)}/${posterRel}`
-          posterAttr = ` poster="${escapeAttr(publicPosterUrl)}"`
+      } else {
+        try {
+          const extracted = await scraper.extractVideoPoster({
+            videoRelPath: `${sourceId}/${assetRel}`,
+            posterRelPath: posterFullRel,
+            timeUs: 1_000_000,
+            maxWidth: 960,
+          })
+          if (extracted?.ok && extracted.bytes > 0) {
+            onExternalAssetWritten?.(posterFullRel)
+            assetsImported++
+            posterAttr = ` poster="${escapeAttr(publicPosterUrl)}"`
+          }
+        } catch {
+          // Best-effort poster extraction
         }
-      } catch {
-        // Best-effort poster extraction
       }
     }
 
@@ -1218,7 +1663,7 @@ async function parseFileToChapters(
     return {
       title,
       description: '从手机本地视频导入',
-      chapters: [{ id: makeShortId('vid'), parentId: null, title, html }],
+      chapters: [{ id: chId, parentId: null, title, html }],
       assetsImported,
     }
   }
@@ -1226,7 +1671,7 @@ async function parseFileToChapters(
   const bytes = await inputToUint8Array(input)
   if (format === 'drawio') {
     const title = stripExtension(filename)
-    const xmlText = decodeUtf8Text(bytes)
+    const xmlText = decodeDocumentText(bytes)
     const saved = await saveLocalDiagramPair(fs, sourceId, { xml: xmlText, title }, onExternalAssetWritten)
     const figHtml = buildLocalDrawioFigureHtml(saved)
     const html = `<h1>${escapeHtml(title)}</h1>\n${figHtml}`
@@ -1238,7 +1683,7 @@ async function parseFileToChapters(
     }
   }
   if (format === 'md') {
-    const rawMd = decodeUtf8Text(bytes)
+    const rawMd = decodeDocumentText(bytes)
     const materialized = await materializeDrawioFencesInMarkdown(rawMd, fs, sourceId, onExternalAssetWritten)
     const nextBytes = materialized.assetsImported > 0 ? new TextEncoder().encode(materialized.md) : bytes
     const res = parseMarkdownDocument(nextBytes, filename, splitIntoChapters)
@@ -1248,6 +1693,10 @@ async function parseFileToChapters(
     const res = parsePlainTextDocument(bytes, filename, splitIntoChapters)
     return { ...res, description: '从本地纯文本文件导入', assetsImported: 0 }
   }
+  if (format === 'html') {
+    const res = parseHtmlDocument(bytes, filename)
+    return { ...res, description: '从本地 HTML 文件导入', assetsImported: 0 }
+  }
   if (format === 'epub') {
     return parseEpubDocument(bytes, filename, sourceId, writeAsset)
   }
@@ -1255,13 +1704,160 @@ async function parseFileToChapters(
     const res = await parseDocxDocument(bytes, filename, sourceId, splitIntoChapters, writeAsset)
     return { ...res, description: '从本地 DOCX 文档导入' }
   }
-  const res = await parsePdfDocument(bytes, filename, splitIntoChapters)
-  return { ...res, description: '从本地 PDF 文档导入', assetsImported: 0 }
+  const res = await parsePdfDocument(bytes, filename, splitIntoChapters, {
+    saveScannedPagePng: async (assetName, pngBytes) => {
+      const assetRel = `assets/${shortHash(`${filename}:${assetName}:${pngBytes.byteLength}`)}-${assetName}`
+      await writeAsset(assetRel, pngBytes)
+      return `../${assetRel}`
+    },
+  })
+  return { ...res, description: '从本地 PDF 文档导入', assetsImported: res.assetsImported }
+}
+
+function injectPosterIntoVideoHtml(html: string, publicPosterUrl: string): string {
+  const posterAttr = ` poster="${escapeAttr(publicPosterUrl)}"`
+  return html.replace(/<video\b([^>]*)>/i, (full, attrs: string) => {
+    if (/\bposter\s*=/i.test(attrs)) return full
+    return `<video${attrs}${posterAttr}>`
+  })
 }
 
 /**
- * Import any supported local file (.zip, .md, .txt, .epub, .docx, .pdf, .mp4/.webm/.m4v)
- * as a new standalone source on Android, with full rollback if any step fails.
+ * Post-commit video poster extraction for `stageImport` (and direct imports):
+ * runs AFTER the video binary has been published into `content/<sourceId>/assets/`,
+ * then updates the chapter snapshot HTML and any `chapter_edits` row with `<video poster="...">`.
+ */
+export async function applyDeferredVideoPosters(
+  db: SqlExecutor,
+  fs: FileStore,
+  scraper: WebScraperBridge | undefined,
+  posters: PendingVideoPoster[],
+): Promise<number> {
+  if (!posters.length || typeof scraper?.extractVideoPoster !== 'function') return 0
+  let extractedCount = 0
+  for (const job of posters) {
+    try {
+      const extracted = await scraper.extractVideoPoster({
+        videoRelPath: job.videoRelPath,
+        posterRelPath: job.posterRelPath,
+        timeUs: 1_000_000,
+        maxWidth: 960,
+      })
+      if (!extracted?.ok || !(extracted.bytes > 0)) continue
+      extractedCount++
+      const pagePath = `${job.sourceId}/pages/${job.pageId}.html`
+      const currentHtml = await fs.readText(pagePath)
+      if (currentHtml) {
+        const updatedHtml = injectPosterIntoVideoHtml(currentHtml, job.publicPosterUrl)
+        if (updatedHtml !== currentHtml) {
+          await fs.writeText(pagePath, updatedHtml)
+        }
+      }
+      const editRows = await db.query<{ body: string | null }>(
+        'SELECT body FROM chapter_edits WHERE source_id = ? AND id = ?',
+        [job.sourceId, job.pageId],
+      )
+      if (editRows.length && typeof editRows[0].body === 'string' && editRows[0].body) {
+        const updatedBody = injectPosterIntoVideoHtml(editRows[0].body, job.publicPosterUrl)
+        if (updatedBody !== editRows[0].body) {
+          await db.run(
+            'UPDATE chapter_edits SET body = ?, revision = revision + 1 WHERE source_id = ? AND id = ?',
+            [updatedBody, job.sourceId, job.pageId],
+          )
+        }
+      }
+    } catch {
+      // Best-effort poster extraction must never break an already-committed video import.
+    }
+  }
+  return extractedCount
+}
+
+function normalizeChapterTitleForMatch(title: string): string {
+  return (title || '').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function matchReplacedPageIds(
+  oldPages: Array<{ id: string; title: string }>,
+  newTitles: string[],
+): Array<string | null> {
+  if (!oldPages.length || !newTitles.length) return newTitles.map(() => null)
+  if (oldPages.length === 1 && newTitles.length === 1) return [oldPages[0].id]
+  const result: Array<string | null> = newTitles.map(() => null)
+  const used = new Set<number>()
+  // Pass 1: exact normalized title match
+  for (let ni = 0; ni < newTitles.length; ni++) {
+    const nt = normalizeChapterTitleForMatch(newTitles[ni])
+    if (!nt) continue
+    for (let oi = 0; oi < oldPages.length; oi++) {
+      if (used.has(oi)) continue
+      if (normalizeChapterTitleForMatch(oldPages[oi].title) === nt) {
+        result[ni] = oldPages[oi].id
+        used.add(oi)
+        break
+      }
+    }
+  }
+  // Pass 2: positional fallback
+  for (let ni = 0; ni < newTitles.length; ni++) {
+    if (result[ni] !== null) continue
+    if (ni < oldPages.length && !used.has(ni)) {
+      result[ni] = oldPages[ni].id
+      used.add(ni)
+    }
+  }
+  // Pass 3: pair any remaining slots with earliest unused old IDs
+  const leftover = oldPages.filter((_, oi) => !used.has(oi)).map(p => p.id)
+  let li = 0
+  for (let ni = 0; ni < newTitles.length && li < leftover.length; ni++) {
+    if (result[ni] === null) {
+      result[ni] = leftover[li++]
+    }
+  }
+  return result
+}
+
+async function snapshotFileBeforeOverwrite(
+  fs: FileStore,
+  relPath: string,
+  backups: Map<string, Uint8Array>,
+): Promise<void> {
+  if (backups.has(relPath)) return
+  if (!(await fs.exists(relPath))) return
+  const raw = await fs.readBytes(relPath)
+  if (raw !== null) {
+    backups.set(relPath, raw)
+    return
+  }
+  const text = await fs.readText(relPath)
+  if (text !== null) {
+    backups.set(relPath, new TextEncoder().encode(text))
+  }
+}
+
+async function rollbackWrittenFilesSafely(
+  fs: FileStore,
+  writtenRelPaths: string[],
+  overwrittenBackups: Map<string, Uint8Array>,
+): Promise<void> {
+  const seen = new Set<string>()
+  for (let i = writtenRelPaths.length - 1; i >= 0; i--) {
+    const rel = writtenRelPaths[i]
+    if (seen.has(rel)) continue
+    seen.add(rel)
+    const oldBytes = overwrittenBackups.get(rel)
+    if (oldBytes !== undefined) {
+      await fs.writeBytes(rel, oldBytes).catch(() => {})
+    } else {
+      await fs.deletePath(rel).catch(() => {})
+    }
+  }
+}
+
+/**
+ * Import any supported local file (.zip, .md, .txt, .html/.htm, .epub, .docx, .pdf, .drawio, .mp4/.webm/.m4v)
+ * as a new standalone source on Android, or replace an existing active local (no-homepage) source in place
+ * via `replaceSourceId`, with full non-destructive rollback if any step fails.
  */
 export async function importLocalFileAsSource(
   input: BinaryInput,
@@ -1269,12 +1865,36 @@ export async function importLocalFileAsSource(
   db: SqlExecutor,
   fs: FileStore,
   scraper?: WebScraperBridge,
+  options?: { replaceSourceId?: string; deferVideoPosters?: PendingVideoPoster[] },
 ): Promise<LocalImportSummary> {
   const format = detectLocalImportFormat(filename)
   if (!format) {
-    throw new Error(`暂不支持该文件格式：${filename}。支持 ZIP / MD / TXT / EPUB / DOCX / PDF / DRAWIO / MP4 / WEBM / M4V`)
+    throw new Error(`暂不支持该文件格式：${filename}。支持 ZIP / MD / TXT / HTML / EPUB / DOCX / PDF / DRAWIO / MP4 / WEBM / M4V`)
+  }
+  const replaceId = (options?.replaceSourceId || '').trim() || undefined
+  let existingReplace: SourceConfig | null = null
+  if (replaceId) {
+    const rows = await db.query<{ payload: string; archived: number }>(
+      'SELECT payload, archived FROM sources WHERE id = ?',
+      [replaceId],
+    )
+    if (!rows.length || Number(rows[0].archived) !== 0) {
+      throw new Error('要替换的资料源不存在或已移入回收站')
+    }
+    try {
+      existingReplace = JSON.parse(rows[0].payload) as SourceConfig
+    } catch {
+      existingReplace = null
+    }
+    // Only allow in-place file replacement on upload-origin sources (including legacy file & pre-upgrade Android EPUB/PDF).
+    if (!existingReplace || !isUploadSource(existingReplace, { localMode: true })) {
+      throw new Error('仅本地文件导入的资料源支持重新上传替换')
+    }
   }
   if (format === 'zip') {
+    if (replaceId) {
+      throw new Error('暂不支持使用 ZIP 直接原地替换，请上传具体文档文件')
+    }
     const bytes = await inputToUint8Array(input)
     const zipRes = await importOfflinePackageZip(bytes, filename, db, fs)
     return {
@@ -1291,17 +1911,29 @@ export async function importLocalFileAsSource(
 
   const now = utcNow()
   const baseStem = stripExtension(filename)
-  const sourceId = `local-${slugifyId(baseStem, format)}-${shortHash(`${filename}:${now}`)}`
+  const sourceId = replaceId ?? `local-${slugifyId(baseStem, format)}-${shortHash(`${filename}:${now}`)}`
   const writtenRelPaths: string[] = []
+  const overwrittenBackups = new Map<string, Uint8Array>()
+
+  // Snapshot pre-existing chapter state before replacing so 1-to-1 and multi-chapter replacements preserve page_id links.
+  let oldPages: Array<{ id: string; title: string; local_path: string }> = []
+  if (replaceId) {
+    oldPages = await db.query<{ id: string; title: string; local_path: string }>(
+      'SELECT id, title, local_path FROM imported_pages WHERE source_id = ? ORDER BY catalog_order ASC, id ASC',
+      [sourceId],
+    )
+  }
 
   const writeAsset = async (relPath: string, data: Uint8Array) => {
     const full = `${sourceId}/${relPath}`
+    if (replaceId) await snapshotFileBeforeOverwrite(fs, full, overwrittenBackups)
     await fs.writeBytes(full, data)
     writtenRelPaths.push(full)
   }
 
   const writeAssetInput = async (relPath: string, data: BinaryInput) => {
     const full = `${sourceId}/${relPath}`
+    if (replaceId) await snapshotFileBeforeOverwrite(fs, full, overwrittenBackups)
     if (!(data instanceof Uint8Array) && typeof fs.writeBlob === 'function') {
       await fs.writeBlob(full, data)
     } else {
@@ -1310,6 +1942,7 @@ export async function importLocalFileAsSource(
     writtenRelPaths.push(full)
   }
 
+  const localPosters: PendingVideoPoster[] = []
   try {
     const parsed = await parseFileToChapters(
       format,
@@ -1322,40 +1955,103 @@ export async function importLocalFileAsSource(
       fs,
       scraper,
       (fullRel) => writtenRelPaths.push(fullRel),
+      options?.deferVideoPosters ? localPosters : undefined,
     )
     if (!parsed.chapters.length) {
       throw new Error('未能从文件中提取到有效内容')
     }
 
-    // Write chapter HTML files before DB transaction
+    // Preserve page_ids on 1-to-1 and multi-chapter replacements so existing notes & reading progress stay linked.
+    if (replaceId && oldPages.length > 0) {
+      const matched = matchReplacedPageIds(
+        oldPages,
+        parsed.chapters.map(c => c.title),
+      )
+      const usedIds = new Set<string>()
+      for (let i = 0; i < parsed.chapters.length; i++) {
+        const mapped = matched[i]
+        if (mapped && !usedIds.has(mapped)) {
+          parsed.chapters[i].id = mapped
+          usedIds.add(mapped)
+        } else {
+          usedIds.add(parsed.chapters[i].id)
+        }
+      }
+    }
+
+    // Update deferred poster pageIds after final chapter IDs are decided
+    for (const poster of localPosters) {
+      const ch = parsed.chapters[poster.chapterIndex]
+      if (ch) poster.pageId = ch.id
+    }
+
+    // Write chapter HTML files (and original HTML for sandbox view) before DB transaction,
+    // snapshotting any existing file bytes first so failed replacements restore originals cleanly.
     const chapterLocalPaths: string[] = []
+    const newPagePaths = new Set<string>()
+    const newSourcePaths = new Set<string>()
     for (let i = 0; i < parsed.chapters.length; i++) {
       const ch = parsed.chapters[i]
       const relHtml = `pages/${ch.id}.html`
       const fullHtmlPath = `${sourceId}/${relHtml}`
+      if (replaceId) await snapshotFileBeforeOverwrite(fs, fullHtmlPath, overwrittenBackups)
       await fs.writeText(fullHtmlPath, ch.html)
       writtenRelPaths.push(fullHtmlPath)
       chapterLocalPaths.push(relHtml)
+      newPagePaths.add(relHtml)
+      if (ch.originalHtml !== undefined) {
+        const origRel = `source/${ch.id}.html`
+        const fullOrigPath = `${sourceId}/${origRel}`
+        if (replaceId) await snapshotFileBeforeOverwrite(fs, fullOrigPath, overwrittenBackups)
+        await fs.writeText(fullOrigPath, ch.originalHtml)
+        writtenRelPaths.push(fullOrigPath)
+        newSourcePaths.add(origRel)
+      }
     }
 
-    const sourceConfig: SourceConfig = {
-      id: sourceId,
-      name: parsed.title || baseStem,
-      homepage: '',
-      description: parsed.description,
-      kind: format === 'epub' || format === 'pdf' ? 'book' : 'file',
-      crawlPattern: '',
-      enabled: true,
-      createdAt: now,
-      updatedAt: now,
-    }
+    const sourceConfig: SourceConfig = existingReplace
+      ? {
+          ...existingReplace,
+          sourceOrigin: 'upload',
+          description: parsed.description,
+          updatedAt: now,
+        }
+      : {
+          id: sourceId,
+          name: parsed.title || baseStem,
+          homepage: '',
+          description: parsed.description,
+          kind: inferKindForFormat(format),
+          sourceOrigin: 'upload',
+          crawlPattern: '',
+          enabled: true,
+          createdAt: now,
+          updatedAt: now,
+        }
+
+    const newPageIds = new Set(parsed.chapters.map(c => c.id))
+    const mdPageIds = new Set(parsed.chapters.filter(c => c.markdown !== undefined).map(c => c.id))
 
     await db.transaction(async (tx = db) => {
-      await tx.run(
-        `INSERT INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
-         VALUES (?, ?, 0, NULL, NULL, 0, NULL, ?, ?)`,
-        [sourceId, JSON.stringify(sourceConfig), now, now],
-      )
+      if (replaceId) {
+        // Update payload only, preserving group_id, pinned, pinned_at, created_at, notes & reading_states.
+        await tx.run(
+          `UPDATE sources SET payload = ?, updated_at = ? WHERE id = ?`,
+          [JSON.stringify(sourceConfig), now, sourceId],
+        )
+        await tx.run('DELETE FROM imported_pages WHERE source_id = ?', [sourceId])
+        for (const old of oldPages) {
+          if (!newPageIds.has(old.id) || !mdPageIds.has(old.id)) {
+            await tx.run('DELETE FROM chapter_edits WHERE source_id = ? AND id = ?', [sourceId, old.id])
+          }
+        }
+      } else {
+        await tx.run(
+          `INSERT INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
+           VALUES (?, ?, 0, NULL, NULL, 0, NULL, ?, ?)`,
+          [sourceId, JSON.stringify(sourceConfig), now, now],
+        )
+      }
       for (let i = 0; i < parsed.chapters.length; i++) {
         const ch = parsed.chapters[i]
         await tx.run(
@@ -1363,9 +2059,46 @@ export async function importLocalFileAsSource(
            VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
           [sourceId, ch.id, ch.parentId, ch.title, slugifyId(ch.title, ch.id), ch.pageType || 'article', chapterLocalPaths[i], i, now],
         )
+        if (ch.markdown !== undefined) {
+          const wrapped = wrapPersonalMarkdown(ch.markdown, ch.html)
+          await tx.run(
+            `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
+             VALUES (?, ?, ?, ?, ?, 0, NULL, 1, ?, 0)
+             ON CONFLICT(source_id, id) DO UPDATE SET
+               title = excluded.title,
+               parent_id = excluded.parent_id,
+               body = excluded.body,
+               deleted = 0,
+               deleted_at = NULL,
+               revision = chapter_edits.revision + 1,
+               sort_order = excluded.sort_order`,
+            [sourceId, ch.id, ch.title, ch.parentId, wrapped, i],
+          )
+        }
       }
       await reindexSource(tx, fs, sourceId, now)
     })
+
+    if (options?.deferVideoPosters && localPosters.length) {
+      options.deferVideoPosters.push(...localPosters)
+    }
+
+    // Best-effort cleanup of stale old chapter/source files after successful replacement
+    if (replaceId) {
+      for (const old of oldPages) {
+        if (old.local_path && !newPagePaths.has(old.local_path)) {
+          await fs.deletePath(`${sourceId}/${old.local_path}`).catch(() => {})
+        }
+        const oldSourceHtml = `source/${old.id}.html`
+        if (!newSourcePaths.has(oldSourceHtml)) {
+          await fs.deletePath(`${sourceId}/${oldSourceHtml}`).catch(() => {})
+        }
+        const oldSourceHtm = `source/${old.id}.htm`
+        if (!newSourcePaths.has(oldSourceHtm)) {
+          await fs.deletePath(`${sourceId}/${oldSourceHtm}`).catch(() => {})
+        }
+      }
+    }
 
     return {
       format,
@@ -1376,18 +2109,20 @@ export async function importLocalFileAsSource(
       firstPageId: parsed.chapters[0]?.id ?? null,
     }
   } catch (err) {
-    await rollbackWrittenFiles(fs, writtenRelPaths)
-    // Also clean empty source directory if any
-    try {
-      await fs.deletePath(sourceId)
-    } catch { /* ignore */ }
+    await rollbackWrittenFilesSafely(fs, writtenRelPaths, overwrittenBackups)
+    // Never delete the existing source directory when an in-place replacement fails!
+    if (!replaceId) {
+      try {
+        await fs.deletePath(sourceId)
+      } catch { /* ignore */ }
+    }
     throw err
   }
 }
 
 /**
  * Import a local document or video directly as chapter(s) inside an existing source,
- * with atomic file rollback on failure.
+ * with source existence/archive validation and atomic file rollback on failure.
  */
 export async function importLocalFileIntoSource(
   sourceId: string,
@@ -1395,11 +2130,20 @@ export async function importLocalFileIntoSource(
   filename: string,
   db: SqlExecutor,
   fs: FileStore,
-  options?: { parentId?: string | null; title?: string },
+  options?: { parentId?: string | null; title?: string; deferVideoPosters?: PendingVideoPoster[] },
+  scraper?: WebScraperBridge,
 ): Promise<LocalChapterImportResult> {
+  const sourceRows = await db.query<{ id: string }>(
+    'SELECT id FROM sources WHERE id = ? AND archived = 0',
+    [sourceId],
+  )
+  if (!sourceRows.length) {
+    throw new Error('资料源不存在或已移入回收站')
+  }
+
   const format = detectLocalImportFormat(filename)
   if (!format || format === 'zip') {
-    throw new Error('章节导入支持 MD / TXT / EPUB / DOCX / PDF / DRAWIO / MP4 / WEBM / M4V（ZIP 知识包请从侧栏「导入文件」入口导入）')
+    throw new Error('章节导入支持 MD / TXT / HTML / EPUB / DOCX / PDF / DRAWIO / MP4 / WEBM / M4V（ZIP 知识包请从侧栏「导入文件」入口导入）')
   }
 
   const now = utcNow()
@@ -1419,6 +2163,7 @@ export async function importLocalFileIntoSource(
     writtenRelPaths.push(full)
   }
 
+  const localPosters: PendingVideoPoster[] = []
   try {
     const splitMulti = format === 'epub'
     const parsed = await parseFileToChapters(
@@ -1430,8 +2175,9 @@ export async function importLocalFileIntoSource(
       writeAsset,
       writeAssetInput,
       fs,
-      undefined,
+      scraper,
       (fullRel) => writtenRelPaths.push(fullRel),
+      options?.deferVideoPosters ? localPosters : undefined,
     )
     if (!parsed.chapters.length) {
       throw new Error('未能从文件中提取到有效内容')
@@ -1466,6 +2212,16 @@ export async function importLocalFileIntoSource(
       await fs.writeText(fullHtmlPath, ch.html)
       writtenRelPaths.push(fullHtmlPath)
       chapterLocalPaths.push(relHtml)
+      if (ch.originalHtml !== undefined) {
+        const fullOrigPath = `${sourceId}/source/${uniqueId}.html`
+        await fs.writeText(fullOrigPath, ch.originalHtml)
+        writtenRelPaths.push(fullOrigPath)
+      }
+    }
+
+    for (const poster of localPosters) {
+      const ch = parsed.chapters[poster.chapterIndex]
+      if (ch) poster.pageId = ch.id
     }
 
     await db.transaction(async (tx = db) => {
@@ -1476,6 +2232,22 @@ export async function importLocalFileIntoSource(
            VALUES (?, ?, ?, ?, ?, 'article', '', ?, ?, ?)`,
           [sourceId, ch.id, ch.parentId, ch.title, slugifyId(ch.title, ch.id), chapterLocalPaths[i], baseOrder + i, now],
         )
+        if (ch.markdown !== undefined) {
+          const wrapped = wrapPersonalMarkdown(ch.markdown, ch.html)
+          await tx.run(
+            `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
+             VALUES (?, ?, ?, ?, ?, 0, NULL, 1, ?, 0)
+             ON CONFLICT(source_id, id) DO UPDATE SET
+               title = excluded.title,
+               parent_id = excluded.parent_id,
+               body = excluded.body,
+               deleted = 0,
+               deleted_at = NULL,
+               revision = chapter_edits.revision + 1,
+               sort_order = excluded.sort_order`,
+            [sourceId, ch.id, ch.title, ch.parentId, wrapped, baseOrder + i],
+          )
+        }
         await indexChapter(tx, {
           sourceId,
           pageId: ch.id,
@@ -1486,6 +2258,10 @@ export async function importLocalFileIntoSource(
       }
     })
 
+    if (options?.deferVideoPosters && localPosters.length) {
+      options.deferVideoPosters.push(...localPosters)
+    }
+
     const first = parsed.chapters[0]
     return {
       pageId: first.id,
@@ -1493,7 +2269,7 @@ export async function importLocalFileIntoSource(
       sourceId,
       title: first.title,
       parentId: first.parentId,
-      format: 'html',
+      format: first.markdown !== undefined ? 'md' : 'html',
       assetCount: parsed.assetsImported,
       pagesImported: parsed.chapters.length,
     }

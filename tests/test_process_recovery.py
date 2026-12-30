@@ -51,7 +51,8 @@ class RecoveryTests(unittest.TestCase):
         self.addCleanup(release.set)
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, LEARNING_PORT='0', LEARNING_DATA_DIR=tmp,
-                       LEARNING_CONTENT_DIR=tmp+'/content', IMPORT_WORKERS='1')
+                       LEARNING_CONTENT_DIR=tmp+'/content', IMPORT_WORKERS='1',
+                       LEARNING_ALLOW_PRIVATE_FETCH='1')
             def start():
                 process = subprocess.Popen([sys.executable,'-m','server.import_server'],env=env,
                                            cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE,text=True)

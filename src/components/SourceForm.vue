@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { DetectedMediaCandidate, MediaInspectResult, SourceConfig, SourceInput, VideoProbeResult, VideoQualityOption } from '../types/library'
 import { probeVideoQualities } from '../lib/importApi'
 import { inspectMediaUrl } from '../lib/mediaApi'
+import { buildKindSelectOptions, inferKindFromProbe, inferKindFromUrl, isUploadSource, normalizeSourceKind } from '../lib/sourceKinds'
 import AppIcon from './AppIcon.vue'
 import AppSelect from './AppSelect.vue'
 
@@ -17,20 +18,14 @@ const emit = defineEmits<{ close: [] }>()
 
 const seed = props.source ?? props.cloneFrom
 
-// "file" is never user-selectable; it only appears when editing an uploaded source.
-const kindOptions = computed<Array<{ value: SourceConfig['kind']; label: string }>>(() => {
-  const options: Array<{ value: SourceConfig['kind']; label: string }> = [
-    { value: 'book', label: '书籍' },
-    { value: 'course', label: '课程' },
-    { value: 'website', label: '网站' },
-  ]
-  return seed?.kind === 'file' ? [...options, { value: 'file', label: '文件' }] : options
-})
+// Built-in 9 canonical kinds; legacy 'file' or unrecognized custom kind is preserved when editing.
+const kindOptions = computed(() => buildKindSelectOptions(seed?.kind))
+const kindTouchedByUser = ref(Boolean(seed))
 const form = reactive({
   name: props.cloneFrom ? `${props.cloneFrom.name}（新副本）` : (seed?.name ?? ''),
   homepage: seed?.homepage ?? '',
   description: seed?.description ?? '',
-  kind: (seed?.kind ?? 'website') as SourceConfig['kind'],
+  kind: (seed ? normalizeSourceKind(seed.kind) : 'notes') as SourceConfig['kind'],
   crawlPattern: seed?.crawlPattern ?? '',
   adapter: seed?.adapter ?? 'auto',
   pageConcurrency: seed?.pageConcurrency ?? 4,
@@ -207,6 +202,9 @@ const emptyEpisodeSelection = computed(
 
 watch(() => form.homepage, (nextUrl) => {
   const trimmed = nextUrl.trim()
+  if (!kindTouchedByUser.value && !props.lockedImport && !props.importing) {
+    form.kind = inferKindFromUrl(trimmed)
+  }
   if (trimmed !== lastProbedUrl.value) {
     probeSeq++
     abortPendingProbe()
@@ -281,6 +279,9 @@ async function runProbeVideo(opts: { auto?: boolean } = {}) {
     if (seq !== probeSeq || controller.signal.aborted) return
     lastProbedUrl.value = url
     inspectResult.value = inspected
+    if (!kindTouchedByUser.value && inspected) {
+      form.kind = inferKindFromProbe(url, inspected)
+    }
 
     if (!form.name.trim() && inspected?.title && inspected.title !== url) {
       form.name = inspected.videoProbe?.collectionTitle || inspected.title
@@ -377,10 +378,14 @@ async function submit() {
   saving.value = true
   error.value = ''
   try {
+    const preservedOrigin = props.source
+      ? (isUploadSource(props.source) ? 'upload' : (props.source.sourceOrigin ?? ''))
+      : ''
     const payload: SourceInput = (props.lockedImport || props.importing) && props.source
       ? {
           name: form.name.trim(),
           kind: form.kind,
+          sourceOrigin: preservedOrigin,
           description: form.description.trim(),
           homepage: props.source.homepage ?? '',
           crawlPattern: props.source.crawlPattern ?? '',
@@ -399,6 +404,7 @@ async function submit() {
         }
       : {
           ...form,
+          sourceOrigin: preservedOrigin,
           name: form.name.trim(),
           homepage: form.homepage.trim(),
           description: form.description.trim(),
@@ -436,7 +442,7 @@ async function submit() {
       <label>资料源名称<input ref="nameInput" v-model="form.name" required placeholder="例如：动手学深度学习 / 个人笔记本" /></label>
       <label>
         类型
-        <AppSelect v-model="form.kind" aria-label="类型" :options="kindOptions" />
+        <AppSelect v-model="form.kind" aria-label="类型" :options="kindOptions" @change="kindTouchedByUser = true" />
       </label>
     </div>
 

@@ -1,6 +1,6 @@
 [package]
 name = "learning-library-desktop"
-version = "1.0.0"
+version = "1.1.0"
 description = "阅格 Koma — 跨平台全功能便携学习资料库桌面端"
 authors = ["lfzcoder"]
 edition = "2021"

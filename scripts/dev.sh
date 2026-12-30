@@ -57,6 +57,15 @@ is_own_frontend_pid() {
   [[ "${cmd}" == *"vite"* ]] && is_pid_in_root "${pid}"
 }
 
+# A supervisor may pass the project root explicitly while running from /.
+# Recognize its listener for start/status, without taking ownership for stop.
+is_project_frontend() {
+  local pid="$1" cmd
+  is_own_frontend_pid "${pid}" && return 0
+  cmd="$(ps -p "${pid}" -o command= 2>/dev/null || true)"
+  [[ " ${cmd} " == *" ${ROOT_DIR}/node_modules/vite/bin/vite.js ${ROOT_DIR} "* ]]
+}
+
 wait_http() {
   local url="$1"
   local tries="${2:-30}"
@@ -160,7 +169,10 @@ start_backend() {
   fi
 
   echo "[backend] 启动中 (端口 ${BACKEND_PORT})..."
-  LEARNING_PORT="${BACKEND_PORT}" spawn_detached "${BACKEND_PID_FILE}" "${BACKEND_LOG}" \
+  LEARNING_PORT="${BACKEND_PORT}" \
+  LEARNING_DATA_DIR="${LEARNING_DATA_DIR:-${ROOT_DIR}/server/data}" \
+  LEARNING_CONTENT_DIR="${LEARNING_CONTENT_DIR:-${ROOT_DIR}/public/content}" \
+    spawn_detached "${BACKEND_PID_FILE}" "${BACKEND_LOG}" \
     python3 -m server.import_server
 
   local new_pid
@@ -174,18 +186,18 @@ start_backend() {
 }
 
 start_frontend() {
-  local existing_pid
-  existing_pid="$(read_pid "${FRONTEND_PID_FILE}")"
-  if is_pid_alive "${existing_pid}" && is_own_frontend_pid "${existing_pid}"; then
-    echo "[frontend] 已在运行 (PID ${existing_pid}, http://localhost:${FRONTEND_PORT})"
-    return 0
-  fi
-
+  (cd "${ROOT_DIR}" && npm run prepare:drawio) || {
+    echo "[frontend] 离线图表资源准备失败，请检查网络后重试" >&2
+    return 1
+  }
   local listen_pid
   listen_pid="$(port_listener_pid "${FRONTEND_PORT}")"
   if [[ -n "${listen_pid}" ]]; then
-    if is_own_frontend_pid "${listen_pid}"; then
-      echo "${listen_pid}" > "${FRONTEND_PID_FILE}"
+    if is_project_frontend "${listen_pid}"; then
+      if ! wait_http "http://localhost:${FRONTEND_PORT}/vendor/drawio/index.html" 8; then
+        echo "[frontend] 离线图表编辑器尚未就绪，请稍后重试" >&2
+        return 1
+      fi
       echo "[frontend] 已在运行 (PID ${listen_pid}, http://localhost:${FRONTEND_PORT})"
       return 0
     else
@@ -197,15 +209,15 @@ start_frontend() {
   echo "[frontend] 启动中 (端口 ${FRONTEND_PORT})..."
   if [[ -x "${ROOT_DIR}/node_modules/.bin/vite" ]]; then
     spawn_detached "${FRONTEND_PID_FILE}" "${FRONTEND_LOG}" \
-      "${ROOT_DIR}/node_modules/.bin/vite" --port "${FRONTEND_PORT}"
+      "${ROOT_DIR}/node_modules/.bin/vite" --port "${FRONTEND_PORT}" --strictPort
   else
     spawn_detached "${FRONTEND_PID_FILE}" "${FRONTEND_LOG}" \
-      npx vite --port "${FRONTEND_PORT}"
+      npx vite --port "${FRONTEND_PORT}" --strictPort
   fi
 
   local new_pid
   new_pid="$(read_pid "${FRONTEND_PID_FILE}")"
-  if wait_http "http://localhost:${FRONTEND_PORT}" 40; then
+  if wait_http "http://localhost:${FRONTEND_PORT}/vendor/drawio/index.html" 40; then
     echo "[frontend] 就绪 (PID ${new_pid}, http://localhost:${FRONTEND_PORT})"
   else
     echo "[frontend] 启动超时，请检查日志：${FRONTEND_LOG}" >&2
@@ -228,7 +240,7 @@ print_status() {
     echo "backend : STOPPED  PORT=${BACKEND_PORT}  LOG=${BACKEND_LOG}"
   fi
 
-  if [[ -n "${f_listen}" ]] && is_own_frontend_pid "${f_listen}"; then
+  if [[ -n "${f_listen}" ]] && is_project_frontend "${f_listen}"; then
     echo "frontend: RUNNING  PID=${f_listen}  URL=http://localhost:${FRONTEND_PORT}  LOG=${FRONTEND_LOG}"
   elif is_pid_alive "${f_pid}" && is_own_frontend_pid "${f_pid}"; then
     echo "frontend: STARTING PID=${f_pid}  PORT=${FRONTEND_PORT}  LOG=${FRONTEND_LOG}"

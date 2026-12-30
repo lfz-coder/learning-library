@@ -1,0 +1,1048 @@
+/* ============================================================================
+   Material Skin: PLUSH (纯 CSS 真实毛绒材质 · Clean Soft Fleece · 云朵奶绒 / 可可绒毯)
+   Zero-JS tactile layer driven purely by `<html data-material="plush">`.
+   - 100% offline seamless toroidal WebP micro-fiber plush tiles (zero SVG noise, zero Canvas)
+   - Ultra-clean soft hairline edges (no noisy dashed outlines or double rim rings)
+   - Plush personality shines in interactions: pillowy buoyant spring lift on hover,
+     velvet sheen brightening, and unmistakable squishy cotton indentation on press
+   - Prose paragraphs, code text, math formulas, images & vector diagrams stay 100% sharp
+   ============================================================================ */
+
+/* Shared offline seamless micro-fiber plush tiles (also used by theme picker previews) */
+:root {
+  --plush-fleece-light: url("/assets/materials/plush-cream-tile.webp");
+  --plush-fleece-dark: url("/assets/materials/plush-cocoa-tile.webp");
+}
+
+/* Always render real lambswool / cocoa velvet fleece on theme picker preview cards */
+.koma-theme-preview.is-style-plush {
+  position: relative;
+  border-radius: 14px;
+  border-width: 1px;
+  border-color: rgba(182, 134, 104, 0.24);
+  background-color: #f4eae0;
+  background-image:
+    radial-gradient(115% 88% at 24% 12%, rgba(255, 253, 250, 0.56), transparent 62%),
+    linear-gradient(180deg, rgba(255, 252, 248, 0.22), rgba(168, 120, 88, 0.12)),
+    var(--plush-fleece-light);
+  background-size: 100% 100%, 100% 100%, 150px 150px;
+  box-shadow:
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.80),
+    inset 0 -2px 5px rgba(145, 98, 68, 0.14),
+    0 4px 10px rgba(132, 88, 58, 0.12);
+}
+
+.koma-theme-card.is-style-plush.is-dark .koma-theme-preview.is-style-plush {
+  border-color: rgba(224, 158, 125, 0.18);
+  background-color: #2f241f;
+  background-image:
+    radial-gradient(115% 88% at 24% 12%, rgba(255, 228, 204, 0.18), transparent 62%),
+    linear-gradient(180deg, rgba(255, 232, 212, 0.05), rgba(0, 0, 0, 0.26)),
+    var(--plush-fleece-dark);
+  background-size: 100% 100%, 100% 100%, 150px 150px;
+  box-shadow:
+    inset 0 1px 2px rgba(255, 232, 212, 0.14),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.46),
+    0 5px 12px rgba(0, 0, 0, 0.36);
+}
+
+/* ============================================================================
+   Material Tokens — Plush Light (云朵奶绒) & Plush Dark (可可绒毯)
+   ============================================================================ */
+
+:root[data-material="plush"] {
+  --radius-card: 18px;
+  --radius-control: 14px;
+  --radius-sheet: 24px;
+  --plush-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* Light defaults (plush-cream · 云朵奶绒) */
+  --plush-fleece-tex: var(--plush-fleece-light);
+  --plush-velvet-sheen: radial-gradient(
+    130px circle at 28% 18%,
+    rgba(255, 253, 248, 0.56) 0%,
+    rgba(255, 246, 236, 0.16) 44%,
+    transparent 74%
+  );
+  --plush-hover-tint: linear-gradient(
+    180deg,
+    rgba(255, 253, 249, 0.28) 0%,
+    rgba(255, 246, 236, 0.12) 100%
+  );
+  --plush-active-tint: linear-gradient(
+    180deg,
+    rgba(148, 98, 66, 0.14) 0%,
+    rgba(255, 250, 244, 0.08) 100%
+  );
+  --plush-dome-sheen:
+    radial-gradient(135% 96% at 26% 0%, rgba(255, 253, 249, 0.42) 0%, rgba(255, 249, 242, 0.12) 50%, rgba(168, 122, 88, 0.10) 100%);
+  --plush-chrome-sheen:
+    linear-gradient(180deg, rgba(255, 252, 248, 0.32) 0%, rgba(235, 220, 206, 0.22) 100%);
+  --plush-rim-border: rgba(186, 146, 118, 0.22);
+  --plush-rim-strong: rgba(186, 146, 118, 0.36);
+  --plush-article-code-mat: #fbf7f1;
+  --plush-article-row-alt: rgba(238, 225, 212, 0.32);
+  --plush-article-row-hover: rgba(214, 154, 122, 0.14);
+
+  /* Clean soft pillowy shadows — zero double rim rings */
+  --plush-pillow-lg:
+    inset 0 1.5px 2.5px rgba(255, 255, 255, 0.86),
+    inset 0 -4px 10px rgba(146, 98, 66, 0.14),
+    0 14px 34px rgba(132, 88, 58, 0.14),
+    0 3px 10px rgba(132, 88, 58, 0.08);
+
+  --plush-pillow-md:
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.82),
+    inset 0 -3px 7px rgba(146, 98, 66, 0.12),
+    0 5px 14px rgba(132, 88, 58, 0.09),
+    0 1.5px 4px rgba(132, 88, 58, 0.05);
+
+  --plush-pillow-sm:
+    inset 0 1px 2px rgba(255, 255, 255, 0.78),
+    inset 0 -2px 5px rgba(146, 98, 66, 0.11),
+    0 2px 7px rgba(132, 88, 58, 0.08);
+
+  --plush-pillow-btn:
+    inset 0 1.5px 3px rgba(255, 250, 244, 0.42),
+    inset 0 -3px 7px rgba(96, 44, 24, 0.24),
+    0 5px 14px rgba(186, 102, 70, 0.26);
+
+  /* Buoyant plush hover halo */
+  --plush-pillow-hover:
+    inset 0 2px 3.5px rgba(255, 255, 255, 0.94),
+    inset 0 -3px 7px rgba(146, 98, 66, 0.14),
+    0 10px 24px rgba(186, 102, 70, 0.18),
+    0 3px 8px rgba(132, 88, 58, 0.10);
+
+  /* Pure-CSS soft cotton press indentation shadow */
+  --plush-squish-shadow:
+    inset 0 4px 10px rgba(124, 78, 48, 0.26),
+    inset 0 1px 3px rgba(124, 78, 48, 0.16),
+    inset 0 -2px 4px rgba(255, 252, 246, 0.68),
+    0 1px 3px rgba(132, 88, 58, 0.08);
+
+  /* Clean soft sunken fleece pocket for inputs & tracks */
+  --plush-pocket-inset:
+    inset 0 2px 6px rgba(138, 94, 66, 0.12),
+    inset 0 1px 2px rgba(138, 94, 66, 0.08);
+
+  --plush-focus-ring: 0 0 0 3px rgba(201, 123, 93, 0.22);
+}
+
+:root[data-theme="plush-cocoa"] {
+  --plush-fleece-tex: var(--plush-fleece-dark);
+  --plush-velvet-sheen: radial-gradient(
+    140px circle at 28% 18%,
+    rgba(255, 224, 196, 0.24) 0%,
+    rgba(224, 158, 125, 0.08) 46%,
+    transparent 76%
+  );
+  --plush-hover-tint: linear-gradient(
+    180deg,
+    rgba(255, 232, 212, 0.12) 0%,
+    rgba(224, 158, 125, 0.05) 100%
+  );
+  --plush-active-tint: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.24) 0%,
+    rgba(255, 232, 212, 0.04) 100%
+  );
+  --plush-dome-sheen:
+    radial-gradient(135% 96% at 26% 0%, rgba(255, 228, 204, 0.11) 0%, rgba(255, 218, 188, 0.03) 50%, rgba(6, 3, 2, 0.30) 100%);
+  --plush-chrome-sheen:
+    linear-gradient(180deg, rgba(255, 232, 212, 0.05) 0%, rgba(10, 6, 4, 0.24) 100%);
+  --plush-rim-border: rgba(224, 168, 136, 0.15);
+  --plush-rim-strong: rgba(224, 168, 136, 0.28);
+  --plush-article-code-mat: #201916;
+  --plush-article-row-alt: rgba(255, 228, 204, 0.04);
+  --plush-article-row-hover: rgba(224, 158, 125, 0.12);
+
+  --plush-pillow-lg:
+    inset 0 1px 2.5px rgba(255, 234, 216, 0.15),
+    inset 0 -4px 10px rgba(4, 2, 1, 0.50),
+    0 16px 38px rgba(0, 0, 0, 0.50),
+    0 4px 12px rgba(0, 0, 0, 0.32);
+
+  --plush-pillow-md:
+    inset 0 1px 2px rgba(255, 234, 216, 0.13),
+    inset 0 -3px 7px rgba(4, 2, 1, 0.44),
+    0 6px 16px rgba(0, 0, 0, 0.34),
+    0 2px 5px rgba(0, 0, 0, 0.22);
+
+  --plush-pillow-sm:
+    inset 0 1px 1.5px rgba(255, 234, 216, 0.12),
+    inset 0 -2px 5px rgba(4, 2, 1, 0.40),
+    0 3px 9px rgba(0, 0, 0, 0.28);
+
+  --plush-pillow-btn:
+    inset 0 1.5px 2.5px rgba(255, 245, 236, 0.34),
+    inset 0 -3px 7px rgba(72, 34, 18, 0.38),
+    0 6px 16px rgba(224, 158, 125, 0.24);
+
+  --plush-pillow-hover:
+    inset 0 2px 4px rgba(255, 236, 218, 0.22),
+    inset 0 -3px 7px rgba(4, 2, 1, 0.44),
+    0 12px 26px rgba(0, 0, 0, 0.48),
+    0 3px 10px rgba(224, 158, 125, 0.16);
+
+  --plush-squish-shadow:
+    inset 0 4px 12px rgba(0, 0, 0, 0.62),
+    inset 0 1px 3px rgba(0, 0, 0, 0.42),
+    inset 0 -1.5px 4px rgba(255, 232, 212, 0.12),
+    0 1px 3px rgba(0, 0, 0, 0.26);
+
+  --plush-pocket-inset:
+    inset 0 2px 7px rgba(0, 0, 0, 0.42),
+    inset 0 1px 2px rgba(0, 0, 0, 0.30);
+
+  --plush-focus-ring: 0 0 0 3px rgba(224, 158, 125, 0.24);
+}
+
+/* ============================================================================
+   1. App Shell Chrome — Real Micro-Fiber Fleece Sidebars, Top Bar & Mobile Nav
+   (Reading Pane prose background strictly preserved clean for eye comfort!)
+   ============================================================================ */
+
+:root[data-material="plush"] .app-bar {
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-chrome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 220px 220px;
+  border-bottom: 1px solid var(--plush-rim-border);
+  box-shadow: none;
+}
+
+:root[data-theme="plush-cocoa"] .app-bar {
+  box-shadow: none;
+}
+
+:root[data-material="plush"] .catalog-rail,
+:root[data-material="plush"] .companion-rail {
+  background-color: var(--surface);
+  background-image: var(--plush-chrome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 220px 220px;
+  border-color: var(--plush-rim-border);
+}
+
+/* Keep the prose reading pane crystal-clear and zero-fatigue */
+:root[data-material="plush"] .reading-main,
+:root[data-material="plush"] .center-stage,
+:root[data-material="plush"] .snapshot,
+:root[data-material="plush"] .editable-body {
+  background-image: none;
+}
+
+:root[data-material="plush"] .mobile-bottom-nav {
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 190px 190px;
+  border: 1px solid var(--plush-rim-border);
+  border-bottom: 0;
+  border-radius: 22px 22px 0 0;
+  box-shadow: var(--plush-pillow-md);
+}
+
+/* ============================================================================
+   2. Modals, Drawers, Popovers & Floating Sticky Notes — Soft Cushion Panels
+   ============================================================================ */
+
+:root[data-material="plush"] .settings-panel,
+:root[data-material="plush"] .export-panel,
+:root[data-material="plush"] .app-select-menu,
+:root[data-material="plush"] .app-select-sheet,
+:root[data-material="plush"] .cmdk-dialog,
+:root[data-material="plush"] dialog.library-dialog .dialog-shell,
+:root[data-material="plush"] dialog.review-dialog .dialog-shell,
+:root[data-material="plush"] dialog.chapter-history-dialog .dialog-shell,
+:root[data-material="plush"] .floating-sheet-card,
+:root[data-material="plush"] .sticky-sheet-shell,
+:root[data-material="plush"] .selection-toolbar,
+:root[data-material="plush"] .annotation-popover,
+:root[data-material="plush"] .koma-drawer-content {
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 220px 220px;
+  border: 1px solid var(--plush-rim-strong);
+  border-radius: 22px;
+  box-shadow: var(--plush-pillow-lg);
+}
+
+/* ============================================================================
+   3. Cards, Theme Category Accordions & Companion Containers — Clean Pillows
+   ============================================================================ */
+
+:root[data-material="plush"] .companion-card,
+:root[data-material="plush"] .annotation-item,
+:root[data-material="plush"] .note-card,
+:root[data-material="plush"] .review-card,
+:root[data-material="plush"] .storage-card,
+:root[data-material="plush"] .mcp-card,
+:root[data-material="plush"] .source-card,
+:root[data-material="plush"] .theme-cat.is-open {
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-velvet-sheen), var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 200px 200px;
+  border: 1px solid var(--plush-rim-border);
+  border-radius: 18px;
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .theme-cat:not(.is-open) {
+  background-color: color-mix(in srgb, var(--bg-elevated) 78%, var(--surface));
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  border: 1px solid var(--plush-rim-border);
+  border-radius: 16px;
+  box-shadow: none;
+}
+
+/* Accordion header preserves parent fleece texture on all states */
+:root[data-material="plush"] .theme-cat .theme-cat-header {
+  border-radius: 15px;
+  background-color: transparent;
+  background-image: none;
+}
+
+:root[data-material="plush"] .theme-cat .theme-cat-header:is(
+  :hover,
+  :focus-visible,
+  [aria-expanded="true"]
+):not(:disabled) {
+  background-color: transparent;
+  background-image: var(--plush-velvet-sheen), var(--plush-hover-tint);
+  background-size: 100% 100%, 100% 100%;
+  border-color: transparent;
+}
+
+:root[data-material="plush"] .theme-cat .theme-cat-header:is(
+  :active,
+  [data-touch-pressed]
+):not(:disabled) {
+  background-color: transparent;
+  background-image: var(--plush-velvet-sheen), var(--plush-active-tint);
+  background-size: 100% 100%, 100% 100%;
+  border-color: transparent;
+}
+
+/* ============================================================================
+   4. Buttons, Pills, Navigation Items & Theme Cards — Real Fleece on ALL States
+   ============================================================================ */
+
+/* Accent primary pills */
+:root[data-material="plush"] .btn-primary,
+:root[data-material="plush"] .chapter-pill-btn,
+:root[data-material="plush"] .rich-drawio-edit-btn {
+  background-color: var(--accent);
+  background-image:
+    var(--plush-velvet-sheen),
+    radial-gradient(120% 100% at 30% 0%, rgba(255, 255, 255, 0.28), transparent 65%),
+    var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 180px 180px;
+  background-blend-mode: screen, normal, soft-light;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  box-shadow: var(--plush-pillow-btn);
+}
+
+:root[data-material="plush"] :is(.btn-primary, .chapter-pill-btn, .rich-drawio-edit-btn):is(
+  :hover,
+  :active,
+  :focus-visible,
+  [data-touch-pressed]
+):not(:disabled) {
+  background-color: var(--accent-hover, var(--accent));
+  background-image:
+    var(--plush-velvet-sheen),
+    radial-gradient(120% 100% at 30% 0%, rgba(255, 255, 255, 0.34), transparent 65%),
+    var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 180px 180px;
+  background-blend-mode: screen, normal, soft-light;
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+
+:root[data-material="plush"] .app-bar .top-btn,
+:root[data-material="plush"] .top-search-pill,
+:root[data-material="plush"] .rail-footer-btn,
+:root[data-material="plush"] .chapter-pager button,
+:root[data-material="plush"] .settings-pill,
+:root[data-material="plush"] .rail-filter-pill,
+:root[data-material="plush"] .btn-ghost,
+:root[data-material="plush"] .btn-icon,
+:root[data-material="plush"] .settings-sound-preview-btn {
+  border-radius: 14px;
+}
+
+/* Persistent fleece surface controls */
+:root[data-material="plush"] .app-bar .top-btn.active,
+:root[data-material="plush"] .app-bar .top-btn-accent,
+:root[data-material="plush"] .top-search-pill,
+:root[data-material="plush"] .rail-footer-btn,
+:root[data-material="plush"] .chapter-pager button,
+:root[data-material="plush"] .pager-card,
+:root[data-material="plush"] .settings-pill,
+:root[data-material="plush"] .rail-filter-pill,
+:root[data-material="plush"] .tree-row.selected,
+:root[data-material="plush"] .tree-row.active,
+:root[data-material="plush"] .toc-item.active,
+:root[data-material="plush"] .companion-tab.active,
+:root[data-material="plush"] .settings-sound-preview-btn,
+:root[data-material="plush"] .koma-theme-card,
+:root[data-material="plush"] .theme-card {
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-velvet-sheen), var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 185px 185px;
+  box-shadow: var(--plush-pillow-sm);
+  border: 1px solid var(--plush-rim-border);
+}
+
+:root[data-material="plush"] .pager-card {
+  border-radius: 18px;
+}
+
+:root[data-material="plush"] .koma-theme-card,
+:root[data-material="plush"] .theme-card {
+  border-radius: 16px;
+}
+
+:root[data-material="plush"] .koma-theme-card.active,
+:root[data-material="plush"] .theme-card.active {
+  background-color: color-mix(in srgb, var(--accent-soft) 58%, var(--bg-elevated));
+  background-image: var(--plush-velvet-sheen), var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 185px 185px;
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  box-shadow: var(--plush-pillow-hover);
+}
+
+/* Universal interactive hover/active/expanded fleece guard */
+:root[data-material="plush"] :is(
+  .app-bar .top-btn,
+  .app-bar .top-btn-accent,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .btn-ghost,
+  .btn-icon,
+  .settings-sound-preview-btn,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .source-option,
+  .source-dropdown-heading.is-collapsible,
+  .tree-row,
+  .toc-item,
+  .companion-tab,
+  .app-select-trigger,
+  .app-select-option,
+  .app-select-sheet-option,
+  .app-select-sheet-close,
+  .segmented button,
+  .framework-pill,
+  .mobile-bottom-nav button,
+  .rich-drawio-btn,
+  .rich-drawio-tab,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .snapshot .nav-tabs [role="tab"],
+  .snapshot .nav-tabs .tab-sync-btn
+):is(
+  :hover,
+  :active,
+  :focus-visible,
+  .active,
+  .is-active,
+  .selected,
+  [aria-expanded="true"],
+  [aria-selected="true"],
+  [data-touch-pressed]
+):not(:disabled) {
+  background-image: var(--plush-velvet-sheen), var(--plush-hover-tint), var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 180px 180px;
+}
+
+:root[data-material="plush"] :is(
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .btn-ghost,
+  .btn-icon,
+  .tree-row,
+  .toc-item,
+  .companion-tab,
+  .source-option,
+  .app-select-option,
+  .app-select-sheet-option,
+  .segmented button,
+  .framework-pill
+):hover:not(:disabled):not(.active):not(.selected) {
+  background-color: color-mix(in srgb, var(--surface-hover) 68%, var(--bg-elevated));
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .app-bar .top-btn-accent:hover:not(:disabled) {
+  background-color: var(--accent);
+  background-blend-mode: screen, normal, normal, soft-light;
+  color: var(--accent-ink);
+}
+
+:root[data-material="plush"] .settings-sound-preview-btn:hover:not(:disabled),
+:root[data-material="plush"] .settings-pill.active,
+:root[data-material="plush"] .rail-filter-pill.active,
+:root[data-material="plush"] .rich-drawio-btn.is-active,
+:root[data-material="plush"] .rich-drawio-tab.is-active {
+  background-color: color-mix(in srgb, var(--accent-soft) 72%, var(--bg-elevated));
+}
+
+:root[data-material="plush"] .rich-drawio-tab.is-active {
+  background-color: var(--accent);
+  background-blend-mode: screen, normal, normal, soft-light;
+  color: var(--accent-ink);
+}
+
+:root[data-material="plush"] .tree-row {
+  border-radius: 13px;
+  border: 1px solid transparent;
+  transition: transform 200ms var(--plush-spring), box-shadow 180ms ease, background-color 160ms ease, border-color 160ms ease;
+}
+
+/* Badges & Pills — Clean Soft Felt Labels */
+:root[data-material="plush"] .settings-badge,
+:root[data-material="plush"] .sound-pack-pill,
+:root[data-material="plush"] .status-pill,
+:root[data-material="plush"] .tag-pill,
+:root[data-material="plush"] .sticky-sheet-badge,
+:root[data-material="plush"] .rich-drawio-badge {
+  border-radius: 999px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-velvet-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 160px 160px;
+  border: 1px solid var(--plush-rim-border);
+  box-shadow: none;
+}
+
+/* ============================================================================
+   5. Inputs, Search Boxes, Selects, Segmented Tracks & Switches — Soft Pockets
+   ============================================================================ */
+
+:root[data-material="plush"] .search-box,
+:root[data-material="plush"] .app-select-trigger,
+:root[data-material="plush"] .segmented,
+:root[data-material="plush"] .companion-tabs {
+  border-radius: 14px;
+  border: 1px solid var(--plush-rim-border);
+  box-shadow: var(--plush-pocket-inset);
+}
+
+:root[data-material="plush"] .search-box,
+:root[data-material="plush"] .app-select-trigger,
+:root[data-material="plush"] .segmented {
+  background-color: var(--surface);
+  background-image: var(--plush-chrome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 190px 190px;
+}
+
+:root[data-material="plush"] .search-box:hover,
+:root[data-material="plush"] .app-select-trigger:hover:not(:disabled) {
+  border-color: var(--plush-rim-strong);
+}
+
+:root[data-material="plush"] .search-box:focus-within,
+:root[data-material="plush"] .app-select-trigger:focus-visible {
+  border-color: var(--accent);
+  box-shadow: var(--plush-pocket-inset), var(--plush-focus-ring);
+}
+
+:root[data-material="plush"] .segmented button.active {
+  border-radius: 10px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-velvet-sheen), var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 170px 170px;
+  box-shadow: var(--plush-pillow-sm);
+}
+
+/* Plump Stuffed-Cotton Switch */
+:root[data-material="plush"] .koma-switch.settings-switch {
+  border-radius: 999px;
+  background-image: var(--plush-fleece-tex);
+  background-size: 140px 140px;
+  background-blend-mode: soft-light;
+  box-shadow: var(--plush-pocket-inset);
+  border: 1px solid var(--plush-rim-border);
+}
+
+:root[data-material="plush"] .koma-switch.settings-switch:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--ink) 28%, var(--surface));
+  background-image: var(--plush-velvet-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 140px 140px;
+  background-blend-mode: screen, soft-light;
+}
+
+:root[data-material="plush"] .koma-switch.settings-switch[data-state="checked"],
+:root[data-material="plush"] .koma-switch.settings-switch[data-state="checked"]:hover:not(:disabled) {
+  background-color: var(--accent);
+  background-image: var(--plush-velvet-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 140px 140px;
+  background-blend-mode: screen, soft-light;
+  border-color: transparent;
+  box-shadow:
+    inset 0 2px 5px rgba(96, 44, 24, 0.24),
+    0 2px 8px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+:root[data-material="plush"] .koma-switch-thumb {
+  box-shadow:
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.92),
+    inset 0 -2px 4px rgba(132, 88, 58, 0.2),
+    0 2px 6px rgba(100, 62, 38, 0.24);
+  transition: transform 220ms var(--plush-spring), box-shadow 180ms ease;
+}
+
+/* ============================================================================
+   6. Article Rich-Text Container Blocks — Clean Fleece Frames, Sharp Content
+   ============================================================================ */
+
+/* 6A. Code Blocks */
+:root[data-material="plush"] .snapshot .code-copy-outer-scaffold {
+  padding: 36px 7px 7px;
+  border-radius: 18px;
+  background-color: var(--surface);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  border: 1px solid var(--plush-rim-border);
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .snapshot .code-copy-outer-scaffold[data-lang]::before {
+  left: 16px;
+  top: 12px;
+  color: var(--ink);
+  opacity: 0.82;
+}
+
+:root[data-material="plush"] .snapshot .code-copy-outer-scaffold pre {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--plush-rim-border);
+  border-left: 3.5px solid var(--accent);
+  background-color: var(--plush-article-code-mat);
+  background-image: none;
+  box-shadow: none;
+}
+
+:root[data-material="plush"] .snapshot pre:not(.code-copy-outer-scaffold pre):not(.cell-output pre),
+:root[data-material="plush"] .editable-body pre {
+  border-radius: 18px;
+  border: 1px solid var(--plush-rim-border);
+  border-left: 3.5px solid var(--accent);
+  background-color: var(--plush-article-code-mat);
+  background-image: none;
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .snapshot pre[data-lang]:not(.code-copy-outer-scaffold pre) {
+  padding-top: 42px;
+  background-image:
+    linear-gradient(180deg, transparent 0 34px, var(--plush-article-code-mat) 34px 100%),
+    var(--plush-dome-sheen),
+    var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 34px, 190px 190px;
+  background-repeat: no-repeat, no-repeat, repeat-x;
+}
+
+:root[data-material="plush"] .snapshot .code-copy-button {
+  top: 7px;
+  right: 10px;
+  border-radius: 999px;
+  padding: 4px 11px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-velvet-sheen), var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 160px 160px;
+  border: 1px solid var(--plush-rim-border);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+:root[data-material="plush"] .snapshot .cell-output {
+  border-radius: 14px;
+  border: 1px solid var(--plush-rim-border);
+  background-color: var(--plush-article-code-mat);
+  box-shadow: var(--plush-pocket-inset);
+}
+
+/* 6B. Image Figures, Draw.io Cards & Mermaid Diagrams */
+:root[data-material="plush"] .snapshot figure:not(.rich-drawio),
+:root[data-material="plush"] .editable-body figure:not(.rich-drawio) {
+  padding: 15px;
+  border-radius: 20px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  border: 1px solid var(--plush-rim-border);
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .snapshot figure:not(.rich-drawio) img,
+:root[data-material="plush"] .editable-body figure:not(.rich-drawio) img {
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.10);
+}
+
+:root[data-material="plush"] figure.rich-drawio {
+  border-radius: 20px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  border: 1px solid var(--plush-rim-border);
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .rich-drawio-toolbar {
+  background-color: var(--surface);
+  background-image: var(--plush-chrome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  border-bottom: 1px solid var(--plush-rim-border);
+}
+
+:root[data-material="plush"] .rich-drawio-actions {
+  border-radius: 12px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-chrome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 170px 170px;
+  box-shadow: var(--plush-pocket-inset);
+}
+
+:root[data-material="plush"] .rich-drawio-btn {
+  border-radius: 9px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-velvet-sheen), var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 160px 160px;
+  border: 1px solid var(--plush-rim-border);
+  box-shadow: none;
+}
+
+:root[data-material="plush"] .rich-drawio-canvas {
+  background-color: var(--bg-elevated);
+  background-image: none;
+}
+
+:root[data-material="plush"] .snapshot .rich-mermaid,
+:root[data-material="plush"] .editable-body .rich-mermaid-editor {
+  padding: 13px;
+  border-radius: 20px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  border: 1px solid var(--plush-rim-border);
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .snapshot .rich-mermaid-canvas,
+:root[data-material="plush"] .editable-body .rich-mermaid-canvas {
+  padding: 14px;
+  border-radius: 13px;
+  background-color: var(--bg-elevated);
+  background-image: none;
+  box-shadow: var(--plush-pocket-inset);
+}
+
+/* 6C. Tables */
+:root[data-material="plush"] .snapshot .snapshot-table-scroll,
+:root[data-material="plush"] .snapshot > table {
+  border-radius: 18px;
+  border: 1px solid var(--plush-rim-border);
+  background-color: var(--bg-elevated);
+  background-image: none;
+  box-shadow: var(--plush-pillow-sm);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+:root[data-material="plush"] .snapshot thead th,
+:root[data-material="plush"] .snapshot th {
+  background-color: var(--surface);
+  background-image: var(--plush-chrome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 190px 190px;
+  border-bottom: 1px solid var(--plush-rim-strong);
+  color: var(--ink-strong);
+}
+
+:root[data-material="plush"] .snapshot tbody tr:nth-child(even) {
+  background-color: var(--plush-article-row-alt);
+}
+
+:root[data-material="plush"] .snapshot tbody tr:hover {
+  background-color: var(--plush-article-row-hover);
+}
+
+:root[data-material="plush"] .snapshot .snapshot-table-reset-btn {
+  border-radius: 999px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-velvet-sheen), var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 160px 160px;
+  border: 1px solid var(--plush-rim-border);
+  box-shadow: none;
+}
+
+/* 6D. Blockquotes, Callouts, Collapsible Details & Framework Tabsets */
+:root[data-material="plush"] .snapshot blockquote,
+:root[data-material="plush"] .editable-body blockquote {
+  padding: 15px 19px;
+  border-radius: 16px;
+  border: 1px solid var(--plush-rim-border);
+  border-left: 4px solid var(--accent);
+  background-color: var(--surface);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  box-shadow: none;
+  color: var(--ink);
+}
+
+:root[data-material="plush"] .snapshot .callout,
+:root[data-material="plush"] .snapshot .admonition {
+  padding: 15px 19px;
+  border-radius: 18px;
+  border: 1px solid var(--plush-rim-border);
+  border-left: 4px solid var(--accent);
+  background-color: var(--surface);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .snapshot .callout-warning,
+:root[data-material="plush"] .snapshot .admonition.warning {
+  border-left-color: var(--warn);
+  background-color: color-mix(in srgb, var(--warn-soft) 72%, var(--surface));
+}
+
+:root[data-material="plush"] .snapshot .callout-important,
+:root[data-material="plush"] .snapshot .admonition.danger {
+  border-left-color: var(--danger);
+  background-color: color-mix(in srgb, var(--danger-soft) 72%, var(--surface));
+}
+
+:root[data-material="plush"] .snapshot details.rich-details,
+:root[data-material="plush"] .editable-body .rich-details {
+  border-radius: 18px;
+  border: 1px solid var(--plush-rim-border);
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  box-shadow: none;
+}
+
+:root[data-material="plush"] .snapshot details.rich-details > summary {
+  padding: 12px 16px;
+  background-color: transparent;
+  background-image: none;
+}
+
+:root[data-material="plush"] .snapshot details.rich-details > summary:is(:hover, :active, :focus-visible, [data-touch-pressed]) {
+  background-color: transparent;
+  background-image: var(--plush-velvet-sheen), var(--plush-hover-tint);
+  background-size: 100% 100%, 100% 100%;
+}
+
+:root[data-material="plush"] .snapshot details.rich-details > .rich-details-body {
+  background-color: var(--bg-elevated);
+  background-image: none;
+  border-top: 1px solid var(--plush-rim-border);
+}
+
+:root[data-material="plush"] .framework-bar,
+:root[data-material="plush"] .snapshot .panel-tabset:not(.framework-seamless) {
+  border-radius: 18px;
+  border: 1px solid var(--plush-rim-border);
+  background-color: var(--surface);
+  background-image: var(--plush-chrome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 200px 200px;
+  box-shadow: none;
+}
+
+:root[data-material="plush"] .snapshot .panel-tabset:not(.framework-seamless) .tab-content {
+  background-color: var(--bg-elevated);
+  background-image: none;
+}
+
+/* ============================================================================
+   7. Pure-CSS Pillowy Buoyant Hover & Squishy Cotton Press Rebound
+   ============================================================================ */
+
+:root[data-material="plush"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .theme-cat-header,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .companion-card,
+  .annotation-item,
+  .note-card,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+) {
+  transition:
+    transform 240ms var(--plush-spring),
+    box-shadow 190ms ease,
+    border-color 180ms ease,
+    background-color 180ms ease;
+}
+
+@media (hover: hover) {
+  :root[data-material="plush"] :where(
+    .btn-primary,
+    .chapter-pill-btn,
+    .chapter-pager button,
+    .pager-card,
+    .koma-theme-card,
+    .theme-card,
+    .source-card,
+    .companion-card,
+    .annotation-item,
+    .note-card,
+    .rail-footer-btn,
+    .settings-sound-preview-btn,
+    .snapshot .code-copy-button,
+    .rich-drawio-btn,
+    .rich-drawio-edit-btn
+  ):hover:not(:disabled):not(:active) {
+    transform: translateY(-2px) scale(1.008);
+    border-color: var(--plush-rim-strong);
+    box-shadow: var(--plush-pillow-hover);
+  }
+}
+
+/* Signature soft cotton squish sink & spring rebound */
+:root[data-material="plush"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .theme-cat-header,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .tree-row,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+):is(:active, [data-touch-pressed]):not(:disabled) {
+  transform: translateY(1.5px) scale(0.974, 0.956);
+  box-shadow: var(--plush-squish-shadow);
+}
+
+/* ============================================================================
+   8. Mobile Responsive & Reduced Motion
+   ============================================================================ */
+
+@media (max-width: 768px) {
+  :root[data-material="plush"] .koma-drawer-content {
+    border-radius: 24px 24px 0 0;
+  }
+
+  :root[data-material="plush"] .snapshot .code-copy-outer-scaffold {
+    padding: 34px 5px 5px;
+    border-radius: 16px;
+  }
+
+  :root[data-material="plush"] .snapshot figure:not(.rich-drawio),
+  :root[data-material="plush"] figure.rich-drawio,
+  :root[data-material="plush"] .snapshot .rich-mermaid,
+  :root[data-material="plush"] .snapshot .snapshot-table-scroll {
+    border-radius: 16px;
+  }
+
+  :root[data-material="plush"] .mobile-bottom-nav button {
+    border-radius: 14px;
+    transition: transform 200ms var(--plush-spring), box-shadow 180ms ease;
+  }
+
+  :root[data-material="plush"] .mobile-bottom-nav button.active {
+    background-image: var(--plush-velvet-sheen), var(--plush-dome-sheen), var(--plush-fleece-tex);
+    background-size: 100% 100%, 100% 100%, 150px 150px;
+    box-shadow: var(--plush-pillow-sm);
+  }
+
+  :root[data-material="plush"] .mobile-bottom-nav button:is(:active, [data-touch-pressed]) {
+    transform: translateY(1.5px) scale(0.95, 0.92);
+    box-shadow: var(--plush-squish-shadow);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-material="plush"] * {
+    transition-duration: 0.01ms !important;
+  }
+
+  :root[data-material="plush"] *:hover,
+  :root[data-material="plush"] *:active,
+  :root[data-material="plush"] *[data-touch-pressed] {
+    transform: none !important;
+  }
+}
+
+/* ============================================================================
+   9. Progress Bars, Magnetic Track, Weighted Segments & Quick Stage Pill
+   ============================================================================ */
+
+:root[data-material="plush"] {
+  --progress-track-bg: color-mix(in srgb, var(--surface) 84%, var(--line));
+  --progress-track-border: var(--plush-rim-border);
+  --progress-track-shadow: var(--plush-pocket-inset);
+  --progress-fill-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.36);
+}
+
+:root[data-material="plush"] .progress-track-thumb {
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-velvet-sheen);
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .stage-pills {
+  border-radius: 13px;
+  border-color: var(--plush-rim-border);
+  box-shadow: var(--plush-pocket-inset);
+}
+
+:root[data-material="plush"] .stage-pills.has-mag-indicator > .mag-active-pill {
+  border-radius: 10px;
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-velvet-sheen), var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 100% 100%, 160px 160px;
+  box-shadow: var(--plush-pillow-sm);
+}
+
+:root[data-material="plush"] .weighted-seg-popover,
+:root[data-material="plush"] .progress-pct-popover,
+:root[data-material="plush"] .reading-stage-pill,
+:root[data-material="plush"] .reading-stage-popover {
+  background-color: var(--bg-elevated);
+  background-image: var(--plush-dome-sheen), var(--plush-fleece-tex);
+  background-size: 100% 100%, 180px 180px;
+  border-color: var(--plush-rim-strong);
+  box-shadow: var(--plush-pillow-md);
+}

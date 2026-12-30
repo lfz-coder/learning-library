@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import json
 import os
 import shutil
 import ssl
@@ -132,9 +133,9 @@ def should_include(rel_parts: list[str]) -> bool:
 
 def is_ready() -> bool:
     ver_file = OUT_DIR / VERSION_FILE
-    index_file = OUT_DIR / "index.html"
-    app_js = OUT_DIR / "js" / "app.min.js"
-    if not all(f.is_file() and f.stat().st_size for f in (ver_file, index_file, app_js, OUT_DIR / "resources/dia_zh.txt", OUT_DIR / "resources/dia.txt")):
+    required = json.loads((ROOT / "scripts/drawio-required.json").read_text(encoding="utf-8"))
+    files = [ver_file, *(OUT_DIR / file for file in required)]
+    if not all(f.is_file() and f.stat().st_size for f in files):
         return False
     try:
         return ver_file.read_text(encoding="utf-8").strip() == f"{DRAWIO_VERSION}:{DRAWIO_SHA256}"

@@ -1,24 +1,23 @@
 /**
  * Client mirror of the server conversion capabilities.
  *
- * The ring geometry is deliberately fixed (7 slices, fixed order) so the menu
+ * The ring geometry is deliberately fixed (6 slices, fixed order) so the menu
  * never jumps between import and export mode; only the enabled/disabled state
  * and the mode of a slice change.
  */
 
-export type ConvertFormatId = 'pdf' | 'docx' | 'epub' | 'hwpx' | 'txt' | 'html' | 'md'
+export type ConvertFormatId = 'pdf' | 'docx' | 'epub' | 'txt' | 'html' | 'md'
 
 /** Fixed format order used by import drop cards. */
-export const RING_ORDER: readonly ConvertFormatId[] = ['pdf', 'docx', 'epub', 'hwpx', 'txt', 'html', 'md']
+export const RING_ORDER: readonly ConvertFormatId[] = ['pdf', 'docx', 'epub', 'txt', 'html', 'md']
 
-/** Editorial 2-column display order used by the top-bar export popover (2×3 grid; HWPX stays in drop/backend conversion). */
+/** Editorial 2-column display order used by the top-bar export popover (2×3 grid). */
 export const EXPORT_FORMAT_ORDER: readonly ConvertFormatId[] = ['pdf', 'md', 'docx', 'epub', 'html', 'txt']
 
 export const FORMAT_LABELS: Record<ConvertFormatId, string> = {
   pdf: 'PDF',
   docx: 'DOCX',
   epub: 'EPUB',
-  hwpx: 'HWPX',
   txt: 'TXT',
   html: 'HTML',
   md: 'MD',
@@ -36,7 +35,6 @@ export const FORMAT_CARD_META: Record<ConvertFormatId, FormatCardMeta> = {
   epub: { title: '电子书', subtitle: 'EPUB' },
   html: { title: '网页', subtitle: 'HTML' },
   txt: { title: '纯文本', subtitle: 'TXT' },
-  hwpx: { title: '韩文', subtitle: 'HWPX' },
 }
 
 /** Targets that create a readable source instead of downloading a file. */
@@ -95,7 +93,7 @@ function isRingId(id: string): id is ConvertFormatId {
 }
 
 /**
- * Build the seven fixed slices for an import (drop) session.
+ * Build the six fixed slices for an import (drop) session.
  * `targets === null` means capabilities are still unknown — every slice stays
  * enabled and is refined once the real filename extension is known.
  */
@@ -143,14 +141,13 @@ export const MIME_EXTENSIONS: Readonly<Record<string, string>> = {
   'application/msword': 'docx',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
   'application/epub+zip': 'epub',
-  'application/hwp+zip': 'hwpx',
-  'application/x-hwpx': 'hwpx',
-  'application/vnd.hancom.hwpx': 'hwpx',
   'text/plain': 'txt',
   'text/markdown': 'md',
   'text/x-markdown': 'md',
   'text/html': 'html',
   'application/xhtml+xml': 'html',
+  'application/zip': 'zip',
+  'application/x-zip-compressed': 'zip',
 }
 
 export function extFromMime(mime: string): string {
@@ -162,15 +159,67 @@ export function extFromFilename(filename: string): string {
   return match ? match[1].toLowerCase() : ''
 }
 
-/** Default ingest target per file: DOCX and Markdown enter via Markdown; others use HTML. */
+/** Default ingest target per file: PDF, DOCX, Markdown and TXT enter via Markdown; others use HTML. */
 export function defaultUploadTarget(file: File | string): 'html' | 'md' {
   const ext = extFromFilename(typeof file === 'string' ? file : file.name)
-  return ext === 'docx' || ext === 'md' || ext === 'markdown' ? 'md' : 'html'
+  return ext === 'docx' || ext === 'pdf' || ext === 'md' || ext === 'markdown' || ext === 'txt' ? 'md' : 'html'
 }
 
 /** Uppercase display extension used by the centre copy (`1 个 PDF`). */
 export function displayExt(ext: string): string {
   return ext ? ext.toUpperCase() : ''
+}
+
+const SOURCE_HINT_ALIASES: Readonly<Record<string, string>> = {
+  markdown: 'MD',
+  md: 'MD',
+  htm: 'HTML',
+  html: 'HTML',
+  docx: 'DOCX',
+  pdf: 'PDF',
+  epub: 'EPUB',
+  txt: 'TXT',
+  drawio: 'DRAWIO',
+  zip: 'ZIP',
+  mp4: 'MP4',
+  webm: 'WEBM',
+  m4v: 'M4V',
+}
+
+const SOURCE_HINT_ORDER = [
+  'PDF',
+  'DOCX',
+  'EPUB',
+  'MD',
+  'HTML',
+  'TXT',
+  'DRAWIO',
+  'MP4',
+  'WEBM',
+  'M4V',
+  'ZIP',
+] as const
+
+/** Derive the human-readable supported upload format hint from the single `sources` list. */
+export function formatSourceHint(sources: string[]): string {
+  const seen = new Set<string>()
+  const labels: string[] = []
+  for (const raw of sources) {
+    const ext = raw.trim().replace(/^\./, '').toLowerCase()
+    if (!ext) continue
+    const label = SOURCE_HINT_ALIASES[ext] ?? ext.toUpperCase()
+    if (!seen.has(label)) {
+      seen.add(label)
+      labels.push(label)
+    }
+  }
+  if (!labels.length) return ''
+  const rank = (label: string) => {
+    const idx = (SOURCE_HINT_ORDER as readonly string[]).indexOf(label)
+    return idx >= 0 ? idx : SOURCE_HINT_ORDER.length
+  }
+  labels.sort((a, b) => rank(a) - rank(b))
+  return labels.join(' / ')
 }
 
 /** `accept` attribute for the hidden file input, built from the server source list. */

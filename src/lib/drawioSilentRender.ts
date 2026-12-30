@@ -39,6 +39,31 @@ function decodeSvgDataUrl(data: string): string {
   return decodeURIComponent(payload)
 }
 
+// draw.io intentionally filters custom links from SVG exports. Reattach only
+// links to known pages, using the cell IDs from this exact exported graph.
+function restorePageLinks(raw: string, diagram: Element | undefined, pageIds: string[]) {
+  if (!diagram) return raw
+  const links = new Map<string, string>()
+  for (const cell of Array.from(diagram.querySelectorAll('[link][id]'))) {
+    const href = cell.getAttribute('link') || ''
+    if (href.startsWith('data:page/id,') && pageIds.includes(href.slice('data:page/id,'.length))) {
+      links.set(cell.id, href)
+    }
+  }
+  if (!links.size) return raw
+  const doc = new DOMParser().parseFromString(raw, 'image/svg+xml')
+  if (doc.documentElement.localName !== 'svg') throw new Error('导出的矢量图格式无效')
+  for (const group of Array.from(doc.querySelectorAll('g[data-cell-id]'))) {
+    const href = links.get(group.getAttribute('data-cell-id') || '')
+    if (!href || group.closest('a')) continue
+    const link = doc.createElementNS('http://www.w3.org/2000/svg', 'a')
+    link.setAttribute('href', href)
+    group.replaceWith(link)
+    link.appendChild(group)
+  }
+  return new XMLSerializer().serializeToString(doc.documentElement)
+}
+
 export function renderXmlInHiddenIframe(xml: string, pageIds: string[]): Promise<string[]> {
   return new Promise((resolve, reject) => {
     if (typeof document === 'undefined' || typeof window === 'undefined') {
@@ -157,7 +182,11 @@ export function renderXmlInHiddenIframe(xml: string, pageIds: string[]): Promise
         exportStarted = false
         const svgText = decodeSvgDataUrl(typeof msg.data === 'string' ? msg.data : '')
         if (!svgText) return finish(new Error('导出 SVG 失败'))
-        collectedSvgs.push(svgText)
+        try {
+          collectedSvgs.push(restorePageLinks(svgText, diagrams[collectedSvgs.length], pageIds))
+        } catch {
+          return finish(new Error('导出图表链接失败，请重试'))
+        }
         if (collectedSvgs.length < pageIds.length) loadPage(collectedSvgs.length)
         else finish(null, collectedSvgs)
       }

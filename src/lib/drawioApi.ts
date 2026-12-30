@@ -201,11 +201,34 @@ export function sanitizeInlineDrawioSvg(rawSvg: string): SVGSVGElement | null {
         if (!safe) el.removeAttributeNode(attr)
       } else if (unsafeDiagramCss(value)) {
         el.removeAttributeNode(attr)
+      } else if (name === 'style' && /color-scheme\s*:/i.test(value)) {
+        const stripped = value
+          .replace(/(?:^|;)\s*color-scheme\s*:[^;]*/gi, '')
+          .replace(/^[\s;]+/, '')
+          .trim()
+        if (stripped) el.setAttribute('style', stripped)
+        else el.removeAttribute('style')
       }
     }
   }
 
   return document.importNode(svg, true) as SVGSVGElement
+}
+
+export function hasAdaptiveDrawioLightDark(svg: SVGSVGElement): boolean {
+  const attrs = ['style', 'fill', 'stroke', 'color', 'stop-color']
+  const hasLightDark = (el: Element): boolean => {
+    for (const name of attrs) {
+      const val = el.getAttribute(name)
+      if (val && /light-dark\s*\(/i.test(val)) return true
+    }
+    return false
+  }
+  if (hasLightDark(svg)) return true
+  for (const el of Array.from(svg.querySelectorAll('[style], [fill], [stroke], [color], [stop-color]'))) {
+    if (hasLightDark(el)) return true
+  }
+  return false
 }
 
 export function ensureSvgViewBoxAndSize(svg: SVGSVGElement): { width: number; height: number } {

@@ -32,7 +32,9 @@ export function useLibrary() {
   const localHtml = ref('')
   const query = ref('')
   const loading = ref(true)
-  const error = ref('')
+  const catalogError = ref('')
+  const snapshotError = ref('')
+  const error = catalogError
   let navigation: { controller: AbortController; pageId: string; hash: string; align?: () => void } | undefined
   onScopeDispose(() => navigation?.controller.abort())
   let generation = 0
@@ -60,10 +62,12 @@ export function useLibrary() {
     const revision = ++generation
     navigation?.controller.abort()
     request?.abort()
+    reading.value = false
     loading.value = true
     refreshing = false
     refreshPending = false
-    error.value = ''
+    catalogError.value = ''
+    snapshotError.value = ''
     trash.value = []
     pages.value = []
     selected.value = null
@@ -80,10 +84,11 @@ export function useLibrary() {
         await select(manifest.find(page => page.id === targetId) ?? manifest[0])
       }
     } catch (cause) {
-      if (revision === generation) error.value = cause instanceof Error ? cause.message : '目录加载失败'
+      if (revision === generation) catalogError.value = cause instanceof Error ? cause.message : '目录加载失败'
     } finally {
       if (revision === generation) {
         loading.value = false
+        if (!pages.value.length || catalogError.value) reading.value = false
         if (refreshPending) void refreshCatalog(sourceId)
       }
     }
@@ -97,16 +102,23 @@ export function useLibrary() {
     selected.value = page
     saveLastPage(page.sourceId, page.id)
     localHtml.value = ''
-    error.value = ''
+    snapshotError.value = ''
     reading.value = false
     if (!page.localPath && !page.edited) return
     reading.value = true
     try {
       const html = page.edited ? await editedSnapshot(page,controller.signal) : await fetchSnapshot(page.snapshotFolder ?? page.sourceId, page.localPath!, controller.signal, page.originalUrl)
       if (!controller.signal.aborted) localHtml.value = html
-    } catch {
-      if (!controller.signal.aborted) error.value = '页面快照加载失败'
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        snapshotError.value = cause instanceof Error && cause.message ? cause.message : '页面快照加载失败'
+      }
     } finally { if(!controller.signal.aborted) reading.value=false }
+  }
+
+  async function retrySnapshot() {
+    if (!selected.value) return
+    await select(selected.value)
   }
 
   function followLink(link: URL, body: HTMLElement) {
@@ -191,7 +203,7 @@ export function useLibrary() {
         if (updated && (updated.localPath !== selected.value.localPath ||
             updated.revision !== selected.value.revision || updated.edited !== selected.value.edited)) {
           await select(updated)
-        } else if (updated && updated.title !== selected.value.title) {
+        } else if (updated && (updated.title !== selected.value.title || updated.historyCount !== selected.value.historyCount)) {
           selected.value = updated
         }
       }
@@ -210,29 +222,48 @@ export function useLibrary() {
     const revision = ++generation
     navigation?.controller.abort()
     request?.abort()
+    reading.value = false
     const controller = new AbortController()
     request = controller
     try {
       const catalog = await fetchCatalog(sourceId)
       if (revision !== generation || controller.signal.aborted) return
       const target = catalog.pages.find(p => p.id === pageId) ?? catalog.pages[0] ?? null
-      let html = ''
-      if (target && (target.localPath || target.edited)) {
-        html = target.edited
-          ? await editedSnapshot(target, controller.signal)
-          : await fetchSnapshot(target.snapshotFolder ?? target.sourceId, target.localPath!, controller.signal, target.originalUrl)
-      }
-      if (revision !== generation || controller.signal.aborted) return
       trash.value = catalog.trash
       pages.value = catalog.pages
       selected.value = target
+      catalogError.value = ''
       if (target) saveLastPage(target.sourceId, target.id)
+      let html = ''
+      let snapErr = ''
+      if (target && (target.localPath || target.edited)) {
+        reading.value = true
+        try {
+          html = target.edited
+            ? await editedSnapshot(target, controller.signal)
+            : await fetchSnapshot(target.snapshotFolder ?? target.sourceId, target.localPath!, controller.signal, target.originalUrl)
+        } catch (snapCause) {
+          snapErr = snapCause instanceof Error && snapCause.message ? snapCause.message : '页面快照加载失败'
+        }
+      }
+      if (revision !== generation || controller.signal.aborted) return
       localHtml.value = html
-      error.value = ''
+      snapshotError.value = snapErr
     } catch (cause) {
       if (revision === generation && !controller.signal.aborted) {
-        error.value = cause instanceof Error ? cause.message : '章节刷新失败'
+        catalogError.value = cause instanceof Error ? cause.message : '章节刷新失败'
       }
+    } finally {
+      if (revision === generation && !controller.signal.aborted) {
+        reading.value = false
+      }
+    }
+  }
+
+  function updatePageHistoryCount(pageId: string, historyCount: number) {
+    pages.value = pages.value.map(p => (p.id === pageId ? { ...p, historyCount } : p))
+    if (selected.value?.id === pageId) {
+      selected.value = { ...selected.value, historyCount }
     }
   }
 
@@ -240,5 +271,5 @@ export function useLibrary() {
     return !!navigation
   }
 
-  return { pages, trash, reading, selected, localHtml, query, loading, error, filtered, load, reloadCurrent, refreshCatalog, select, followLink, snapshotReady, onReaderEntered, hasPendingNavigation }
+  return { pages, trash, reading, selected, localHtml, query, loading, error, catalogError, snapshotError, filtered, load, reloadCurrent, refreshCatalog, retrySnapshot, updatePageHistoryCount, select, followLink, snapshotReady, onReaderEntered, hasPendingNavigation }
 }

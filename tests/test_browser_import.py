@@ -1,3 +1,4 @@
+import os
 import os as _os
 _os.environ.setdefault("LEARNING_LIBRARY_STEALTH", "off")
 import tempfile
@@ -96,7 +97,7 @@ class BrowserConfigTests(unittest.TestCase):
             url = f"http://127.0.0.1:{server.server_port}/article"
             source = SourceConfig("hdr", "HeaderTest", url, timeout=5)
             for backend in ("auto", "aiohttp"):
-                with patch.dict(os.environ, {"LEARNING_LIBRARY_HTTP_BACKEND": backend}):
+                with patch.dict(os.environ, {"LEARNING_LIBRARY_HTTP_BACKEND": backend, "LEARNING_ALLOW_PRIVATE_FETCH": "1"}):
                     session = DirectSession(source)
                     try:
                         doc = session.request(url, html=True)
@@ -820,6 +821,9 @@ class FixtureSite(BaseHTTPRequestHandler):
 @unittest.skipUnless(BrowserSession.dependency_error() is None, "Playwright Chromium is unavailable")
 class BrowserImportTests(unittest.TestCase):
     def setUp(self):
+        env_patch = patch.dict(os.environ, {"LEARNING_ALLOW_PRIVATE_FETCH": "1"})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)

@@ -134,9 +134,21 @@ class PageDocument:
 
 def _hidden(node: Tag) -> bool:
     attrs = node.attrs
-    return ("hidden" in attrs or attrs.get("aria-hidden") == "true" or node.name in {"template", "noscript"}
-            or (node.name == "dialog" and "open" not in attrs)
-            or ("style" in attrs and bool(_HIDDEN_STYLE.search(attrs["style"]))))
+    if (
+        "hidden" in attrs
+        or attrs.get("aria-hidden") == "true"
+        or node.name in {"template", "noscript"}
+        or (node.name == "dialog" and "open" not in attrs)
+    ):
+        return True
+    style = attrs.get("style")
+    if not style:
+        return False
+    # WeChat SSR leaves #js_content with visibility:hidden before client JS runs,
+    # even though the full article body is already present in the HTTP HTML.
+    if attrs.get("id") == "js_content" or "rich_media_content" in (attrs.get("class") or ()):
+        return bool(re.search(r"(?:^|;)\s*display\s*:\s*none\b", str(style), re.I))
+    return bool(_HIDDEN_STYLE.search(str(style)))
 
 
 def is_visible(node: Tag) -> bool:

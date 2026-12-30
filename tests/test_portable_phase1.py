@@ -721,7 +721,7 @@ class IntegrityCheckShutdownAndBackupTests(unittest.TestCase):
                     self.assertNotIn("\\", name)
                     self.assertFalse(name.startswith("/"))
                 payload = json.loads(zf.read("backup.json").decode("utf-8"))
-                self.assertEqual(payload["formatVersion"], 2)
+                self.assertEqual(payload["formatVersion"], 3)
 
             # Restore into a fresh portable store
             target_root = self.base / "restored" / "data"

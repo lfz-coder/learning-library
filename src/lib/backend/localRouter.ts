@@ -15,22 +15,36 @@ import type {
   VocabItem,
 } from '../../types/library'
 import type { SearchDocType, SearchHit, SearchResponse, SearchStatus } from '../searchApi'
+import { isUploadSource } from '../sourceKinds'
 import { computePlanProgress } from '../learningPlan'
 import { normalizeColor, normalizeStyle, normalizeTags } from '../noteMeta'
 import { parseVttClient, type SubtitleCue } from '../subtitles'
 import { buildFtsQuery, buildSnippet, extractQueryTerms, formatDisplayTimestamp } from './fts'
-import { deleteSearchDoc, deleteSearchDocsBySource, indexChapter, upsertSearchDoc } from './searchIndex'
+import { deleteSearchDoc, deleteSearchDocsBySource, indexChapter, reindexSource, upsertSearchDoc } from './searchIndex'
 import { computeNextSchedule, defaultSchedule } from './sm2'
-import { importOfflinePackageZip, type ZipImportSummary } from './zipImport'
 import {
+  importOfflinePackageZip,
+  importSingleSourceMeta,
+  syncManifestToImportedPages,
+  type SingleSourceMetaPayload,
+  type ZipImportOptions,
+  type ZipImportSummary,
+} from './zipImport'
+import {
+  applyDeferredVideoPosters,
+  decodeTextBytes,
+  detectRichHtmlHint,
   importLocalFileAsSource,
   importLocalFileIntoSource,
   injectTrackIntoVideoHtml,
+  normalizeHtmlCharsetForUtf8,
   removeTracksFromVideoHtml,
+  stripMetaRefresh,
   validateSubtitleCues,
   type BinaryInput,
   type LocalChapterImportResult,
   type LocalImportSummary,
+  type PendingVideoPoster,
 } from './localImport'
 import {
   exportLocalBackup,
@@ -58,6 +72,10 @@ import {
 } from './mobileMediaInspect'
 import { probeVideoUrl } from './mobileVideoImport'
 import { createCapacitorWebScraper, type WebScraperBridge } from './webScraper'
+import {
+  LocalAutoBackupManager,
+  type SnapshotStorage,
+} from './localAutoBackup'
 import { UnsupportedFeatureError, type FileStore, type SqlExecutor } from './types'
 
 function utcNow(): string {
@@ -81,23 +99,34 @@ function makeUuid(): string {
 }
 
 export class LocalBackendRouter {
+  private static readonly CHAPTER_HISTORY_LIMIT = 20
+
   readonly db: SqlExecutor
   readonly fs: FileStore
   readonly dictStore: OfflineDictionaryStore
   readonly scraper: WebScraperBridge
   readonly importQueue: MobileImportQueue
+  readonly autoBackup: LocalAutoBackupManager
 
   constructor(
     db: SqlExecutor,
     fs: FileStore,
     dictStore?: OfflineDictionaryStore,
     scraper?: WebScraperBridge,
+    autoBackupStorage?: SnapshotStorage,
   ) {
     this.db = db
     this.fs = fs
     this.dictStore = dictStore ?? new CapacitorOfflineDictionaryStore()
     this.scraper = scraper ?? createCapacitorWebScraper()
     this.importQueue = new MobileImportQueue(this.db, this.fs, this.scraper)
+    this.autoBackup = new LocalAutoBackupManager(this.db, this.fs, {
+      storage: autoBackupStorage,
+      hasActiveImports: () =>
+        this.importQueue.listTasks().some(t =>
+          t.status === 'queued' || t.status === 'running' || t.status === 'waiting_login' || t.status === 'cancelling',
+        ),
+    })
   }
 
   private atomic<T>(work: (router: LocalBackendRouter) => Promise<T>, withFiles = false): Promise<T> {
@@ -110,15 +139,91 @@ export class LocalBackendRouter {
       : run(this.db, this.fs)
   }
 
-  async importZip(zipBytes: Uint8Array, filename: string, lan = false): Promise<ZipImportSummary> {
-    return importOfflinePackageZip(zipBytes, filename, this.db, this.fs, lan)
+  async importZip(
+    zipBytes: Uint8Array,
+    filename: string,
+    lanOrOptions: boolean | ZipImportOptions = false,
+  ): Promise<ZipImportSummary> {
+    const res = await importOfflinePackageZip(zipBytes, filename, this.db, this.fs, lanOrOptions)
+    this.autoBackup.markDirty('import_zip')
+    return res
   }
 
-  async importLocalFile(input: BinaryInput, filename: string): Promise<LocalImportSummary> {
-    if (this.fs.publisher && !/\.zip$/i.test(filename)) {
-      return stageImport(this.db, this.fs, this.fs.publisher, (db, fs) => importLocalFileAsSource(input, filename, db, fs, this.scraper))
+  async importSingleSourceMeta(
+    meta: SingleSourceMetaPayload,
+    options?: { skipReindex?: boolean },
+  ): Promise<ZipImportSummary> {
+    const sid = String(meta?.sourceId || meta?.source?.id || '').trim()
+    if (sid) {
+      const existing = await this.db
+        .query<{ id: string }>('SELECT id FROM sources WHERE id = ? LIMIT 1', [sid])
+        .catch(() => [] as Array<{ id: string }>)
+      if (existing.length) {
+        await this.autoBackup.createPreRestoreSnapshot('pre-restore').catch(() => '')
+      }
     }
-    return importLocalFileAsSource(input, filename, this.db, this.fs, this.scraper)
+    const res = await importSingleSourceMeta(meta, this.db, this.fs, options)
+    this.autoBackup.markDirty('import_single_source_meta')
+    return res
+  }
+
+  async reindexSources(sourceIds?: string[]): Promise<string[]> {
+    const now = new Date().toISOString()
+    let targets: string[]
+    if (sourceIds && sourceIds.length) {
+      const seen = new Set<string>()
+      targets = []
+      for (const raw of sourceIds) {
+        const sid = String(raw || '').trim()
+        if (!sid || sid === '_media' || seen.has(sid)) continue
+        const exists = await this.db.query<{ id: string }>(
+          'SELECT id FROM sources WHERE id = ? AND archived = 0',
+          [sid],
+        )
+        if (exists.length) {
+          seen.add(sid)
+          targets.push(sid)
+        }
+      }
+    } else {
+      const rows = await this.db.query<{ id: string }>('SELECT id FROM sources WHERE archived = 0')
+      targets = rows.map(r => r.id)
+    }
+    const reindexed: string[] = []
+    for (let i = 0; i < targets.length; i++) {
+      const sid = targets[i]
+      try {
+        await this.db.transaction(async (tx = this.db) => {
+          await syncManifestToImportedPages(tx, this.fs, sid, now)
+          await reindexSource(tx, this.fs, sid, now)
+        })
+        reindexed.push(sid)
+      } catch {
+        // Isolate per-source reindex failures so other sources remain searchable
+      }
+      if (i + 1 < targets.length) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0))
+      }
+    }
+    return reindexed
+  }
+
+  async importLocalFile(
+    input: BinaryInput,
+    filename: string,
+    options?: { replaceSourceId?: string },
+  ): Promise<LocalImportSummary> {
+    const deferredPosters: PendingVideoPoster[] = []
+    const runOpts = { ...options, deferVideoPosters: deferredPosters }
+    const res = this.fs.publisher && !/\.zip$/i.test(filename)
+      ? await stageImport(this.db, this.fs, this.fs.publisher, (db, fs) => importLocalFileAsSource(input, filename, db, fs, this.scraper, runOpts))
+      : await importLocalFileAsSource(input, filename, this.db, this.fs, this.scraper, runOpts)
+    if (deferredPosters.length) {
+      const extracted = await applyDeferredVideoPosters(this.db, this.fs, this.scraper, deferredPosters)
+      res.assetsImported += extracted
+    }
+    this.autoBackup.markDirty('import_local_file')
+    return res
   }
 
   async importLocalChapter(
@@ -127,16 +232,36 @@ export class LocalBackendRouter {
     filename: string,
     options?: { parentId?: string | null; title?: string },
   ): Promise<LocalChapterImportResult> {
-    if (this.fs.publisher) {
-      return stageImport(this.db, this.fs, this.fs.publisher, (db, fs) => importLocalFileIntoSource(sourceId, input, filename, db, fs, options))
+    const deferredPosters: PendingVideoPoster[] = []
+    const runOpts = { ...options, deferVideoPosters: deferredPosters }
+    const res = this.fs.publisher
+      ? await stageImport(this.db, this.fs, this.fs.publisher, (db, fs) => importLocalFileIntoSource(sourceId, input, filename, db, fs, runOpts, this.scraper))
+      : await importLocalFileIntoSource(sourceId, input, filename, this.db, this.fs, runOpts, this.scraper)
+    if (deferredPosters.length) {
+      const extracted = await applyDeferredVideoPosters(this.db, this.fs, this.scraper, deferredPosters)
+      res.assetCount += extracted
     }
-    return importLocalFileIntoSource(sourceId, input, filename, this.db, this.fs, options)
+    this.autoBackup.markDirty('import_local_chapter')
+    return res
+  }
+
+  async importHotSnapshot(
+    zipBytes: Uint8Array,
+    mode: 'replace' | 'merge' = 'merge',
+    options?: { skipReindex?: boolean },
+  ): Promise<Record<string, unknown>> {
+    return this.autoBackup.importAndRestoreBytes(zipBytes, mode, options)
   }
 
   async exportPayload(pathWithQuery: string): Promise<LocalExportPayload> {
     const [rawPath, rawQuery = ''] = pathWithQuery.split('?', 2)
     const path = rawPath.replace(/\/+$/, '') || '/'
     const query = new URLSearchParams(rawQuery)
+
+    const snapDlMatch = path.match(/^\/api\/auto-backup\/snapshots\/([^/]+)\/download$/)
+    if (snapDlMatch) {
+      return this.autoBackup.readSnapshotExport(decodeURIComponent(snapDlMatch[1]))
+    }
 
     const chExpMatch = path.match(/^\/api\/sources\/([^/]+)\/chapters\/([^/]+)\/export$/)
     if (chExpMatch) {
@@ -192,6 +317,67 @@ export class LocalBackendRouter {
     const [rawPath, rawQuery = ''] = pathWithQuery.split('?', 2)
     const path = rawPath.replace(/\/+$/, '') || '/'
     const query = new URLSearchParams(rawQuery)
+
+    // --- Auto-Backup & Time Machine ---
+    if (path.startsWith('/api/auto-backup')) {
+      if (path === '/api/auto-backup/status' && upperMethod === 'GET') {
+        return this.autoBackup.status()
+      }
+      if (path === '/api/auto-backup/config' && upperMethod === 'PUT') {
+        const patch = (body ?? {}) as { enabled?: boolean }
+        return this.autoBackup.updateConfig(patch)
+      }
+      if (path === '/api/auto-backup/run' && upperMethod === 'POST') {
+        const res = await this.autoBackup.createSnapshot({ trigger: 'manual', tier: 'manual', force: true })
+        return { ...res, status: await this.autoBackup.status() }
+      }
+      if (path === '/api/auto-backup/snapshots' && upperMethod === 'GET') {
+        return { items: await this.autoBackup.listSnapshots() }
+      }
+      if (path === '/api/auto-backup/restore' && upperMethod === 'POST') {
+        const p = (body ?? {}) as { snapshotId?: string; mode?: 'replace' | 'merge' }
+        if (!p.snapshotId) throw new Error('请指定要恢复的快照 ID')
+        return this.autoBackup.restoreSnapshot(p.snapshotId, p.mode === 'merge' ? 'merge' : 'replace')
+      }
+      if (path === '/api/auto-backup/import-restore' && upperMethod === 'POST') {
+        const p = (body ?? {}) as { bytes?: Uint8Array; mode?: 'replace' | 'merge' }
+        const mode = (query.get('mode') || p.mode) === 'replace' ? 'replace' : 'merge'
+        if (!(p.bytes instanceof Uint8Array)) throw new Error('请提供有效的快照文件')
+        return this.autoBackup.importAndRestoreBytes(p.bytes, mode)
+      }
+      throw new UnsupportedFeatureError('不支持的自动备份接口')
+    }
+
+    const result = await this.dispatchRoute(path, query, upperMethod, body)
+    const isDeleteChapterHistory =
+      upperMethod === 'DELETE' && /^\/api\/library\/[^/]+\/chapters\/[^/]+\/history\/[^/]+$/.test(path)
+    const isClearChapterHistory =
+      upperMethod === 'DELETE' && /^\/api\/library\/[^/]+\/chapters\/[^/]+\/history$/.test(path)
+    if (isDeleteChapterHistory) {
+      this.autoBackup.markDirty('delete_chapter_history')
+    } else if (isClearChapterHistory) {
+      const deletedCount = Number((result as { deletedCount?: number } | null)?.deletedCount ?? 0)
+      if (deletedCount > 0) {
+        this.autoBackup.markDirty('clear_chapter_history')
+      }
+    } else if (
+      (upperMethod === 'POST' || upperMethod === 'PUT' || upperMethod === 'DELETE') &&
+      !path.startsWith('/api/import/probe-video') &&
+      !path.startsWith('/api/dictionary') &&
+      !path.startsWith('/api/search') &&
+      !path.startsWith('/api/diagnostics')
+    ) {
+      this.autoBackup.markDirty(`${upperMethod} ${path}`)
+    }
+    return result
+  }
+
+  private async dispatchRoute(
+    path: string,
+    query: URLSearchParams,
+    upperMethod: string,
+    body?: unknown,
+  ): Promise<unknown> {
 
     // --- Sources & Source Groups ---
     if (path === '/api/sources' && upperMethod === 'GET') {
@@ -316,9 +502,47 @@ export class LocalBackendRouter {
     if (chapterRestoreMatch && upperMethod === 'PUT') {
       return this.restoreChapter(decodeURIComponent(chapterRestoreMatch[1]), decodeURIComponent(chapterRestoreMatch[2]))
     }
-    const chapterHistoryMatch = path.match(/^\/api\/library\/([^/]+)\/chapters\/([^/]+)\/history/)
-    if (chapterHistoryMatch && upperMethod === 'GET') {
-      return { items: [] }
+    const chapterHistoryRestoreMatch = path.match(/^\/api\/library\/([^/]+)\/chapters\/([^/]+)\/history\/([^/]+)\/restore$/)
+    if (chapterHistoryRestoreMatch && upperMethod === 'POST') {
+      const sourceId = decodeURIComponent(chapterHistoryRestoreMatch[1])
+      const pageId = decodeURIComponent(chapterHistoryRestoreMatch[2])
+      const historyId = this.parseHistoryId(decodeURIComponent(chapterHistoryRestoreMatch[3]))
+      const rawRev = (body as { revision?: unknown } | undefined)?.revision
+      let expectedRevision: number | undefined
+      if (rawRev !== undefined && rawRev !== null) {
+        if (typeof rawRev !== 'number' || !Number.isInteger(rawRev)) {
+          throw new Error('revision 应为整数')
+        }
+        expectedRevision = rawRev
+      }
+      return this.restoreChapterHistory(sourceId, pageId, historyId, expectedRevision)
+    }
+    const chapterHistoryEntryMatch = path.match(/^\/api\/library\/([^/]+)\/chapters\/([^/]+)\/history\/([^/]+)$/)
+    if (chapterHistoryEntryMatch) {
+      const sourceId = decodeURIComponent(chapterHistoryEntryMatch[1])
+      const pageId = decodeURIComponent(chapterHistoryEntryMatch[2])
+      const historyId = this.parseHistoryId(decodeURIComponent(chapterHistoryEntryMatch[3]))
+      if (upperMethod === 'GET') return this.getChapterHistoryEntry(sourceId, pageId, historyId)
+      if (upperMethod === 'DELETE') return this.deleteChapterHistoryEntry(sourceId, pageId, historyId)
+    }
+    const chapterHistoryListMatch = path.match(/^\/api\/library\/([^/]+)\/chapters\/([^/]+)\/history$/)
+    if (chapterHistoryListMatch) {
+      const sourceId = decodeURIComponent(chapterHistoryListMatch[1])
+      const pageId = decodeURIComponent(chapterHistoryListMatch[2])
+      if (upperMethod === 'GET') return this.listChapterHistory(sourceId, pageId)
+      if (upperMethod === 'DELETE') return this.clearChapterHistory(sourceId, pageId)
+    }
+    const chapterOriginalHtmlMatch = path.match(/^\/api\/library\/([^/]+)\/chapters\/([^/]+)\/original-html$/)
+    if (chapterOriginalHtmlMatch && upperMethod === 'GET') {
+      return this.getChapterOriginalHtml(
+        decodeURIComponent(chapterOriginalHtmlMatch[1]),
+        decodeURIComponent(chapterOriginalHtmlMatch[2]),
+      )
+    }
+    const chapterReorderMatch = path.match(/^\/api\/library\/([^/]+)\/chapters\/reorder$/)
+    if (chapterReorderMatch && upperMethod === 'PUT') {
+      const sourceId = decodeURIComponent(chapterReorderMatch[1])
+      return this.atomic(router => router.reorderChapter(sourceId, (body ?? {}) as Record<string, unknown>))
     }
     const chapterSingleMatch = path.match(/^\/api\/library\/([^/]+)\/chapters\/([^/]+)$/)
     if (chapterSingleMatch) {
@@ -449,6 +673,9 @@ export class LocalBackendRouter {
     }
 
     // --- M3 On-device Web & Video Import Engine ---
+    if (path === '/api/import/file' && upperMethod === 'POST') {
+      return this.handleLocalFileUpload((body ?? {}) as Record<string, unknown>)
+    }
     if (path === '/api/import/probe-video' && upperMethod === 'POST') {
       const payload = (body ?? {}) as { url?: string }
       return probeVideoUrl(String(payload.url || ''), this.scraper)
@@ -580,10 +807,21 @@ export class LocalBackendRouter {
 
   private async saveSource(source: SourceConfig): Promise<SourceConfig> {
     const now = utcNow()
+    const existingRows = await this.db.query<{ payload: string }>('SELECT payload FROM sources WHERE id = ?', [source.id])
+    let existing: SourceConfig | null = null
+    if (existingRows.length) {
+      try {
+        existing = JSON.parse(existingRows[0].payload) as SourceConfig
+      } catch {
+        existing = null
+      }
+    }
+    const sourceOrigin = existing && isUploadSource(existing, { localMode: true }) ? 'upload' : ''
     const normalized: SourceConfig = {
       ...source,
+      sourceOrigin,
       updatedAt: now,
-      createdAt: source.createdAt || now,
+      createdAt: source.createdAt || existing?.createdAt || now,
     }
     await this.db.run(
       `INSERT INTO sources(id, payload, archived, archived_at, group_id, pinned, pinned_at, created_at, updated_at)
@@ -632,6 +870,7 @@ export class LocalBackendRouter {
       await tx.run("DELETE FROM review_schedules WHERE item_type = 'chapter' AND item_id LIKE ?", [`${id}:%`])
       await tx.run('DELETE FROM chapter_subtitles WHERE source_id = ?', [id])
       await tx.run('DELETE FROM chapter_edits WHERE source_id = ?', [id])
+      await tx.run('DELETE FROM chapter_edit_history WHERE source_id = ?', [id])
       await tx.run('DELETE FROM imported_pages WHERE source_id = ?', [id])
       await tx.run('DELETE FROM app_meta WHERE key=?', ['chapter-order:' + id])
       await tx.run('DELETE FROM reading_states WHERE source_id = ?', [id])
@@ -780,18 +1019,439 @@ export class LocalBackendRouter {
       map.set(e.id, merged)
     }
 
+    const historyRows = await this.db.query<{ page_id: string; cnt: number }>(
+      'SELECT page_id, COUNT(*) AS cnt FROM chapter_edit_history WHERE source_id = ? GROUP BY page_id',
+      [sourceId],
+    )
+    const historyCounts = new Map<string, number>()
+    for (const r of historyRows) {
+      historyCounts.set(r.page_id, Number(r.cnt || 0))
+    }
+
     const pages: ContentPage[] = []
     const trash: ContentPage[] = []
+    const deletedMap = new Map<string, ContentPage & { deleted?: boolean }>()
     for (const item of map.values()) {
-      const { deleted, ...clean } = item
-      if (deleted) {
-        trash.push(clean)
-      } else {
+      if (item.deleted) deletedMap.set(item.id, item)
+    }
+    const manifestOrigMap = await this.readManifestOriginalHtmlMap(sourceId)
+    for (const item of map.values()) {
+      const { deleted, ...rest } = item
+      let parentId = rest.parentId
+      if (!deleted && parentId) {
+        const seen = new Set<string>([rest.id])
+        while (parentId && deletedMap.has(parentId) && !seen.has(parentId)) {
+          seen.add(parentId)
+          parentId = deletedMap.get(parentId)?.parentId ?? null
+        }
+        if (parentId && (!map.has(parentId) || seen.has(parentId))) {
+          parentId = null
+        }
+      }
+      if (!deleted) {
+        let hasOriginalHtml: boolean | undefined
+        let preferOriginalHtml: boolean | undefined
+        const origRel = await this.resolveOriginalHtmlPath(sourceId, rest.id, manifestOrigMap)
+        if (origRel) {
+          hasOriginalHtml = true
+          if (rest.edited) {
+            preferOriginalHtml = false
+          } else {
+            const rawBytes = await this.fs.readBytes(origRel)
+            const rawText = rawBytes ? decodeTextBytes(rawBytes) : (await this.fs.readText(origRel)) || ''
+            preferOriginalHtml = detectRichHtmlHint(rawText)
+          }
+        }
+        const clean: ContentPage = {
+          ...rest,
+          parentId,
+          historyCount: historyCounts.get(rest.id) ?? 0,
+          ...(hasOriginalHtml ? { hasOriginalHtml, preferOriginalHtml } : {}),
+        }
         pages.push(clean)
+      } else {
+        const clean: ContentPage = {
+          ...rest,
+          parentId,
+          historyCount: historyCounts.get(rest.id) ?? 0,
+        }
+        trash.push(clean)
       }
     }
     pages.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
     return { pages, trash }
+  }
+
+  private validatePathId(value: string, label: string): string {
+    const cleaned = (value || '').trim()
+    if (!cleaned || cleaned.includes('/') || cleaned.includes('\\') || cleaned.includes('..') || cleaned.includes('\0')) {
+      throw new Error(`无效的${label}`)
+    }
+    return cleaned
+  }
+
+  private static validateManifestSourceHtmlRel(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null
+    const cleaned = raw.trim().replace(/\\/g, '/')
+    if (!cleaned || cleaned.includes('\0') || cleaned.includes('..') || cleaned.includes(':')) return null
+    if (!/^source\/[^/]+\.html?$/i.test(cleaned)) return null
+    return cleaned
+  }
+
+  private async readManifestOriginalHtmlMap(sourceId: string): Promise<Map<string, string>> {
+    const out = new Map<string, string>()
+    const raw = await this.fs.readText(`${sourceId}/manifest.json`).catch(() => null)
+    if (!raw) return out
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(raw) as Record<string, unknown>
+    } catch {
+      return out
+    }
+    const pages = Array.isArray(parsed?.pages) ? (parsed.pages as Array<Record<string, unknown>>) : []
+    const topLp = parsed?.layout_preservation as Record<string, unknown> | undefined
+    const topLpSource = LocalBackendRouter.validateManifestSourceHtmlRel(topLp?.source)
+    for (const pg of pages) {
+      if (!pg || typeof pg !== 'object' || typeof pg.id !== 'string' || !pg.id.trim()) continue
+      const cand =
+        LocalBackendRouter.validateManifestSourceHtmlRel(pg.original_html) ??
+        LocalBackendRouter.validateManifestSourceHtmlRel(pg.originalHtml) ??
+        LocalBackendRouter.validateManifestSourceHtmlRel(pg.layout_source) ??
+        (pages.length === 1 ? topLpSource : null)
+      if (cand) {
+        out.set(pg.id, cand)
+      }
+    }
+    return out
+  }
+
+  private async resolveOriginalHtmlPath(
+    sourceId: string,
+    pageId: string,
+    manifestOrigMap?: Map<string, string>,
+  ): Promise<string | null> {
+    if (!pageId || pageId.includes('/') || pageId.includes('\\') || pageId.includes('..') || pageId.includes('\0')) {
+      return null
+    }
+    for (const ext of ['.html', '.htm']) {
+      const rel = `${sourceId}/source/${pageId}${ext}`
+      if (await this.fs.exists(rel)) {
+        return rel
+      }
+    }
+    const map = manifestOrigMap ?? (await this.readManifestOriginalHtmlMap(sourceId))
+    const manifestRel = map.get(pageId)
+    if (manifestRel) {
+      const fullRel = `${sourceId}/${manifestRel}`
+      if (await this.fs.exists(fullRel)) {
+        return fullRel
+      }
+    }
+    return null
+  }
+
+  private async getChapterOriginalHtml(sourceId: string, pageId: string): Promise<string> {
+    const sid = this.validatePathId(sourceId, '资料源 ID')
+    const pid = this.validatePathId(pageId, '章节 ID')
+    await this.requireActiveSource(sid)
+    const { pages } = await this.listChapters(sid)
+    const page = pages.find(p => p.id === pid)
+    if (!page) {
+      throw new Error('章节不存在或已删除')
+    }
+    const origRel = await this.resolveOriginalHtmlPath(sid, pid)
+    if (!origRel) {
+      throw new Error('该章节没有保存原版 HTML 文件')
+    }
+    const rawBytes = await this.fs.readBytes(origRel)
+    const decoded = rawBytes ? decodeTextBytes(rawBytes) : (await this.fs.readText(origRel))
+    if (decoded === null) {
+      throw new Error('该章节没有保存原版 HTML 文件')
+    }
+    return stripMetaRefresh(normalizeHtmlCharsetForUtf8(decoded))
+  }
+
+  private async handleLocalFileUpload(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const filename = typeof payload.filename === 'string' ? payload.filename.trim() : ''
+    const rawData = typeof payload.data === 'string' ? payload.data.trim() : ''
+    if (!filename) throw new Error('请提供文件名')
+    if (!rawData) throw new Error('请提供文件内容')
+    let bytes: Uint8Array
+    if (rawData.startsWith('data:')) {
+      const comma = rawData.indexOf(',')
+      if (comma < 0) throw new Error('文件内容格式无效')
+      const header = rawData.slice(5, comma)
+      const bodyPart = rawData.slice(comma + 1)
+      if (header.split(';').some(part => part.trim().toLowerCase() === 'base64')) {
+        const bin = atob(bodyPart.replace(/\s+/g, ''))
+        bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      } else {
+        bytes = new TextEncoder().encode(decodeURIComponent(bodyPart))
+      }
+    } else {
+      const bin = atob(rawData.replace(/\s+/g, ''))
+      bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    }
+    const replaceRaw = payload.replaceSourceId ?? payload.replace_source_id
+    const replaceSourceId = typeof replaceRaw === 'string' && replaceRaw.trim() ? replaceRaw.trim() : undefined
+    const summary = await this.importLocalFile(bytes, filename, replaceSourceId ? { replaceSourceId } : undefined)
+    const now = utcNow()
+    return {
+      id: `local-task-${makeUuid().slice(0, 10)}`,
+      sourceId: summary.sourceId,
+      status: 'succeeded',
+      progress: 100,
+      message: '导入完成',
+      createdAt: now,
+      updatedAt: now,
+      startedAt: now,
+      finishedAt: now,
+      pagesImported: summary.pagesImported,
+      assetsImported: summary.assetsImported,
+      firstPageId: summary.firstPageId,
+    }
+  }
+
+  private parseHistoryId(raw: string): number {
+    if (!/^\d+$/.test(raw)) {
+      throw new Error('无效的历史版本 ID')
+    }
+    const id = Number(raw)
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new Error('无效的历史版本 ID')
+    }
+    return id
+  }
+
+  private async requireActiveSource(sourceId: string): Promise<void> {
+    const rows = await this.db.query<{ id: string }>(
+      'SELECT id FROM sources WHERE id = ? AND archived = 0',
+      [sourceId],
+    )
+    if (!rows.length) {
+      throw new Error('资料源不存在或已移入回收站')
+    }
+  }
+
+  private async recordChapterHistory(
+    db: SqlExecutor,
+    sourceId: string,
+    pageId: string,
+    title: string,
+    body: string,
+    origin = 'manual',
+    revision = 1,
+    createdAt?: string,
+  ): Promise<number> {
+    const ts = createdAt || utcNow()
+    const safeBody = typeof body === 'string' ? body : ''
+    const safeTitle = (title || '').trim() || '未命名章节'
+    const inserted = await db.run(
+      `INSERT INTO chapter_edit_history(source_id, page_id, title, body, origin, revision, char_count, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [sourceId, pageId, safeTitle, safeBody, origin || 'manual', Math.trunc(revision), safeBody.length, ts],
+    )
+    await db.run(
+      `DELETE FROM chapter_edit_history
+       WHERE source_id = ? AND page_id = ?
+         AND id NOT IN (
+           SELECT id FROM chapter_edit_history
+           WHERE source_id = ? AND page_id = ?
+           ORDER BY id DESC
+           LIMIT ?
+         )`,
+      [sourceId, pageId, sourceId, pageId, LocalBackendRouter.CHAPTER_HISTORY_LIMIT],
+    )
+    return Number(inserted.lastId ?? 0)
+  }
+
+  private async listChapterHistory(sourceId: string, pageId: string): Promise<{ items: Array<Record<string, unknown>> }> {
+    await this.requireActiveSource(sourceId)
+    const rows = await this.db.query<{
+      id: number
+      source_id: string
+      page_id: string
+      title: string
+      origin: string
+      revision: number
+      char_count: number
+      created_at: string
+    }>(
+      `SELECT id, source_id, page_id, title, origin, revision, char_count, created_at
+       FROM chapter_edit_history
+       WHERE source_id = ? AND page_id = ?
+       ORDER BY id DESC`,
+      [sourceId, pageId],
+    )
+    return {
+      items: rows.map(r => ({
+        id: Number(r.id),
+        sourceId: r.source_id,
+        pageId: r.page_id,
+        title: r.title,
+        origin: r.origin,
+        revision: Number(r.revision || 0),
+        charCount: Number(r.char_count || 0),
+        createdAt: r.created_at,
+      })),
+    }
+  }
+
+  private async getChapterHistoryEntry(sourceId: string, pageId: string, historyId: number): Promise<Record<string, unknown>> {
+    await this.requireActiveSource(sourceId)
+    const rows = await this.db.query<{
+      id: number
+      source_id: string
+      page_id: string
+      title: string
+      body: string
+      origin: string
+      revision: number
+      char_count: number
+      created_at: string
+    }>(
+      `SELECT id, source_id, page_id, title, body, origin, revision, char_count, created_at
+       FROM chapter_edit_history
+       WHERE source_id = ? AND page_id = ? AND id = ?`,
+      [sourceId, pageId, historyId],
+    )
+    const row = rows[0]
+    if (!row) throw new Error('历史版本不存在')
+    return {
+      id: Number(row.id),
+      sourceId: row.source_id,
+      pageId: row.page_id,
+      title: row.title,
+      body: row.body,
+      origin: row.origin,
+      revision: Number(row.revision || 0),
+      charCount: Number(row.char_count || 0),
+      createdAt: row.created_at,
+    }
+  }
+
+  private async deleteChapterHistoryEntry(
+    sourceId: string,
+    pageId: string,
+    historyId: number,
+  ): Promise<{ ok: true; deletedId: number; historyCount: number }> {
+    await this.requireActiveSource(sourceId)
+    const res = await this.db.run(
+      'DELETE FROM chapter_edit_history WHERE source_id = ? AND page_id = ? AND id = ?',
+      [sourceId, pageId, historyId],
+    )
+    if (!res.changes) {
+      throw new Error('历史版本不存在')
+    }
+    const countRows = await this.db.query<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM chapter_edit_history WHERE source_id = ? AND page_id = ?',
+      [sourceId, pageId],
+    )
+    const remaining = Number(countRows[0]?.cnt ?? 0)
+    return {
+      ok: true,
+      deletedId: historyId,
+      historyCount: remaining,
+    }
+  }
+
+  private async clearChapterHistory(
+    sourceId: string,
+    pageId: string,
+  ): Promise<{ ok: true; deletedCount: number; historyCount: 0 }> {
+    await this.requireActiveSource(sourceId)
+    const res = await this.db.run(
+      'DELETE FROM chapter_edit_history WHERE source_id = ? AND page_id = ?',
+      [sourceId, pageId],
+    )
+    return {
+      ok: true,
+      deletedCount: Number(res.changes ?? 0),
+      historyCount: 0,
+    }
+  }
+
+  private async restoreChapterHistory(
+    sourceId: string,
+    pageId: string,
+    historyId: number,
+    expectedRevision?: number,
+  ): Promise<{ id: string; sourceId: string; historyId: number; title: string; revision: number }> {
+    await this.requireActiveSource(sourceId)
+    const { pages } = await this.listChapters(sourceId)
+    const page = pages.find(p => p.id === pageId)
+    if (!page) {
+      throw new Error('章节不存在或已删除')
+    }
+    const currentRevision = Number(page.revision ?? 0)
+    if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
+      throw new Error('章节已在其他窗口修改。请刷新后再恢复历史版本。')
+    }
+    const targets = await this.db.query<{
+      id: number
+      title: string
+      body: string
+      origin: string
+      revision: number
+    }>(
+      `SELECT id, title, body, origin, revision
+       FROM chapter_edit_history
+       WHERE source_id = ? AND page_id = ? AND id = ?`,
+      [sourceId, pageId, historyId],
+    )
+    const target = targets[0]
+    if (!target) {
+      throw new Error('历史版本不存在')
+    }
+    const existingRows = await this.db.query<{
+      title: string
+      parent_id: string | null
+      body: string | null
+      revision: number
+      sort_order: number | null
+      explicit_parent: number
+    }>(
+      'SELECT title, parent_id, body, revision, sort_order, explicit_parent FROM chapter_edits WHERE source_id = ? AND id = ?',
+      [sourceId, pageId],
+    )
+    const existing = existingRows[0]
+    const curTitle = existing ? existing.title : page.title
+    const curBody = existing && existing.body !== null ? existing.body : (await this.getChapterBody(sourceId, pageId)).body
+    const curRev = existing ? Number(existing.revision) : currentRevision
+
+    let newRev = curRev + 1
+    await this.db.transaction(async (tx = this.db) => {
+      await this.recordChapterHistory(tx, sourceId, pageId, curTitle, curBody, 'restore_history', curRev)
+      const nextParent = existing ? existing.parent_id : (page.parentId ?? null)
+      const nextSort = existing ? existing.sort_order : page.order
+      const nextExplicit = existing ? Number(existing.explicit_parent) : 0
+      await tx.run(
+        `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
+         VALUES (?, ?, ?, ?, ?, 0, NULL, 1, ?, ?)
+         ON CONFLICT(source_id, id) DO UPDATE SET
+           title = excluded.title,
+           body = excluded.body,
+           deleted = 0,
+           deleted_at = NULL,
+           revision = chapter_edits.revision + 1`,
+        [sourceId, pageId, target.title, nextParent, target.body, nextSort, nextExplicit],
+      )
+      const revRows = await tx.query<{ revision: number }>(
+        'SELECT revision FROM chapter_edits WHERE source_id = ? AND id = ?',
+        [sourceId, pageId],
+      )
+      if (revRows[0]) newRev = Number(revRows[0].revision)
+    })
+    await this.reindexChapter(sourceId, pageId, target.title, target.body)
+    return {
+      id: pageId,
+      sourceId,
+      historyId,
+      title: target.title,
+      revision: newRev,
+    }
   }
 
   private async getChapterBody(sourceId: string, pageId: string): Promise<{ body: string }> {
@@ -851,9 +1511,116 @@ export class LocalBackendRouter {
     }
   }
 
+  private async reorderChapter(
+    sourceId: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ id: string; parentId: string | null; siblingIds: string[] }> {
+    await this.requireActiveSource(sourceId)
+    const rawPageId = payload.pageId
+    if (typeof rawPageId !== 'string' || !rawPageId.trim()) {
+      throw new Error('请提供要移动的章节 ID')
+    }
+    const pageId = rawPageId.trim()
+    let parentId: string | null = null
+    if (payload.parentId !== undefined && payload.parentId !== null) {
+      if (typeof payload.parentId !== 'string') {
+        throw new Error('上级目录 ID 应为文本或空')
+      }
+      parentId = payload.parentId.trim() || null
+    }
+    let siblingIds: string[] | undefined
+    if (payload.siblingIds !== undefined && payload.siblingIds !== null) {
+      if (!Array.isArray(payload.siblingIds) || !payload.siblingIds.every(item => typeof item === 'string')) {
+        throw new Error('siblingIds 应为章节 ID 列表')
+      }
+      siblingIds = payload.siblingIds
+    }
+
+    const { pages } = await this.listChapters(sourceId)
+    const byId = new Map(pages.map(p => [p.id, p]))
+    const page = byId.get(pageId)
+    if (!page) {
+      throw new Error('章节不存在或已删除')
+    }
+    if (parentId !== null && !byId.has(parentId)) {
+      throw new Error('上级目录不存在')
+    }
+
+    const assertNoCycle = (nodeId: string, targetParent: string | null) => {
+      let cursor = targetParent
+      const seen = new Set<string>([nodeId])
+      while (cursor && byId.has(cursor)) {
+        if (seen.has(cursor)) {
+          throw new Error('章节不能移动到自己或自己的子目录')
+        }
+        seen.add(cursor)
+        cursor = byId.get(cursor)?.parentId ?? null
+      }
+    }
+
+    assertNoCycle(pageId, parentId)
+
+    const orderedSiblings: string[] = []
+    const seenSibs = new Set<string>()
+    if (siblingIds) {
+      for (const sid of siblingIds) {
+        const candidate = byId.get(sid)
+        if (!candidate || seenSibs.has(sid)) continue
+        const candParent = candidate.parentId ?? null
+        const sameParent = candParent === parentId
+        const adoptableRoot = parentId !== null && candParent === null
+        if (sid !== pageId && !sameParent && !adoptableRoot) continue
+        orderedSiblings.push(sid)
+        seenSibs.add(sid)
+      }
+    }
+    if (!seenSibs.has(pageId)) {
+      orderedSiblings.push(pageId)
+      seenSibs.add(pageId)
+    }
+    const existingSiblings = pages
+      .filter(p => !seenSibs.has(p.id) && (p.parentId ?? null) === parentId)
+      .sort((a, b) => (a.order - b.order) || a.id.localeCompare(b.id))
+    for (const item of existingSiblings) {
+      orderedSiblings.push(item.id)
+      seenSibs.add(item.id)
+    }
+
+    for (let idx = 0; idx < orderedSiblings.length; idx++) {
+      const sid = orderedSiblings[idx]
+      const item = byId.get(sid)!
+      const nextOrder = (idx + 1) * 1000
+      let nextParent: string | null
+      let explicitFlag: number
+      if (sid === pageId) {
+        nextParent = parentId
+        explicitFlag = 1
+      } else if (parentId !== null && item.parentId === null) {
+        assertNoCycle(sid, parentId)
+        nextParent = parentId
+        explicitFlag = 1
+      } else {
+        nextParent = item.parentId ?? null
+        explicitFlag = item.explicitParent ? 1 : 0
+      }
+      await this.db.run(
+        `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
+         VALUES (?, ?, ?, ?, NULL, 0, NULL, 1, ?, ?)
+         ON CONFLICT(source_id, id) DO UPDATE SET
+           parent_id = excluded.parent_id,
+           sort_order = excluded.sort_order,
+           explicit_parent = MAX(chapter_edits.explicit_parent, excluded.explicit_parent),
+           revision = chapter_edits.revision + 1`,
+        [sourceId, sid, item.title, nextParent, nextOrder, explicitFlag],
+      )
+    }
+
+    return { id: pageId, parentId, siblingIds: orderedSiblings }
+  }
+
   private async saveChapterEdit(sourceId: string, pageId: string, payload: Record<string, unknown>): Promise<ContentPage> {
-    const existing = await this.db.query<{ title: string; parent_id: string | null; body: string | null; revision: number; sort_order: number | null }>(
-      'SELECT title, parent_id, body, revision, sort_order FROM chapter_edits WHERE source_id = ? AND id = ?',
+    const existing = await this.db.query<{ title: string; parent_id: string | null; body: string | null; deleted: number; revision: number; sort_order: number | null }>(
+      'SELECT title, parent_id, body, deleted, revision, sort_order FROM chapter_edits WHERE source_id = ? AND id = ?',
       [sourceId, pageId],
     )
     const imp = await this.db.query<{ title: string; parent_id: string | null; catalog_order: number }>(
@@ -866,8 +1633,24 @@ export class LocalBackendRouter {
     const revision = Number(existing[0]?.revision ?? 0) + 1
     const sortOrder = typeof payload.order === 'number' ? payload.order : (existing[0]?.sort_order ?? imp[0]?.catalog_order ?? 0)
     const guarded = typeof payload.revision === 'number'
-    if (guarded && (payload.revision !== revision - 1 || (!existing.length && !imp.length))) {
+    if (guarded && (payload.revision !== revision - 1 || (!existing.length && !imp.length) || existing[0]?.deleted)) {
       throw new Error('章节已变化，请刷新后重试')
+    }
+    const oldTitle = existing[0]?.title ?? imp[0]?.title ?? '未命名章节'
+    const oldBody = existing[0]?.body ?? null
+    const oldRev = Number(existing[0]?.revision ?? 0)
+    const titleChanged = title !== oldTitle
+    if (oldBody === null) {
+      const baselineHtml = (await this.getChapterBody(sourceId, pageId)).body
+      const bodyChanged = typeof payload.body === 'string' && payload.body !== baselineHtml
+      if ((existing.length || imp.length) && (titleChanged || bodyChanged)) {
+        await this.recordChapterHistory(this.db, sourceId, pageId, oldTitle, baselineHtml, 'import_baseline', 0)
+      }
+    } else {
+      const bodyChanged = typeof payload.body === 'string' && payload.body !== oldBody
+      if (titleChanged || bodyChanged) {
+        await this.recordChapterHistory(this.db, sourceId, pageId, oldTitle, oldBody, 'manual', oldRev)
+      }
     }
     const written = await this.db.run(
       `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, revision, sort_order, explicit_parent)
@@ -904,12 +1687,18 @@ export class LocalBackendRouter {
     const now = utcNow()
     const { pages } = await this.listChapters(sourceId)
     const page = pages.find(p => p.id === pageId)
+    if (!page) {
+      throw new Error('章节不存在或已删除')
+    }
+    // Soft-delete NEVER mutates direct children's parent_id: listChapters() dynamically walks past
+    // soft-deleted ancestors so children appear promoted immediately, while restoreChapter() restores
+    // the exact original tree intact (matching PC server/chapters.py).
     await this.db.transaction(async (tx = this.db) => {
       await tx.run(
         `INSERT INTO chapter_edits(source_id, id, title, parent_id, body, deleted, deleted_at, revision, sort_order, explicit_parent)
          VALUES (?, ?, ?, ?, NULL, 1, ?, 1, ?, 0)
-         ON CONFLICT(source_id, id) DO UPDATE SET deleted = 1, deleted_at = excluded.deleted_at`,
-        [sourceId, pageId, page?.title ?? pageId, page?.parentId ?? null, now, page?.order ?? 0],
+         ON CONFLICT(source_id, id) DO UPDATE SET deleted = 1, deleted_at = excluded.deleted_at, revision = chapter_edits.revision + 1`,
+        [sourceId, pageId, page.title, page.parentId ?? null, now, page.order ?? 0],
       )
       await deleteSearchDoc(tx, `chapter:${sourceId}:${pageId}`)
       await deleteSearchDoc(tx, `page_note:${sourceId}:${pageId}`)
@@ -964,10 +1753,17 @@ export class LocalBackendRouter {
   }
 
   private async purgeChapter(sourceId: string, pageId: string): Promise<{ id: string; sourceId: string; freedBytes: number }> {
-    const pageRows = await this.db.query<{ local_path: string }>(
-      'SELECT local_path FROM imported_pages WHERE source_id = ? AND id = ?',
+    const editRows = await this.db.query<{ parent_id: string | null }>(
+      'SELECT parent_id FROM chapter_edits WHERE source_id = ? AND id = ?',
       [sourceId, pageId],
     )
+    const pageRows = await this.db.query<{ local_path: string; parent_id: string | null }>(
+      'SELECT local_path, parent_id FROM imported_pages WHERE source_id = ? AND id = ?',
+      [sourceId, pageId],
+    )
+    const promotedParentId = editRows.length
+      ? (editRows[0].parent_id ?? null)
+      : (pageRows[0]?.parent_id ?? null)
     const subRows = await this.db.query<{ rel_path: string }>(
       'SELECT rel_path FROM chapter_subtitles WHERE source_id = ? AND page_id = ?',
       [sourceId, pageId],
@@ -980,6 +1776,15 @@ export class LocalBackendRouter {
     const candidateAssets = this.extractSourceAssetsFromHtml(sourceId, purgedHtml)
 
     await this.db.transaction(async (tx = this.db) => {
+      // Persistently promote direct children on permanent purge (matching PC server/chapters.py:859-866).
+      await tx.run(
+        'UPDATE chapter_edits SET parent_id = ? WHERE source_id = ? AND parent_id = ?',
+        [promotedParentId, sourceId, pageId],
+      )
+      await tx.run(
+        'UPDATE imported_pages SET parent_id = ? WHERE source_id = ? AND parent_id = ?',
+        [promotedParentId, sourceId, pageId],
+      )
       await deleteSearchDoc(tx, `chapter:${sourceId}:${pageId}`)
       await deleteSearchDoc(tx, `page_note:${sourceId}:${pageId}`)
       for (const n of noteRows) {
@@ -989,6 +1794,7 @@ export class LocalBackendRouter {
       await tx.run("DELETE FROM review_schedules WHERE item_type = 'chapter' AND item_id = ?", [`${sourceId}:${pageId}`])
       await tx.run('DELETE FROM chapter_subtitles WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
       await tx.run('DELETE FROM chapter_edits WHERE source_id = ? AND id = ?', [sourceId, pageId])
+      await tx.run('DELETE FROM chapter_edit_history WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
       await tx.run('DELETE FROM imported_pages WHERE source_id = ? AND id = ?', [sourceId, pageId])
       await tx.run('DELETE FROM reading_states WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
       await tx.run('DELETE FROM notes WHERE source_id = ? AND page_id = ?', [sourceId, pageId])
@@ -1000,6 +1806,8 @@ export class LocalBackendRouter {
         await this.fs.deletePath(`${sourceId}/${p.local_path}`).catch(() => {})
       }
     }
+    await this.fs.deletePath(`${sourceId}/source/${pageId}.html`).catch(() => {})
+    await this.fs.deletePath(`${sourceId}/source/${pageId}.htm`).catch(() => {})
     for (const s of subRows) {
       if (s.rel_path) {
         await this.fs.deletePath(`${sourceId}/${s.rel_path}`).catch(() => {})
@@ -1337,8 +2145,29 @@ export class LocalBackendRouter {
     const bin = atob(match[2])
     const bytes = new Uint8Array(bin.length)
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    const rel = `_media/${makeUuid().slice(0, 12)}${ext}`
+    const mediaId = makeUuid().slice(0, 12)
+    const rel = `_media/${mediaId}${ext}`
+    const safeFilename = (rawName.trim() || `${mediaId}${ext}`).slice(0, 200)
+    let checksum = ''
+    try {
+      if (globalThis.crypto?.subtle) {
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+        checksum = Array.from(new Uint8Array(digest))
+          .map(b => b.toString(16).padStart(2, '0'))
+          .join('')
+      }
+    } catch {
+      checksum = ''
+    }
+    const now = utcNow()
     await this.fs.writeBytes(rel, bytes)
+    await this.db
+      .run(
+        `INSERT OR REPLACE INTO media(id, filename, content_type, local_path, size, checksum, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [mediaId, safeFilename, mime, rel, bytes.byteLength, checksum, now],
+      )
+      .catch(() => {})
     return { url: `/content/${rel}` }
   }
 
@@ -1791,10 +2620,21 @@ export class LocalBackendRouter {
         }
       : null
     const next = computeNextSchedule(current, rating)
+    let sourceId = ''
+    if (itemType === 'chapter') {
+      const colonIdx = itemId.indexOf(':')
+      if (colonIdx > 0) sourceId = itemId.slice(0, colonIdx)
+    } else if (itemType === 'cloze') {
+      const noteRow = await this.db.query<{ source_id: string }>('SELECT source_id FROM notes WHERE id = ?', [itemId])
+      sourceId = noteRow[0]?.source_id || ''
+    } else if (itemType === 'vocab') {
+      const vocabRow = await this.db.query<{ source_id: string | null }>('SELECT source_id FROM vocabulary WHERE id = ?', [itemId])
+      sourceId = vocabRow[0]?.source_id || ''
+    }
     await this.db.run(
-      `INSERT OR REPLACE INTO review_schedules(item_type, item_id, interval_days, ease_factor, reps, lapses, due_at, last_reviewed_at, last_rating, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [itemType, itemId, next.intervalDays, next.easeFactor, next.reps, next.lapses, next.dueAt, next.lastReviewedAt, next.lastRating, next.updatedAt],
+      `INSERT OR REPLACE INTO review_schedules(item_type, item_id, source_id, interval_days, ease_factor, reps, lapses, due_at, last_reviewed_at, last_rating, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [itemType, itemId, sourceId, next.intervalDays, next.easeFactor, next.reps, next.lapses, next.dueAt, next.lastReviewedAt, next.lastRating, next.updatedAt],
     )
     return { itemType, itemId, rating, schedule: next }
   }

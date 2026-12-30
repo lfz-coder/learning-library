@@ -43,17 +43,41 @@ function sanitizeFilename(name: string, fallback: string): string {
 
 function decodeHtmlEntities(s: string): string {
   return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10)
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+    })
     .replace(/&nbsp;/g, ' ')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, '&')
 }
 
-/** Lightweight HTML-to-Markdown conversion that preserves headings, code blocks, lists, media, and links. */
+function extractPersonalMarkdownSource(html: string): string | null {
+  const openTagRe = /<div\b([^>]*\bclass\s*=\s*(?:"[^"]*\bpersonal-markdown\b[^"]*"|'[^']*\bpersonal-markdown\b[^']*')[^>]*)>/i
+  const match = openTagRe.exec(html)
+  if (!match) return null
+  const attrs = match[1]
+  const dm = /\bdata-markdown\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
+  if (!dm) return null
+  const raw = dm[1] ?? dm[2] ?? ''
+  return decodeHtmlEntities(raw).replace(/\r\n?/g, '\n').trim()
+}
+
+/** Lightweight HTML-to-Markdown conversion that preserves native personal-markdown, headings, code blocks, lists, media, and links. */
 export function htmlToSimpleMarkdown(html: string): string {
   if (!html) return ''
+  const nativeMarkdown = extractPersonalMarkdownSource(html)
+  if (nativeMarkdown !== null) {
+    return nativeMarkdown
+  }
   let out = html
     .replace(/<script\b[\s\S]*?<\/script>/gi, '')
     .replace(/<style\b[\s\S]*?<\/style>/gi, '')
@@ -369,7 +393,12 @@ export async function exportLocalSourceZip(
 
     const num = String(i + 1).padStart(3, '0')
     const chFile = `chapters/${num}-${sanitizeFilename(page.title, page.id)}.md`
-    const frontmatter = `---\ntitle: "${page.title.replace(/"/g, '\\"')}"\nsource_id: "${sourceId}"\npage_id: "${page.id}"\n---\n\n`
+    const rawKind = String(source.kind || '').replace(/[\r\n]+/g, ' ').trim()
+    const kindLine =
+      rawKind && rawKind.toLowerCase() !== 'file'
+        ? `source_kind: "${rawKind.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`
+        : ''
+    const frontmatter = `---\ntitle: "${page.title.replace(/"/g, '\\"')}"\nsource_id: "${sourceId}"\npage_id: "${page.id}"\n${kindLine}---\n\n`
     const fullMd = frontmatter + appendNotesSection(bodyMd, pageNote, notes) + '\n'
     zipFiles[chFile] = strToU8(fullMd)
     tocLines.push(`- [${page.title}](${encodeURI(chFile)})`)
@@ -458,6 +487,10 @@ export async function exportLocalBackup(
   }))
   const importedPages = await db.query('SELECT * FROM imported_pages')
   const chapterEdits = await db.query('SELECT * FROM chapter_edits')
+  const chapterEditHistory = await db.query(
+    'SELECT source_id, page_id, title, body, origin, revision, char_count, created_at FROM chapter_edit_history ORDER BY id ASC',
+  ).catch(() => [])
+  const media = await db.query('SELECT * FROM media').catch(() => [])
   const readingStates = await db.query('SELECT * FROM reading_states')
   const notes = await db.query('SELECT * FROM notes')
   const vocabulary = await db.query('SELECT * FROM vocabulary')
@@ -472,6 +505,8 @@ export async function exportLocalBackup(
     chapterSubtitles: await db.query('SELECT * FROM chapter_subtitles'),
     importedPages,
     chapterEdits,
+    chapterEditHistory,
+    media,
     chapterOrders: await db.query("SELECT substr(key,15) AS source_id, CAST(value AS INTEGER) AS descending FROM app_meta WHERE key GLOB 'chapter-order:*'"),
     readingStates,
     notes,

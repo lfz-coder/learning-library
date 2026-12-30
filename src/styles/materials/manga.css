@@ -1,0 +1,812 @@
+/* ============================================================================
+   Material Skin: MANGA (漫格轻漫 · Clean Editorial Halftone · 治愈轻漫 / 清透轻漫 / 漫格杂志 / 午夜轻漫)
+   Pure CSS, zero Canvas, zero JS listeners — driven by `<html data-material="manga">`.
+   - Ultra-clean 1px delicate ink hairlines (no heavy 1.5px outlines, no double inner borders)
+   - Fine pure-CSS screentone halftone dot texture on chrome & editorial strips, 100% pure paper prose
+   - Manga personality shines in interactions: crisp ink-frame reveal, subtle halftone wash,
+     refined ink-stamp hover nudge & snappy stamp press
+   ============================================================================ */
+
+/* Theme picker preview tile — clean editorial panel with subtle halftone */
+.koma-theme-preview.is-style-koma,
+.koma-theme-preview.is-style-manga {
+  position: relative;
+  border-radius: 8px;
+  border-width: 1px;
+  background-image: radial-gradient(rgba(58, 50, 44, 0.08) 1px, transparent 1px);
+  background-size: 8px 8px;
+  box-shadow: 0 3px 10px rgba(58, 50, 44, 0.08);
+}
+
+/* ============================================================================
+   Material Tokens — Manga Family (koma-paper / koma-sky / koma-grid / koma-night)
+   ============================================================================ */
+
+:root[data-material="manga"] {
+  --radius-card: 10px;
+  --radius-control: 8px;
+  --radius-sheet: 14px;
+  --manga-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --manga-line: color-mix(in srgb, var(--koma-ink-line) 18%, transparent);
+  --manga-line-strong: color-mix(in srgb, var(--koma-ink-line) 34%, transparent);
+  --manga-line-hover: color-mix(in srgb, var(--koma-ink-line) 54%, transparent);
+  --manga-panel-fill: var(--bg-elevated);
+  --manga-well-fill: color-mix(in srgb, var(--surface) 76%, var(--bg));
+  --manga-strip-fill: color-mix(in srgb, var(--koma-accent-warm) 30%, var(--surface));
+  --manga-hover-fill: color-mix(in srgb, var(--koma-accent-warm) 42%, var(--bg-elevated));
+  --manga-active-fill: color-mix(in srgb, var(--koma-accent-primary) 16%, var(--bg-elevated));
+  --manga-code-mat: var(--code-bg);
+  --manga-row-alt: color-mix(in srgb, var(--koma-accent-warm) 14%, transparent);
+  --manga-row-hover: color-mix(in srgb, var(--koma-accent-primary) 11%, transparent);
+
+  --manga-halftone-dense: radial-gradient(color-mix(in srgb, var(--koma-ink-line) 10%, transparent) 1px, transparent 1px);
+  --manga-halftone-dense-size: 7px 7px;
+
+  /* Clean soft resting elevation */
+  --manga-rest-lg: 0 12px 30px color-mix(in srgb, var(--koma-ink-line) 12%, transparent), 0 2px 8px color-mix(in srgb, var(--koma-ink-line) 6%, transparent);
+  --manga-rest-md: 0 4px 14px color-mix(in srgb, var(--koma-ink-line) 8%, transparent);
+  --manga-rest-sm: 0 1px 3px color-mix(in srgb, var(--koma-ink-line) 6%, transparent);
+
+  /* Editorial ink-stamp feedback — reserved for hover & active interactions */
+  --manga-hover-shadow: 0 4px 12px color-mix(in srgb, var(--koma-ink-line) 10%, transparent), 2.5px 2.5px 0 color-mix(in srgb, var(--koma-ink-line) 24%, transparent);
+  --manga-hover-shadow-sm: 0 2px 8px color-mix(in srgb, var(--koma-ink-line) 8%, transparent), 2px 2px 0 color-mix(in srgb, var(--koma-ink-line) 20%, transparent);
+  --manga-press-shadow: 0 1px 2px color-mix(in srgb, var(--koma-ink-line) 10%, transparent);
+  --manga-focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+:root[data-theme="koma-night"] {
+  --manga-line: rgba(235, 224, 210, 0.12);
+  --manga-line-strong: rgba(235, 224, 210, 0.24);
+  --manga-line-hover: rgba(235, 224, 210, 0.42);
+  --manga-well-fill: #201c19;
+  --manga-strip-fill: rgba(230, 163, 137, 0.10);
+  --manga-hover-fill: rgba(149, 181, 148, 0.13);
+  --manga-active-fill: rgba(149, 181, 148, 0.18);
+  --manga-row-alt: rgba(235, 224, 210, 0.03);
+  --manga-row-hover: rgba(149, 181, 148, 0.10);
+  --manga-halftone-dense: radial-gradient(rgba(235, 224, 210, 0.08) 1px, transparent 1px);
+
+  --manga-rest-lg: 0 16px 36px rgba(0, 0, 0, 0.46), 0 3px 10px rgba(0, 0, 0, 0.28);
+  --manga-rest-md: 0 6px 16px rgba(0, 0, 0, 0.30);
+  --manga-rest-sm: 0 1px 4px rgba(0, 0, 0, 0.22);
+
+  --manga-hover-shadow: 0 6px 16px rgba(0, 0, 0, 0.34), 2.5px 2.5px 0 rgba(149, 181, 148, 0.26);
+  --manga-hover-shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.26), 2px 2px 0 rgba(149, 181, 148, 0.22);
+  --manga-press-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+}
+
+/* ============================================================================
+   1. App Shell Chrome — Subtle Screentone Paper & Hairline Dividers
+   ============================================================================ */
+
+:root[data-material="manga"] .reading-app {
+  background-color: var(--bg);
+  background-image: var(--koma-halftone-pattern), var(--koma-bg-gradient);
+  background-size: var(--koma-halftone-size), 100% 100%;
+}
+
+:root[data-material="manga"] .app-bar {
+  background-color: color-mix(in srgb, var(--bg) 95%, transparent);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border-bottom: 1px solid var(--manga-line);
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .catalog-rail,
+:root[data-material="manga"] .companion-rail {
+  background-color: var(--bg);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border-color: var(--manga-line);
+}
+
+/* Keep the reading prose canvas 100% pure paper with zero halftone noise */
+:root[data-material="manga"] .center-stage,
+:root[data-material="manga"] .reading-main,
+:root[data-material="manga"] .reader,
+:root[data-material="manga"] .snapshot,
+:root[data-material="manga"] .editable-body {
+  background-image: none;
+}
+
+:root[data-material="manga"] .center-stage,
+:root[data-material="manga"] .reading-main {
+  background-color: var(--bg);
+}
+
+:root[data-material="manga"] .mobile-bottom-nav {
+  background-color: var(--manga-panel-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border: 1px solid var(--manga-line);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.08);
+}
+
+/* ============================================================================
+   2. Modals, Drawers, Popovers & Floating Sheets — Clean Editorial Panels
+   ============================================================================ */
+
+:root[data-material="manga"] .settings-panel,
+:root[data-material="manga"] .export-panel,
+:root[data-material="manga"] .app-select-menu,
+:root[data-material="manga"] .app-select-sheet,
+:root[data-material="manga"] .cmdk-dialog,
+:root[data-material="manga"] dialog.library-dialog .dialog-shell,
+:root[data-material="manga"] dialog.review-dialog .dialog-shell,
+:root[data-material="manga"] dialog.chapter-history-dialog .dialog-shell,
+:root[data-material="manga"] .floating-sheet-card,
+:root[data-material="manga"] .sticky-sheet-shell,
+:root[data-material="manga"] .selection-toolbar,
+:root[data-material="manga"] .annotation-popover,
+:root[data-material="manga"] .koma-drawer-content {
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line-strong);
+  border-radius: 12px;
+  box-shadow: var(--manga-rest-lg);
+}
+
+/* ============================================================================
+   3. Cards & Theme Category Accordions — Clean Single-Hairline Editorial Cards
+   ============================================================================ */
+
+:root[data-material="manga"] .companion-card,
+:root[data-material="manga"] .annotation-item,
+:root[data-material="manga"] .note-card,
+:root[data-material="manga"] .review-card,
+:root[data-material="manga"] .storage-card,
+:root[data-material="manga"] .mcp-card,
+:root[data-material="manga"] .source-card,
+:root[data-material="manga"] .theme-cat.is-open {
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line);
+  border-radius: 10px;
+  box-shadow: var(--manga-rest-sm);
+}
+
+:root[data-material="manga"] .theme-cat:not(.is-open) {
+  background-color: color-mix(in srgb, var(--manga-panel-fill) 86%, var(--bg));
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border: 1px solid var(--manga-line);
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .theme-cat .theme-cat-header {
+  border-radius: 8px;
+  background-color: transparent;
+  background-image: none;
+  transition: background-color 140ms ease;
+}
+
+:root[data-material="manga"] .theme-cat .theme-cat-header:is(
+  :hover,
+  :focus-visible,
+  [aria-expanded="true"]
+):not(:disabled) {
+  background-color: var(--manga-strip-fill);
+  background-image: var(--manga-halftone-dense);
+  background-size: var(--manga-halftone-dense-size);
+  border-color: transparent;
+}
+
+:root[data-material="manga"] .theme-cat .theme-cat-header:is(
+  :active,
+  [data-touch-pressed]
+):not(:disabled) {
+  background-color: var(--manga-active-fill);
+  background-image: var(--manga-halftone-dense);
+  background-size: var(--manga-halftone-dense-size);
+}
+
+/* ============================================================================
+   4. Buttons, Pills, Navigation Items & Theme Cards — Clean Rest, Ink Action
+   ============================================================================ */
+
+:root[data-material="manga"] .btn-primary,
+:root[data-material="manga"] .chapter-pill-btn,
+:root[data-material="manga"] .rich-drawio-edit-btn {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: var(--manga-rest-sm);
+}
+
+:root[data-material="manga"] :is(.btn-primary, .chapter-pill-btn, .rich-drawio-edit-btn):is(
+  :hover,
+  :focus-visible
+):not(:disabled) {
+  background-color: var(--accent-hover, var(--accent));
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+
+:root[data-material="manga"] .app-bar .top-btn,
+:root[data-material="manga"] .top-search-pill,
+:root[data-material="manga"] .rail-footer-btn,
+:root[data-material="manga"] .chapter-pager button,
+:root[data-material="manga"] .settings-pill,
+:root[data-material="manga"] .rail-filter-pill,
+:root[data-material="manga"] .btn-ghost,
+:root[data-material="manga"] .btn-icon,
+:root[data-material="manga"] .settings-sound-preview-btn {
+  border-radius: 8px;
+}
+
+:root[data-material="manga"] .app-bar .top-btn.active,
+:root[data-material="manga"] .app-bar .top-btn-accent,
+:root[data-material="manga"] .top-search-pill,
+:root[data-material="manga"] .rail-footer-btn,
+:root[data-material="manga"] .chapter-pager button,
+:root[data-material="manga"] .pager-card,
+:root[data-material="manga"] .settings-pill,
+:root[data-material="manga"] .rail-filter-pill,
+:root[data-material="manga"] .settings-sound-preview-btn,
+:root[data-material="manga"] .koma-theme-card,
+:root[data-material="manga"] .theme-card {
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line);
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .tree-row {
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+/* Active chapter / TOC — clean single accent indicator without double border clash */
+:root[data-material="manga"] .tree-row.active,
+:root[data-material="manga"] .tree-row.selected {
+  background-color: var(--manga-active-fill);
+  background-image: none;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--manga-line));
+  box-shadow: none;
+  color: var(--accent);
+}
+
+:root[data-material="manga"] .tree-row:hover:not(:disabled):not(.active):not(.selected) {
+  background-color: color-mix(in srgb, var(--koma-accent-primary) 13%, transparent);
+  background-image: none;
+  border-color: color-mix(in srgb, var(--koma-ink-line) 15%, transparent);
+  box-shadow: none;
+  color: var(--ink-strong);
+}
+
+:root[data-material="manga"] .toc-item.active,
+:root[data-material="manga"] .companion-tab.active {
+  background-color: var(--manga-active-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border: 1px solid var(--manga-line-strong);
+  border-left: 3px solid var(--koma-accent-secondary, var(--accent));
+  box-shadow: none;
+  color: var(--ink-strong);
+}
+
+:root[data-material="manga"] .koma-theme-card.active,
+:root[data-material="manga"] .theme-card.active {
+  background-color: var(--manga-active-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border: 1px solid var(--manga-line-hover);
+  box-shadow: var(--manga-hover-shadow-sm);
+}
+
+:root[data-material="manga"] .pager-card,
+:root[data-material="manga"] .koma-theme-card,
+:root[data-material="manga"] .theme-card {
+  border-radius: 10px;
+}
+
+/* Interactive hover — editorial ink & halftone reveal */
+:root[data-material="manga"] :is(
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .btn-ghost,
+  .btn-icon,
+  .toc-item,
+  .companion-tab,
+  .source-option,
+  .app-select-option,
+  .app-select-sheet-option,
+  .segmented button,
+  .framework-pill,
+  .rail-filter-pill,
+  .settings-pill
+):hover:not(:disabled):not(.active):not(.selected) {
+  background-color: var(--manga-hover-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border-color: var(--manga-line-hover);
+  box-shadow: var(--manga-hover-shadow-sm);
+}
+
+:root[data-material="manga"] .app-bar .top-btn-accent:hover:not(:disabled),
+:root[data-material="manga"] .rich-drawio-tab.is-active {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid transparent;
+  box-shadow: var(--manga-hover-shadow-sm);
+}
+
+:root[data-material="manga"] .settings-pill.active,
+:root[data-material="manga"] .rail-filter-pill.active,
+:root[data-material="manga"] .rich-drawio-btn.is-active {
+  background-color: var(--manga-active-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border-color: var(--manga-line-hover);
+}
+
+/* Clean tinted editorial tags & badges */
+:root[data-material="manga"] .settings-badge,
+:root[data-material="manga"] .sound-pack-pill,
+:root[data-material="manga"] .status-pill,
+:root[data-material="manga"] .tag-pill,
+:root[data-material="manga"] .sticky-sheet-badge,
+:root[data-material="manga"] .rich-drawio-badge {
+  border-radius: 6px;
+  background-color: var(--manga-strip-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+/* ============================================================================
+   5. Inputs, Selects, Segmented Tracks & Switches — Single-Layer Clean Controls
+   ============================================================================ */
+
+:root[data-material="manga"] .search-box,
+:root[data-material="manga"] .app-select-trigger,
+:root[data-material="manga"] .segmented,
+:root[data-material="manga"] .companion-tabs {
+  border-radius: 9px;
+  background-color: var(--manga-well-fill);
+  border: 1px solid var(--manga-line);
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .search-box:hover,
+:root[data-material="manga"] .app-select-trigger:hover:not(:disabled) {
+  border-color: var(--manga-line-strong);
+  background-color: var(--manga-panel-fill);
+}
+
+:root[data-material="manga"] .search-box:focus-within,
+:root[data-material="manga"] .app-select-trigger:focus-visible {
+  background-color: var(--manga-panel-fill);
+  border-color: var(--accent);
+  box-shadow: var(--manga-focus-ring);
+}
+
+:root[data-material="manga"] .segmented button.active {
+  border-radius: 7px;
+  background-color: var(--manga-panel-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  border: 1px solid var(--manga-line);
+  box-shadow: var(--manga-rest-sm);
+}
+
+:root[data-material="manga"] .koma-switch.settings-switch {
+  border-radius: 999px;
+  border: 1px solid var(--manga-line-strong);
+  box-shadow: none;
+}
+
+/* ============================================================================
+   6. Article Rich-Text Container Blocks — Clean Editorial Halftone Frames
+   ============================================================================ */
+
+/* 6A. Code Blocks */
+:root[data-material="manga"] .snapshot .code-copy-outer-scaffold {
+  padding: 36px 7px 7px;
+  border-radius: 10px;
+  background-color: var(--manga-strip-fill);
+  background-image: var(--manga-halftone-dense);
+  background-size: var(--manga-halftone-dense-size);
+  border: 1px solid var(--manga-line);
+  box-shadow: var(--manga-rest-sm);
+}
+
+:root[data-material="manga"] .snapshot .code-copy-outer-scaffold[data-lang]::before {
+  left: 14px;
+  top: 10px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line);
+  color: var(--ink-strong);
+  opacity: 1;
+}
+
+:root[data-material="manga"] .snapshot .code-copy-outer-scaffold pre {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 7px;
+  border: 1px solid var(--manga-line);
+  border-left: 3px solid var(--koma-accent-secondary, var(--accent));
+  background-color: var(--manga-code-mat);
+  background-image: none;
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .snapshot pre:not(.code-copy-outer-scaffold pre):not(.cell-output pre),
+:root[data-material="manga"] .editable-body pre {
+  border-radius: 10px;
+  border: 1px solid var(--manga-line);
+  border-left: 3.5px solid var(--koma-accent-secondary, var(--accent));
+  background-color: var(--manga-code-mat);
+  background-image: none;
+  box-shadow: var(--manga-rest-sm);
+}
+
+:root[data-material="manga"] .snapshot pre[data-lang]:not(.code-copy-outer-scaffold pre) {
+  padding-top: 42px;
+  background-image:
+    linear-gradient(180deg, transparent 0 34px, var(--manga-line) 34px 35px, var(--manga-code-mat) 35px 100%),
+    var(--manga-halftone-dense);
+  background-size: 100% 100%, var(--manga-halftone-dense-size);
+  background-repeat: no-repeat, repeat-x;
+}
+
+:root[data-material="manga"] .snapshot .code-copy-button {
+  top: 7px;
+  right: 10px;
+  border-radius: 6px;
+  padding: 3px 10px;
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line);
+  color: var(--ink-strong);
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .snapshot .cell-output {
+  border-radius: 8px;
+  border: 1px dashed var(--manga-line-strong);
+  background-color: var(--manga-code-mat);
+}
+
+/* 6B. Figures, Draw.io & Mermaid Cards — Clean Halftone Showcase Frame */
+:root[data-material="manga"] .snapshot figure:not(.rich-drawio),
+:root[data-material="manga"] .editable-body figure:not(.rich-drawio),
+:root[data-material="manga"] figure.rich-drawio,
+:root[data-material="manga"] .snapshot .rich-mermaid,
+:root[data-material="manga"] .editable-body .rich-mermaid-editor {
+  border-radius: 10px;
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line);
+  box-shadow: var(--manga-rest-sm);
+}
+
+:root[data-material="manga"] .snapshot figure:not(.rich-drawio),
+:root[data-material="manga"] .editable-body figure:not(.rich-drawio) {
+  padding: 14px;
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+}
+
+:root[data-material="manga"] .snapshot figure:not(.rich-drawio) img,
+:root[data-material="manga"] .editable-body figure:not(.rich-drawio) img {
+  border-radius: 6px;
+  border: none;
+  background-color: var(--bg-elevated);
+}
+
+:root[data-material="manga"] .rich-drawio-toolbar {
+  background-color: var(--manga-strip-fill);
+  background-image: var(--manga-halftone-dense);
+  background-size: var(--manga-halftone-dense-size);
+  border-bottom: 1px solid var(--manga-line);
+}
+
+:root[data-material="manga"] .rich-drawio-actions {
+  border-radius: 7px;
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line);
+}
+
+:root[data-material="manga"] .rich-drawio-btn {
+  border-radius: 6px;
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line);
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .rich-drawio-canvas,
+:root[data-material="manga"] .snapshot .rich-mermaid-canvas,
+:root[data-material="manga"] .editable-body .rich-mermaid-canvas {
+  background-color: var(--bg-elevated);
+  background-image: none;
+}
+
+:root[data-material="manga"] .snapshot .rich-mermaid,
+:root[data-material="manga"] .editable-body .rich-mermaid-editor {
+  padding: 12px;
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+}
+
+:root[data-material="manga"] .snapshot .rich-mermaid-canvas,
+:root[data-material="manga"] .editable-body .rich-mermaid-canvas {
+  padding: 14px;
+  border-radius: 7px;
+  border: 1px solid var(--manga-line);
+}
+
+/* 6C. Tables — Clean Editorial Grid & Halftone Header */
+:root[data-material="manga"] .snapshot .snapshot-table-scroll,
+:root[data-material="manga"] .snapshot > table {
+  border-radius: 10px;
+  border: 1px solid var(--manga-line);
+  background-color: var(--manga-panel-fill);
+  box-shadow: var(--manga-rest-sm);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+:root[data-material="manga"] .snapshot thead th,
+:root[data-material="manga"] .snapshot th {
+  background-color: var(--manga-strip-fill);
+  background-image: var(--manga-halftone-dense);
+  background-size: var(--manga-halftone-dense-size);
+  border-bottom: 1px solid var(--manga-line-strong);
+  color: var(--ink-strong);
+}
+
+:root[data-material="manga"] .snapshot tbody tr:nth-child(even) {
+  background-color: var(--manga-row-alt);
+}
+
+:root[data-material="manga"] .snapshot tbody tr:hover {
+  background-color: var(--manga-row-hover);
+}
+
+:root[data-material="manga"] .snapshot .snapshot-table-reset-btn {
+  border-radius: 6px;
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line);
+  box-shadow: none;
+}
+
+/* 6D. Blockquotes, Callouts, Details & Framework Tabs — Clean Narration Boxes */
+:root[data-material="manga"] .snapshot blockquote,
+:root[data-material="manga"] .editable-body blockquote,
+:root[data-material="manga"] .snapshot .callout,
+:root[data-material="manga"] .snapshot .admonition {
+  padding: 14px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--manga-line);
+  border-left: 3.5px solid var(--koma-accent-primary, var(--accent));
+  background-color: var(--manga-panel-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  box-shadow: none;
+  color: var(--ink);
+}
+
+:root[data-material="manga"] .snapshot .callout-warning,
+:root[data-material="manga"] .snapshot .admonition.warning {
+  border-left-color: var(--warn);
+  background-color: color-mix(in srgb, var(--warn-soft) 65%, var(--manga-panel-fill));
+}
+
+:root[data-material="manga"] .snapshot .callout-important,
+:root[data-material="manga"] .snapshot .admonition.danger {
+  border-left-color: var(--danger);
+  background-color: color-mix(in srgb, var(--danger-soft) 65%, var(--manga-panel-fill));
+}
+
+:root[data-material="manga"] .snapshot details.rich-details,
+:root[data-material="manga"] .editable-body .rich-details {
+  border-radius: 10px;
+  border: 1px solid var(--manga-line);
+  background-color: var(--manga-panel-fill);
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .snapshot details.rich-details > summary {
+  padding: 11px 15px;
+  background-color: var(--manga-strip-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  transition: background-color 140ms ease;
+}
+
+:root[data-material="manga"] .snapshot details.rich-details > summary:is(:hover, :focus-visible) {
+  background-color: var(--manga-hover-fill);
+  background-image: var(--manga-halftone-dense);
+  background-size: var(--manga-halftone-dense-size);
+}
+
+:root[data-material="manga"] .snapshot details.rich-details > .rich-details-body {
+  background-color: var(--manga-panel-fill);
+  background-image: none;
+  border-top: 1px solid var(--manga-line);
+}
+
+:root[data-material="manga"] .framework-bar,
+:root[data-material="manga"] .snapshot .panel-tabset:not(.framework-seamless) {
+  border-radius: 10px;
+  border: 1px solid var(--manga-line);
+  background-color: var(--manga-panel-fill);
+  background-image: var(--koma-halftone-pattern);
+  background-size: var(--koma-halftone-size);
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .snapshot .panel-tabset:not(.framework-seamless) .tab-content {
+  background-color: var(--manga-panel-fill);
+  background-image: none;
+}
+
+/* ============================================================================
+   7. Pure-CSS Editorial Ink Nudge & Crisp Stamp Press
+   ============================================================================ */
+
+:root[data-material="manga"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .companion-card,
+  .annotation-item,
+  .note-card,
+  .tree-row,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+) {
+  transition:
+    transform 150ms var(--manga-ease),
+    box-shadow 150ms ease,
+    border-color 150ms ease,
+    background-color 140ms ease;
+}
+
+@media (hover: hover) {
+  :root[data-material="manga"] :where(
+    .btn-primary,
+    .chapter-pill-btn,
+    .chapter-pager button,
+    .pager-card,
+    .koma-theme-card,
+    .theme-card,
+    .source-card,
+    .companion-card,
+    .annotation-item,
+    .note-card,
+    .rail-footer-btn,
+    .settings-sound-preview-btn,
+    .snapshot .code-copy-button,
+    .rich-drawio-btn,
+    .rich-drawio-edit-btn
+  ):hover:not(:disabled):not(:active) {
+    transform: translate(-1px, -1.5px);
+    border-color: var(--manga-line-hover);
+    box-shadow: var(--manga-hover-shadow);
+  }
+}
+
+:root[data-material="manga"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .tree-row,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+):is(:active, [data-touch-pressed]):not(:disabled) {
+  transform: translate(1px, 1px) scale(0.985);
+  box-shadow: var(--manga-press-shadow);
+}
+
+/* ============================================================================
+   8. Mobile Responsive & Reduced Motion
+   ============================================================================ */
+
+@media (max-width: 768px) {
+  :root[data-material="manga"] .koma-drawer-content {
+    border-radius: 16px 16px 0 0;
+  }
+
+  :root[data-material="manga"] .snapshot .code-copy-outer-scaffold {
+    padding: 34px 5px 5px;
+  }
+
+  :root[data-material="manga"] .mobile-bottom-nav button {
+    border-radius: 8px;
+    border: 1px solid transparent;
+  }
+
+  :root[data-material="manga"] .mobile-bottom-nav button.active {
+    background-color: var(--manga-active-fill);
+    background-image: var(--koma-halftone-pattern);
+    background-size: var(--koma-halftone-size);
+    border: 1px solid var(--manga-line-strong);
+    box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-material="manga"] * {
+    transition-duration: 0.01ms !important;
+  }
+
+  :root[data-material="manga"] *:hover,
+  :root[data-material="manga"] *:active,
+  :root[data-material="manga"] *[data-touch-pressed] {
+    transform: none !important;
+  }
+}
+
+/* ============================================================================
+   9. Progress Bars, Magnetic Track, Weighted Segments & Quick Stage Pill
+   ============================================================================ */
+
+:root[data-material="manga"] {
+  --progress-track-bg: var(--manga-well-fill);
+  --progress-track-border: var(--manga-line);
+  --progress-track-shadow: none;
+  --progress-thumb-bg: var(--manga-panel-fill);
+  --progress-thumb-border: var(--manga-line-strong);
+}
+
+:root[data-material="manga"] .progress-bar-track,
+:root[data-material="manga"] .weighted-seg-bar {
+  border-width: 1px;
+  border-color: var(--manga-line);
+}
+
+:root[data-material="manga"] .stage-pills {
+  border-radius: 9px;
+  border: 1px solid var(--manga-line);
+  box-shadow: none;
+}
+
+:root[data-material="manga"] .stage-pills.has-mag-indicator > .mag-active-pill {
+  border-radius: 6px;
+  background-color: var(--manga-active-fill);
+  box-shadow: inset 0 0 0 1px var(--manga-line-strong);
+}
+
+:root[data-material="manga"] .weighted-seg-popover,
+:root[data-material="manga"] .progress-pct-popover,
+:root[data-material="manga"] .reading-stage-pill,
+:root[data-material="manga"] .reading-stage-popover {
+  background-color: var(--manga-panel-fill);
+  border: 1px solid var(--manga-line-strong);
+  box-shadow: var(--manga-rest-md);
+}

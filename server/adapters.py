@@ -10,6 +10,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 from bs4 import Tag
 
 from .access_rules import is_session_action
+from .article_assets import is_placeholder_src, promote_lazy_image_attrs
 from .page_content import (
     PageAccessError, PageDocument, first_article_node, has_body, is_visible, validate_article,
 )
@@ -171,6 +172,7 @@ class SiteAdapter:
 
     name = "generic"
     asset_hosts: frozenset[str] = frozenset()
+    allow_cross_origin_images: bool = True
     # Telemetry requests can outlive the article. Only exclude known non-content origins.
     background_hosts: frozenset[str] = frozenset()
     snapshot_version = 0
@@ -257,10 +259,7 @@ class SiteAdapter:
                 else:
                     node.decompose()
             elif node.name in {"img", "source"}:
-                for attribute in ("src", "srcset"):
-                    if node.get("data-" + attribute):
-                        node[attribute] = node["data-" + attribute]
-                node.attrs.pop("loading", None)
+                promote_lazy_image_attrs(node)
             elif "tabbed-set" in classes:
                 has_tabs = True
         if has_tabs:
@@ -558,6 +557,173 @@ class MkDocsAdapter(GenericHtmlAdapter):
         return self._prepare_article(soup, root)
 
 
+class WeChatAdapter(SiteAdapter):
+    """Dedicated adapter for WeChat Official Account articles (mp.weixin.qq.com)."""
+
+    name = "wechat"
+    capture_article_only = False
+    allow_cross_origin_images = True
+    asset_hosts = frozenset({"mmbiz.qpic.cn", "mmbiz.qlogo.cn", "res.wx.qq.com", "wx.qlogo.cn"})
+    background_hosts = frozenset({"mp.weixin.qq.com"})
+
+    _NOISE_SELECTORS = (
+        "#js_pc_qr_code",
+        ".qr_code_pc",
+        ".qr_code_pc_outer",
+        "#js_toobar3",
+        ".rich_media_tool",
+        "#js_tags",
+        "#content_bottom_area",
+        ".reward_area",
+        ".like_area",
+        ".related_article",
+        "#js_article_bottom_bar",
+        ".wx_follow_context",
+        "mpprofile",
+        "mp-common-profile",
+        ".mp_profile_iframe_wrp",
+        "#js_preview_reward_author",
+        ".original_area_primary",
+        ".weui-dialog",
+        ".js_share_source",
+    )
+    _TRAILING_NOISE_RE = re.compile(
+        r"(?:长按(?:识别)?二维码|扫码关注|微信扫一扫|往期推荐|往期回顾|往期精彩|阅读原文|点个?在看|点赞在看|关注公众号|欢迎关注|点击上方蓝字)",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def supports(cls, url: str) -> bool:
+        parsed = urlparse(url or "")
+        return parsed.scheme in {"http", "https"} and (parsed.hostname or "").lower() == "mp.weixin.qq.com"
+
+    def allows_page(self, homepage: str, url: str) -> bool:
+        return self.supports(homepage) and self.supports(url)
+
+    def ready_selector(self, url: str) -> str:
+        return "#js_content, .rich_media_content, #js_image_desc, .share_notice"
+
+    @staticmethod
+    def _extract_title(document: PageDocument) -> str:
+        soup = document.soup
+        node = soup.select_one("#activity-name, .rich_media_title")
+        if node:
+            text = node.get_text(" ", strip=True)
+            if text:
+                return text
+        og = soup.select_one('meta[property="og:title"]')
+        if og and str(og.get("content") or "").strip():
+            return str(og["content"]).strip()
+        heading = soup.select_one("h1")
+        if heading and heading.get_text(" ", strip=True):
+            return heading.get_text(" ", strip=True)
+        if soup.title and soup.title.get_text(" ", strip=True):
+            return soup.title.get_text(" ", strip=True)
+        return document.url
+
+    def _discover(self, document: PageDocument) -> list[DiscoveredPage]:
+        title = self._extract_title(document)
+        return [DiscoveredPage(title, document.url, None, "article", 0)]
+
+    def article_node(self, document: PageDocument) -> Tag:
+        soup = document.soup
+        root = soup.select_one("#js_content, .rich_media_content")
+        if root is None or (not root.get_text(" ", strip=True) and not root.find("img")):
+            # Support WeChat image-post / "小绿书" articles (#js_image_desc / .share_notice / swiper images)
+            desc = soup.select_one("#js_image_desc, .share_notice")
+            swiper_imgs = soup.select(
+                ".swiper_item_img img, .wx_img_swiper img, #img_list img, .share_media_swiper img, #page-content img[data-src]"
+            )
+            if desc is not None or swiper_imgs:
+                container = soup.new_tag("div", attrs={"id": "js_content", "class": ["rich_media_content"]})
+                if desc is not None:
+                    container.append(desc.extract())
+                seen_img_urls: set[str] = set()
+                for img in swiper_imgs:
+                    src = ""
+                    for attr in ("data-src", "data-original", "data-actualsrc", "src"):
+                        val = str(img.get(attr) or "").strip()
+                        if val and not is_placeholder_src(val):
+                            src = ("https:" + val) if val.startswith("//") else val
+                            break
+                    if src and src not in seen_img_urls:
+                        seen_img_urls.add(src)
+                        p = soup.new_tag("p")
+                        new_img = soup.new_tag("img", src=src)
+                        if img.get("alt"):
+                            new_img["alt"] = img["alt"]
+                        p.append(new_img)
+                        container.append(p)
+                root = container
+        if root is None:
+            raise PageAccessError(f"微信公众号正文未找到（#js_content）：{document.url}")
+
+        # WeChat hides #js_content with inline visibility/opacity before JS runs.
+        if root.has_attr("style"):
+            cleaned_style = re.sub(
+                r"(?:^|;)\s*(?:visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?)(?=\s*(?:;|$))",
+                "",
+                str(root.get("style") or ""),
+                flags=re.IGNORECASE,
+            ).strip("; ")
+            if cleaned_style:
+                root["style"] = cleaned_style
+            else:
+                root.attrs.pop("style", None)
+
+        title = self._extract_title(document)
+        author_node = soup.select_one("#js_name, .rich_media_meta_nickname")
+        author = author_node.get_text(" ", strip=True) if author_node else ""
+
+        # Remove explicit QR code, reward, toolbar, and recommendation noise widgets.
+        for sel in self._NOISE_SELECTORS:
+            for noise in root.select(sel):
+                noise.decompose()
+
+        # Trim trailing QR-code / follow / recommendation promo blocks at the tail of the article.
+        direct_children = [c for c in list(root.contents) if isinstance(c, Tag)]
+        for child in reversed(direct_children[-6:]):
+            text = child.get_text(" ", strip=True)
+            if not text and not child.find("img"):
+                child.decompose()
+                continue
+            if len(text) <= 180 and self._TRAILING_NOISE_RE.search(text):
+                child.decompose()
+                continue
+            # Stop trimming once we hit substantive article body content.
+            if len(text) > 80:
+                break
+
+        # Convert WeChat lazy-loaded images (data-src / data-original / data-actualsrc) to src.
+        for img in root.find_all("img"):
+            chosen = ""
+            for attr in ("data-src", "data-original", "data-actualsrc", "src"):
+                val = str(img.get(attr) or "").strip()
+                if val and not is_placeholder_src(val):
+                    chosen = val
+                    break
+            if chosen:
+                if chosen.startswith("//"):
+                    chosen = "https:" + chosen
+                img["src"] = chosen
+            for lazy in ("data-src", "data-original", "data-actualsrc"):
+                img.attrs.pop(lazy, None)
+
+        # Prepend title & official account metadata when not already present in #js_content.
+        insert_pos = 0
+        if title and title != document.url and not root.find("h1"):
+            h1 = soup.new_tag("h1")
+            h1.string = title
+            root.insert(insert_pos, h1)
+            insert_pos += 1
+        if author:
+            meta_p = soup.new_tag("p", attrs={"class": ["wechat-article-author"]})
+            meta_p.string = f"公众号：{author}"
+            root.insert(insert_pos, meta_p)
+
+        return self._prepare_article(soup, root, page_url=document.url)
+
+
 def detect_layout(adapter: SiteAdapter, document: PageDocument, preferred: str) -> SiteAdapter:
     if preferred == "auto" and type(adapter) is GenericHtmlAdapter:
         if document.soup.select_one("nav.md-nav, .md-sidebar"):
@@ -574,6 +740,8 @@ def adapter_for(homepage: str, pattern: str = "", preferred: str = "auto") -> Si
     # Crawler dispatches media before HTML discovery. Preview still needs a page adapter.
     if preferred in ("generic", "generic-html", "media"):
         return GenericHtmlAdapter()
+    if preferred == "wechat" or (preferred in ("", "auto") and WeChatAdapter.supports(homepage)):
+        return WeChatAdapter()
     if preferred == "csdn" or (preferred in ("", "auto") and CsdnAdapter.supports(homepage)):
         return CsdnAdapter()
     plugin_dir = os.getenv("LEARNING_ADAPTER_DIR", "")

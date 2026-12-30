@@ -1001,7 +1001,10 @@ class StreamDownloadRetryAndEpisodeValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "video.mp4"
             cancel = threading.Event()
-            with mock.patch("server.video_import._build_opener", return_value=FakeOpener()):
+            with (
+                mock.patch("server.video_import.validate_url", return_value=("https://mock.bili/video.m4s", ["93.184.216.34"])),
+                mock.patch("server.video_import._build_opener", return_value=FakeOpener()),
+            ):
                 written = _stream_download(
                     "https://mock.bili/video.m4s",
                     dest,
@@ -1034,7 +1037,10 @@ class StreamDownloadRetryAndEpisodeValidationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "video.mp4"
-            with mock.patch("server.video_import._build_opener", return_value=FailingOpener()):
+            with (
+                mock.patch("server.video_import.validate_url", return_value=("https://mock.bili/video.m4s", ["93.184.216.34"])),
+                mock.patch("server.video_import._build_opener", return_value=FailingOpener()),
+            ):
                 with self.assertRaises(ImportInterrupted):
                     _stream_download(
                         "https://mock.bili/video.m4s",

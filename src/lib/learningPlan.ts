@@ -138,3 +138,29 @@ export function nearestStageValue(progress: number): number {
   }
   return best
 }
+
+export function applyMagneticSnap(
+  rawPercent: number,
+  magnetRadius = 6,
+): { value: number; snappedStage: number | null } {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(rawPercent) ? rawPercent : 0))
+  for (const stage of PLAN_STAGES) {
+    if (Math.abs(clamped - stage.value) <= magnetRadius) {
+      return { value: stage.value, snappedStage: stage.value }
+    }
+  }
+  return { value: Math.round(clamped), snappedStage: null }
+}
+
+export function stepStageValue(currentProgress: number, direction: -1 | 1): number {
+  const currentStage = nearestStageValue(currentProgress)
+  const idx = PLAN_STAGES.findIndex(s => s.value === currentStage)
+  const safeIdx = idx >= 0 ? idx : 0
+  const nextIdx = Math.max(0, Math.min(PLAN_STAGES.length - 1, safeIdx + direction))
+  return PLAN_STAGES[nextIdx].value
+}
+
+export function stageLabelForValue(progress: number): string {
+  const nearest = nearestStageValue(progress)
+  return PLAN_STAGES.find(s => s.value === nearest)?.label ?? '未读'
+}

@@ -893,3 +893,236 @@ test('shelf groups CRUD, pin/unpin, move to shelf, source switcher grouping & cr
 
   expect(nativeDialogTriggered).toBe(false)
 })
+
+test('source kind dropdown lists 9 canonical kinds, auto-infers from URL/probe with manual lock, and preserves unknown kind', async ({ page }) => {
+  await page.route('**/api/media/inspect', async route => {
+    const body = route.request().postDataJSON() as { url?: string } | null
+    const url = body?.url || ''
+    if (url.includes('bilibili.com/video/BV1multi')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          url,
+          kind: 'video',
+          title: '合集课程示例',
+          platform: 'bilibili',
+          candidates: [],
+          canHostLocally: true,
+          videoProbe: {
+            supported: true,
+            platform: 'bilibili',
+            url,
+            title: '合集课程示例',
+            isMultiPart: true,
+            qualities: [{ qn: 64, label: '720P', shortLabel: '720P', width: 1280, height: 720, access: 'available', accessLabel: '可用', hasAudio: true, recommended: true }],
+            episodes: [
+              { id: 'ep1', index: 1, title: 'P1', duration: 60, url: `${url}?p=1`, isCurrent: true },
+              { id: 'ep2', index: 2, title: 'P2', duration: 60, url: `${url}?p=2` },
+            ],
+          },
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        url,
+        kind: 'article',
+        title: '文章示例',
+        platform: 'web',
+        candidates: [],
+        canHostLocally: false,
+      }),
+    })
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料管理' }).click()
+  const dialog = page.getByRole('dialog', { name: '资料管理' })
+  await expect(dialog).toBeVisible()
+
+  await openNewSourceForm(page)
+  const kindCombo = dialog.getByRole('combobox', { name: '类型' })
+  await expect(kindCombo).toHaveText('笔记')
+
+  // Open dropdown and verify all 9 canonical options
+  await kindCombo.click()
+  const options = page.getByRole('option')
+  await expect(options).toHaveCount(9)
+  for (const label of ['书籍', '课程', '论文', '文档', '文章', '视频', '音频', '笔记', '网站']) {
+    await expect(page.getByRole('option', { name: new RegExp(label) })).toBeVisible()
+  }
+  await page.keyboard.press('Escape')
+
+  // Sync URL inference: CSDN -> 文章, clearing -> 笔记
+  const urlInput = dialog.getByLabel('在线地址')
+  await urlInput.fill('https://blog.csdn.net/demo/category_1.html')
+  await expect(kindCombo).toHaveText('文章')
+  await urlInput.fill('')
+  await expect(kindCombo).toHaveText('笔记')
+
+  // Multi-episode video URL -> sync 视频 then async probe upgrades to 课程
+  await urlInput.fill('https://www.bilibili.com/video/BV1multi')
+  await expect(kindCombo).toHaveText('视频')
+  await expect(kindCombo).toHaveText('课程', { timeout: 5000 })
+
+  // Manual choice locks against subsequent URL edits
+  await kindCombo.click()
+  await page.getByRole('option', { name: /论文/ }).click()
+  await expect(kindCombo).toHaveText('论文')
+  await urlInput.fill('https://blog.csdn.net/demo/category_2.html')
+  await expect(kindCombo).toHaveText('论文')
+
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+
+  // Seed an unknown external kind ('thesis') via backend API and verify editing preserves it
+  const createdResp = await page.request.post('/api/sources', {
+    data: {
+      source: {
+        id: 'ext-thesis-src',
+        name: '外部类型资料',
+        homepage: '',
+        description: '初版',
+        kind: 'thesis',
+        crawlPattern: '',
+        enabled: true,
+      },
+    },
+  })
+  expect(createdResp.ok()).toBe(true)
+
+  await page.reload()
+  await page.getByRole('button', { name: '资料管理' }).click()
+  const thesisCard = dialog.locator('.source-card', { hasText: '外部类型资料' })
+  await expect(thesisCard).toBeVisible()
+  await thesisCard.getByRole('button', { name: '更多操作' }).click()
+  await page.getByRole('menuitem', { name: /编辑资料源/ }).click()
+  await expect(dialog.getByRole('combobox', { name: '类型' })).toHaveText('thesis')
+  await dialog.getByLabel('简介').fill('仅修改简介')
+  await dialog.getByRole('button', { name: '保存资料源', exact: true }).click()
+  await expect(dialog.locator('.source-form')).toBeHidden()
+  await expect(thesisCard.locator('.source-card-desc')).toHaveText('仅修改简介')
+
+  const sourcesResp = await page.request.get('/api/sources')
+  const sourcesJson = (await sourcesResp.json()) as Array<{ id: string; kind: string; description: string }>
+  const savedThesis = sourcesJson.find(s => s.id === 'ext-thesis-src')
+  expect(savedThesis?.kind).toBe('thesis')
+  expect(savedThesis?.description).toBe('仅修改简介')
+
+  // Verify non-blank kind badge for unknown 'thesis' and search matching by Chinese kind name
+  await expect(thesisCard.locator('.kind-tag')).toHaveText('thesis')
+  const paperResp = await page.request.post('/api/sources', {
+    data: {
+      source: {
+        id: 'paper-search-demo',
+        name: 'Transformer 原始论文',
+        homepage: '',
+        description: '注意力机制',
+        kind: 'paper',
+        crawlPattern: '',
+        enabled: true,
+      },
+    },
+  })
+  expect(paperResp.ok()).toBe(true)
+  await page.reload()
+  await page.getByRole('button', { name: '资料管理' }).click()
+  const paperCard = dialog.locator('.source-card', { hasText: 'Transformer 原始论文' })
+  await expect(paperCard.locator('.kind-tag')).toHaveText('论文')
+  await dialog.getByLabel('搜索资料源').fill('论文')
+  await expect(paperCard).toBeVisible()
+  await expect(dialog.locator('.source-card', { hasText: '外部类型资料' })).toHaveCount(0)
+
+  // Verify SourceSwitcher renders kind badge and filters by Chinese kind keyword
+  await dialog.getByRole('button', { name: '返回阅读' }).click()
+  await page.getByRole('button', { name: '切换资料源' }).click()
+  const switcherMenu = page.getByRole('menu', { name: '资料源列表' })
+  await expect(switcherMenu).toBeVisible()
+  await switcherMenu.getByLabel('筛选资料源').fill('论文')
+  const switcherPaper = switcherMenu.getByRole('menuitemradio', { name: /Transformer 原始论文/ })
+  await expect(switcherPaper).toBeVisible()
+  await expect(switcherPaper.locator('.kind-tag')).toHaveText('论文')
+  await expect(switcherMenu.getByRole('menuitemradio', { name: /外部类型资料/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  // Verify mobile AppSelect bottom sheet renders 9 kind options with icons
+  await page.getByRole('button', { name: '资料管理' }).click()
+  await expect(dialog).toBeVisible()
+  await openNewSourceForm(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await dialog.getByRole('combobox', { name: '类型' }).click()
+  const sheet = page.getByTestId('app-select-sheet')
+  await expect(sheet).toBeVisible()
+  await expect(sheet.getByRole('option')).toHaveCount(9)
+  await expect(sheet.locator('.app-select-option-icon')).toHaveCount(9)
+  await sheet.getByRole('option', { name: /音频/ }).click()
+  await expect(dialog.getByRole('combobox', { name: '类型' })).toHaveText('音频')
+})
+
+test('failed non-active upload task with semantic kind triggers source list refresh', async ({ page }) => {
+  let allowFail = false
+  let taskFailed = false
+  let refreshedAfterFail = false
+  const uploadSource = {
+    id: 'upload-fail-ghost',
+    name: '上传失败文档',
+    homepage: '',
+    description: '',
+    kind: 'docs',
+    sourceOrigin: 'upload',
+    crawlPattern: '',
+    enabled: true,
+    imported: false,
+    createdAt: '2026-12-29T00:00:00Z',
+    updatedAt: '2026-12-29T00:00:00Z',
+  }
+  const activeBook = {
+    id: 'd2l-zh',
+    name: '动手学深度学习',
+    homepage: 'https://zh.d2l.ai/',
+    description: '',
+    kind: 'book',
+    crawlPattern: '',
+    enabled: true,
+    imported: true,
+    createdAt: '2026-12-29T00:00:00Z',
+    updatedAt: '2026-12-29T00:00:00Z',
+  }
+
+  await page.route('**/api/sources', async route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    if (taskFailed) refreshedAfterFail = true
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(taskFailed ? [activeBook] : [activeBook, uploadSource]),
+    })
+  })
+  await page.route('**/api/import', async route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    if (allowFail) taskFailed = true
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        taskFailed
+          ? { id: 'task-fail-1', sourceId: uploadSource.id, status: 'failed', progress: 30, message: '文件导入失败', error: '坏文件' }
+          : { id: 'task-fail-1', sourceId: uploadSource.id, status: 'running', progress: 30, message: '转换中' },
+      ]),
+    })
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '资料管理' }).click()
+  const dialog = page.getByRole('dialog', { name: '资料管理' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.source-card', { hasText: '上传失败文档' })).toBeVisible()
+  // Trigger running -> failed while dialog is already open and active source is d2l-zh
+  refreshedAfterFail = false
+  allowFail = true
+  await expect.poll(() => refreshedAfterFail, { timeout: 6000 }).toBe(true)
+  await expect(dialog.locator('.source-card', { hasText: '上传失败文档' })).toHaveCount(0)
+})

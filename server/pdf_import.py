@@ -27,6 +27,7 @@ from urllib.parse import unquote
 
 DEFAULT_DPI = 150
 MAX_FALLBACK_PAGES = 100
+PDF_CHUNK_PAGES = 20
 ASSET_DIR_NAME = "pdf_assets"
 IMAGE_PADDING_PT = 8.0
 
@@ -115,11 +116,12 @@ class PdfImportUnavailableError(PdfImportError):
 
 @dataclass(frozen=True)
 class PdfMarkdownResult:
-    """Extracted Markdown text and normalized relative image resources."""
+    """Extracted Markdown text, optional multi-chapter slices, and normalized relative image resources."""
 
     markdown: str
     resources: dict[str, bytes] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    chapters: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _load_pymupdf() -> tuple[Any, Any]:
@@ -243,6 +245,8 @@ def _prepare_cleaned_pdf(
     """Redact repeated header/footer/copyright regions into a temp copy when needed."""
     doc = pymupdf.open(str(pdf_path))
     try:
+        if getattr(doc, "needs_pass", False):
+            raise PdfImportError("该 PDF 已加密受密码保护，请先解除密码后再导入")
         page_count = len(doc)
         if page_count == 0:
             raise PdfImportError("PDF 不包含任何页面")
@@ -869,27 +873,133 @@ def _rewrite_markdown_images(
     return rewritten, resources
 
 
-def _render_scanned_fallback(
-    source: Path, pymupdf: Any, *, dpi: int
-) -> tuple[str, dict[str, bytes]]:
-    """Fallback for pure-scanned or empty-text PDFs that yield no Markdown."""
-    resources: dict[str, bytes] = {}
-    lines: list[str] = []
+def _extract_pdf_outline(source: Path, pymupdf: Any, page_count: int) -> list[tuple[str, int]]:
+    """Extract top-level PDF outline bookmarks as deduplicated ``(title, 1-based page_num)`` pairs."""
+    if page_count < 2:
+        return []
     doc = pymupdf.open(str(source))
     try:
-        if len(doc) == 0:
+        raw_toc = doc.get_toc(simple=True) or []
+    except Exception:
+        return []
+    finally:
+        doc.close()
+
+    entries: list[tuple[int, str, int]] = []
+    for row in raw_toc:
+        if not isinstance(row, (list, tuple)) or len(row) < 3:
+            continue
+        try:
+            level = int(row[0])
+            page_num = int(row[2])
+        except (TypeError, ValueError):
+            continue
+        title = re.sub(r"\s+", " ", str(row[1] or "")).strip()
+        if level >= 1 and title and 1 <= page_num <= page_count:
+            entries.append((level, title[:120], page_num))
+    if not entries:
+        return []
+
+    levels = sorted({lvl for lvl, _, _ in entries})
+    best_deduped: list[tuple[str, int]] = []
+    for target_level in levels:
+        level_items = [(title, pno) for lvl, title, pno in entries if lvl == target_level]
+        level_items.sort(key=lambda item: item[1])
+        deduped: list[tuple[str, int]] = []
+        for title, pno in level_items:
+            if not deduped or deduped[-1][1] != pno:
+                deduped.append((title, pno))
+        if len(deduped) >= 2:
+            return deduped
+        if not best_deduped:
+            best_deduped = deduped
+    return best_deduped
+
+
+def _build_pdf_chapters(
+    page_markdowns: list[str],
+    *,
+    stem: str,
+    page_count: int,
+    outline: list[tuple[str, int]],
+    truncation_notice: str,
+    rewrite_fn: Callable[[str], str],
+) -> list[tuple[str, str]]:
+    """Split per-page PDF Markdown by outline bookmarks (or 20-page chunks when >20 pages)."""
+    if not page_markdowns:
+        return []
+
+    def _compile_slice(slice_pages: list[str]) -> str:
+        merged = merge_cross_page_paragraphs(slice_pages)
+        normalized = normalize_markdown_headings(merged)
+        return rewrite_fn(normalized).strip()
+
+    chapters: list[tuple[str, str]] = []
+    if len(outline) >= 2:
+        first_page = outline[0][1]
+        if first_page > 1:
+            pre_md = _compile_slice(page_markdowns[: first_page - 1])
+            if pre_md:
+                chapters.append((f"{stem}（前言）", pre_md))
+        for idx, (bk_title, start_p) in enumerate(outline):
+            end_p = outline[idx + 1][1] - 1 if idx + 1 < len(outline) else page_count
+            if start_p > end_p:
+                continue
+            ch_md = _compile_slice(page_markdowns[start_p - 1 : end_p])
+            if ch_md:
+                chapters.append((bk_title, ch_md))
+    elif page_count > PDF_CHUNK_PAGES:
+        for start_p in range(1, page_count + 1, PDF_CHUNK_PAGES):
+            end_p = min(page_count, start_p + PDF_CHUNK_PAGES - 1)
+            ch_md = _compile_slice(page_markdowns[start_p - 1 : end_p])
+            if ch_md:
+                chapters.append((f"{stem}（第 {start_p}-{end_p} 页）", ch_md))
+
+    if len(chapters) < 2:
+        return []
+    if truncation_notice:
+        last_title, last_md = chapters[-1]
+        chapters[-1] = (last_title, f"{last_md}\n\n{truncation_notice}".strip())
+    return chapters
+
+
+def _render_scanned_fallback(
+    source: Path, pymupdf: Any, *, dpi: int
+) -> tuple[str, list[str], str, dict[str, bytes], list[str], int]:
+    """Fallback for pure-scanned or empty-text PDFs that yield no Markdown."""
+    resources: dict[str, bytes] = {}
+    page_lines: list[str] = []
+    warnings: list[str] = []
+    truncation_notice = ""
+    doc = pymupdf.open(str(source))
+    try:
+        if getattr(doc, "needs_pass", False):
+            raise PdfImportError("该 PDF 已加密受密码保护，请先解除密码后再导入")
+        total_pages = len(doc)
+        if total_pages == 0:
             raise PdfImportError("PDF 不包含任何页面")
-        page_limit = min(len(doc), MAX_FALLBACK_PAGES)
+        page_limit = min(total_pages, MAX_FALLBACK_PAGES)
         for page_index in range(page_limit):
             page = doc.load_page(page_index)
             pix = page.get_pixmap(dpi=dpi)
             data = pix.tobytes("png")
             key = f"{ASSET_DIR_NAME}/page_{page_index + 1:04d}.png"
             resources[key] = data
-            lines.append(f"![第 {page_index + 1} 页]({key})")
+            page_lines.append(f"![第 {page_index + 1} 页]({key})")
+        if total_pages > MAX_FALLBACK_PAGES:
+            omitted = total_pages - MAX_FALLBACK_PAGES
+            notice = (
+                f"该扫描件 PDF 共 {total_pages} 页，已渲染前 {MAX_FALLBACK_PAGES} 页，"
+                f"剩余 {omitted} 页未渲染；建议拆分 PDF 后分批导入。"
+            )
+            warnings.append(notice)
+            truncation_notice = f"> ⚠️ **扫描件页数截断提示**：{notice}"
     finally:
         doc.close()
-    return "\n\n".join(lines) + "\n", resources
+    combined_lines = list(page_lines)
+    if truncation_notice:
+        combined_lines.append(truncation_notice)
+    return "\n\n".join(combined_lines) + "\n", page_lines, truncation_notice, resources, warnings, page_limit
 
 
 def convert_pdf_to_markdown(
@@ -974,6 +1084,7 @@ def convert_pdf_to_markdown(
                     page_markdowns.append(page_text)
                 combined_markdown = merge_cross_page_paragraphs(page_markdowns)
             else:
+                page_markdowns = []
                 combined_markdown = strip_picture_text_blocks(raw_markdown or "")
                 combined_markdown = _strip_repeated_hf_lines(combined_markdown, repeated_norms)
                 combined_markdown = clean_markdown_artifacts(combined_markdown)
@@ -989,16 +1100,96 @@ def convert_pdf_to_markdown(
                 combined_markdown, image_dir, by_path, by_name
             )
 
-        if not markdown.strip():
-            markdown, resources = _render_scanned_fallback(pdf_path, pymupdf, dpi=dpi)
+            warnings: list[str] = []
+            truncation_notice = ""
+            rendered_pages = page_count
+            effective_page_mds = list(page_markdowns)
+            is_pure_scanned = False
+            if not markdown.strip():
+                (
+                    markdown,
+                    scanned_page_mds,
+                    truncation_notice,
+                    resources,
+                    warnings,
+                    rendered_pages,
+                ) = _render_scanned_fallback(pdf_path, pymupdf, dpi=dpi)
+                effective_page_mds = scanned_page_mds
+                is_pure_scanned = True
+            elif chunks is not None and page_count >= 2:
+                # Hybrid scanned PDF fallback: if a majority of pages have no body text and produced no
+                # extracted text/images (e.g. 1 cover/watermark text page + N scanned image pages),
+                # render each missing page as a PNG image in page order (capped at MAX_FALLBACK_PAGES).
+                empty_page_indices = [
+                    idx
+                    for idx in range(min(page_count, len(page_markdowns), len(page_has_body)))
+                    if not page_has_body[idx] and not page_markdowns[idx].strip()
+                ]
+                if empty_page_indices and len(empty_page_indices) * 2 >= page_count:
+                    doc = pymupdf.open(str(pdf_path))
+                    try:
+                        fallback_limit = min(len(empty_page_indices), MAX_FALLBACK_PAGES)
+                        for target_idx in empty_page_indices[:fallback_limit]:
+                            if target_idx >= len(doc):
+                                continue
+                            pix = doc.load_page(target_idx).get_pixmap(dpi=dpi)
+                            key = f"{ASSET_DIR_NAME}/page_{target_idx + 1:04d}.png"
+                            resources[key] = pix.tobytes("png")
+                            page_markdowns[target_idx] = f"![第 {target_idx + 1} 页]({key})"
+                        if len(empty_page_indices) > MAX_FALLBACK_PAGES:
+                            omitted = len(empty_page_indices) - MAX_FALLBACK_PAGES
+                            notice = (
+                                f"该混合扫描件 PDF 共 {page_count} 页（含 {len(empty_page_indices)} 页扫描页），"
+                                f"已渲染前 {MAX_FALLBACK_PAGES} 页扫描图像，剩余 {omitted} 页未渲染；建议拆分 PDF 后分批导入。"
+                            )
+                            warnings.append(notice)
+                            truncation_notice = f"> ⚠️ **扫描件页数截断提示**：{notice}"
+                        rendered_pages = (page_count - len(empty_page_indices)) + fallback_limit
+                    finally:
+                        doc.close()
+                    effective_page_mds = list(page_markdowns)
+                    rebuilt = normalize_markdown_headings(merge_cross_page_paragraphs(page_markdowns))
+                    markdown, extra_res = _rewrite_markdown_images(rebuilt, image_dir, by_path, by_name)
+                    if truncation_notice:
+                        markdown = f"{markdown.rstrip()}\n\n{truncation_notice}\n"
+                    resources.update(extra_res)
+
+            outline = _extract_pdf_outline(pdf_path, pymupdf, page_count)
+
+            def _rewrite_chapter_text(raw_ch: str) -> str:
+                if is_pure_scanned:
+                    return raw_ch
+                rewritten_ch, extra = _rewrite_markdown_images(raw_ch, image_dir, by_path, by_name)
+                resources.update(extra)
+                return rewritten_ch
+
+            chapters = _build_pdf_chapters(
+                effective_page_mds,
+                stem=pdf_path.stem or "PDF 文档",
+                page_count=len(effective_page_mds) if is_pure_scanned else page_count,
+                outline=outline,
+                truncation_notice=truncation_notice,
+                rewrite_fn=_rewrite_chapter_text,
+            )
         _emit_progress(on_progress, 1.0)
     except PdfImportError:
         raise
     except Exception as exc:
         raise PdfImportError(f"PyMuPDF 转换 PDF 失败：{exc}") from exc
 
+    meta: dict[str, Any] = {
+        "pdf_engine": "pymupdf4llm",
+        "page_count": page_count,
+        "rendered_pages": rendered_pages,
+        "image_count": len(resources),
+    }
+    if warnings:
+        meta["warnings"] = warnings
+        meta["truncated"] = True
+
     return PdfMarkdownResult(
         markdown=markdown,
         resources=resources,
-        metadata={"pdf_engine": "pymupdf4llm", "page_count": page_count, "image_count": len(resources)},
+        metadata=meta,
+        chapters=chapters,
     )

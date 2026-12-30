@@ -12,6 +12,7 @@ import re
 import signal
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,10 +27,12 @@ from typing import Any, Callable
 from bs4 import BeautifulSoup
 
 from .asset_upload import ASSET_RULES, MIME_TO_EXT, AssetUploadError, save_source_asset
+from .browser_session import BrowserSession
 from .direct_session import _tls_context
 from .import_control import ImportInterrupted
 from .models import ImportProgress, SourceConfig
-from .runtime_tools import resolve_yt_dlp
+from .net_guard import UnsafeUrlError, validate_proxy_url, validate_url
+from .runtime_tools import resolve_bundled_chromium, resolve_yt_dlp
 from .snapshot_files import identifier, publish, publish_file
 from .snapshots import PageSnapshots
 from .task_store import TaskStore
@@ -40,8 +43,10 @@ from .video_import import (
     _extract_video_poster_ffmpeg,
     _http_get_bytes,
     _stream_download,
+    check_disk_space_for_download,
     ffmpeg_executable,
     format_size,
+    get_max_media_download_bytes,
     has_ffmpeg,
     is_bilibili_video_url,
     is_direct_video_url,
@@ -134,25 +139,14 @@ def _is_loopback_host(host: str) -> bool:
 
 
 def _is_safe_iframe_url(target_url: str, *, allow_loopback: bool = False) -> bool:
-    parsed = urllib.parse.urlsplit((target_url or "").strip())
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    cleaned = (target_url or "").strip()
+    if _IGNORED_IFRAME_RE.search(cleaned):
         return False
-    if _IGNORED_IFRAME_RE.search(target_url):
-        return False
-    host = parsed.hostname.strip().lower().strip("[]")
-    if _is_loopback_host(host):
-        return allow_loopback
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
-            return False
+        validate_url(cleaned, allow_private=allow_loopback)
         return True
-    except ValueError:
-        pass
-    # Block obvious internal hostnames without blocking public domains
-    if host.endswith((".local", ".internal", ".localhost")):
+    except UnsafeUrlError:
         return False
-    return True
 
 
 def _parse_int_dim(raw: Any) -> int:
@@ -219,6 +213,7 @@ def _preflight_media_candidate(
     cookies: dict[str, str] | None = None,
     proxy: str = "",
     timeout: float = 8.0,
+    strict_ssrf: bool = False,
 ) -> tuple[bool, str]:
     """Lightweight HEAD / Range: bytes=0-1 reachability check.
     Returns (reachable, protected_reason). Never bypasses DRM or 403 protection.
@@ -226,13 +221,20 @@ def _preflight_media_candidate(
     cand_url = str(cand.get("url") or "").strip()
     if not cand_url:
         return False, PROTECTED_MEDIA_REASON
+    try:
+        validate_url(cand_url)
+    except UnsafeUrlError as exc:
+        if strict_ssrf:
+            raise
+        return False, str(exc)
     stream_type = str(cand.get("streamType") or "direct")
     if stream_type in ("bilibili", "ytdlp"):
         return True, ""
 
     referer = str(cand.get("referer") or "").strip()
     extra_headers = dict(cand.get("headers") or {})
-    opener = _build_opener(proxy)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
+    opener = _build_opener(clean_proxy)
 
     def _build_req_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
         h = {"User-Agent": extra_headers.get("User-Agent") or extra_headers.get("user-agent") or USER_AGENT}
@@ -258,6 +260,10 @@ def _preflight_media_candidate(
                 if _HLS_ENCRYPTED_KEY_RE.search(snippet):
                     return False, "该视频流已加密（受站点保护），暂无法离线保存"
                 return True, ""
+        except UnsafeUrlError as exc:
+            if strict_ssrf:
+                raise
+            return False, str(exc)
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403, 451):
                 return False, PROTECTED_MEDIA_REASON
@@ -276,6 +282,10 @@ def _preflight_media_candidate(
                 if _DASH_ENCRYPTED_RE.search(snippet):
                     return False, "该视频流已加密（受站点保护），暂无法离线保存"
                 return True, ""
+        except UnsafeUrlError as exc:
+            if strict_ssrf:
+                raise
+            return False, str(exc)
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403, 451):
                 return False, PROTECTED_MEDIA_REASON
@@ -295,6 +305,10 @@ def _preflight_media_candidate(
                 if ct and not cand.get("mime"):
                     cand["mime"] = ct
                 return True, ""
+        except UnsafeUrlError as exc:
+            if strict_ssrf:
+                raise
+            return False, str(exc)
         except urllib.error.HTTPError as exc:
             last_code = exc.code
             if method == "HEAD" and exc.code in (403, 405, 501):
@@ -354,12 +368,14 @@ def _probe_with_yt_dlp(
     timeout: float = 20.0,
 ) -> dict[str, Any] | None:
     """Optional PC-only read-only metadata probe via yt-dlp when installed. Never bypasses DRM."""
+    validate_url(url)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
     base_cmd = _yt_dlp_command()
     if not base_cmd:
         return None
     cmd = [*base_cmd, "--ignore-config", "--dump-single-json", "--no-playlist", "--no-warnings", "--skip-download"]
-    if proxy:
-        cmd.extend(["--proxy", proxy])
+    if clean_proxy:
+        cmd.extend(["--proxy", clean_proxy])
     cmd.append(url)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -593,23 +609,64 @@ def _probe_with_yt_dlp(
     }
 
 
+def _safe_dir_file_sizes(output_dir: Path) -> list[int]:
+    """Snapshot regular file sizes inside ``output_dir`` safely across concurrent renames/deletes."""
+    sizes: list[int] = []
+    try:
+        entries = list(output_dir.iterdir())
+    except OSError:
+        return sizes
+    for entry in entries:
+        try:
+            st = entry.stat()
+            if stat.S_ISREG(st.st_mode):
+                sizes.append(st.st_size)
+        except OSError:
+            continue
+    return sizes
+
+
 def _run_media_command(
-    cmd: list[str], *, timeout: int, cancel_event: threading.Event | None, output_dir: Path | None = None,
+    cmd: list[str],
+    *,
+    timeout: int,
+    cancel_event: threading.Event | None,
+    output_dir: Path | None = None,
+    max_bytes: int | None = None,
+    size_mode: str = "sum",
+    disk_check_interval: float = 2.0,
 ) -> subprocess.CompletedProcess:
-    if cancel_event is None:
+    if cancel_event is None and max_bytes is None:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    if cancel_event.is_set():
+    if cancel_event is not None and cancel_event.is_set():
         raise ImportInterrupted("导入已取消")
     # A large import may take longer than the idle timeout while still making progress.
     deadline = time.monotonic() + timeout
+    last_disk_check = time.monotonic()
     last_size = 0
     with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                           start_new_session=os.name == "posix") as proc:
         try:
-            while not cancel_event.is_set():
+            while cancel_event is None or not cancel_event.is_set():
+                if output_dir is not None:
+                    sizes = _safe_dir_file_sizes(output_dir)
+                    if max_bytes is not None:
+                        # yt-dlp muxing briefly keeps source tracks + final output in the same directory;
+                        # use max(file_sizes) in "max" mode so a legal 1.3 GiB mux does not trip a 2 GiB cap.
+                        cur_size = max(sizes, default=0) if size_mode == "max" else sum(sizes)
+                        if cur_size > max_bytes:
+                            limit_label = format_size(max_bytes) or f"{max_bytes} B"
+                            raise AssetUploadError(f"媒体文件超过单文件体积上限（{limit_label}），已中止下载", status=413)
+                    now_mono = time.monotonic()
+                    if now_mono - last_disk_check >= disk_check_interval:
+                        last_disk_check = now_mono
+                        try:
+                            check_disk_space_for_download(output_dir)
+                        except ValueError as exc:
+                            raise AssetUploadError(str(exc), status=507) from exc
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    size = sum(f.stat().st_size for f in output_dir.iterdir() if f.is_file()) if output_dir else 0
+                    size = sum(_safe_dir_file_sizes(output_dir)) if output_dir else 0
                     if size <= last_size:
                         raise subprocess.TimeoutExpired(cmd, timeout)
                     last_size = size
@@ -641,12 +698,17 @@ def _download_with_yt_dlp(
     proxy: str = "",
     timeout: int = 300,
     cancel_event: threading.Event | None = None,
+    max_bytes: int | None = None,
 ) -> None:
     base_cmd = _yt_dlp_command()
     if not base_cmd:
         raise AssetUploadError("本地未安装 yt-dlp，无法使用通用引擎下载", status=422)
+    size_limit = get_max_media_download_bytes() if max_bytes is None else max(1, int(max_bytes))
+    check_disk_space_for_download(dest.parent)
     with tempfile.TemporaryDirectory(prefix="ll-ytdlp-") as dl_tmp:
-        out_tmpl = str(Path(dl_tmp) / "media.%(ext)s")
+        dl_tmp_path = Path(dl_tmp)
+        check_disk_space_for_download(dl_tmp_path)
+        out_tmpl = str(dl_tmp_path / "media.%(ext)s")
         cmd = [*base_cmd, "--ignore-config", "--no-playlist", "--no-warnings", "--no-part", "-o", out_tmpl]
         if format_id:
             cmd.extend(["-f", format_id])
@@ -660,7 +722,14 @@ def _download_with_yt_dlp(
         if proxy:
             cmd.extend(["--proxy", proxy])
         cmd.append(url)
-        proc = _run_media_command(cmd, timeout=timeout, cancel_event=cancel_event, output_dir=Path(dl_tmp))
+        proc = _run_media_command(
+            cmd,
+            timeout=timeout,
+            cancel_event=cancel_event,
+            output_dir=dl_tmp_path,
+            max_bytes=size_limit,
+            size_mode="max",
+        )
         if proc.returncode != 0:
             raise AssetUploadError(f"yt-dlp 下载失败：{(proc.stderr or '').strip()[:240]}", status=502)
         files = sorted(
@@ -672,6 +741,9 @@ def _download_with_yt_dlp(
             raise AssetUploadError("yt-dlp 未产出有效的媒体文件", status=502)
         if len(files) != 1 or files[0].suffix.lower() != dest.suffix.lower():
             raise AssetUploadError("yt-dlp 输出格式与所选媒体不一致，请检查 ffmpeg", status=502)
+        if files[0].stat().st_size > size_limit:
+            limit_label = format_size(size_limit) or f"{size_limit} B"
+            raise AssetUploadError(f"媒体文件超过单文件体积上限（{limit_label}）", status=413)
         shutil.copy2(files[0], dest)
 
 
@@ -889,7 +961,9 @@ def _url_filename(url: str, fallback: str = "媒体文件") -> str:
 
 def _head_or_peek_mime(url: str, *, proxy: str = "", timeout: float = 10.0) -> tuple[str, str]:
     """Return (content_type, final_url) via HEAD, falling back to Range GET."""
-    opener = _build_opener(proxy)
+    validate_url(url)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
+    opener = _build_opener(clean_proxy)
     headers = {"User-Agent": USER_AGENT}
     for method in ("HEAD", "GET"):
         try:
@@ -900,6 +974,8 @@ def _head_or_peek_mime(url: str, *, proxy: str = "", timeout: float = 10.0) -> t
             with opener.open(req, timeout=timeout) as resp:
                 ct = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 return ct, resp.geturl() or url
+        except UnsafeUrlError:
+            raise
         except urllib.error.HTTPError as exc:
             if method == "HEAD" and exc.code in (403, 405, 501):
                 continue
@@ -960,6 +1036,45 @@ def _build_simple_video_probe(
     }
 
 
+def _build_sniff_launch_candidates(*, proxy: str = "") -> list[dict[str, Any]]:
+    """Build ordered Playwright launch kwargs reusing bundled Chromium or system Chrome/Edge."""
+    base: dict[str, Any] = {
+        "headless": True,
+        "args": ["--mute-audio", "--autoplay-policy=no-user-gesture-required"],
+    }
+    if proxy:
+        base["proxy"] = {"server": proxy}
+
+    candidates: list[dict[str, Any]] = []
+    bundled = resolve_bundled_chromium()
+    if bundled is not None and bundled.is_file():
+        candidates.append({**base, "executable_path": str(bundled)})
+
+    system_browser = BrowserSession._find_system_browser()
+    if system_browser is not None:
+        exe_path, channel = system_browser
+        if exe_path.is_file():
+            candidates.append({**base, "executable_path": str(exe_path)})
+        if channel:
+            candidates.append({**base, "channel": channel})
+
+    candidates.append(dict(base))
+    return candidates
+
+
+def _launch_sniff_browser(playwright_obj: Any, *, proxy: str = ""):
+    last_exc: Exception | None = None
+    for launch_kwargs in _build_sniff_launch_candidates(proxy=proxy):
+        try:
+            return playwright_obj.chromium.launch(**launch_kwargs)
+        except Exception as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        raise last_exc
+    return playwright_obj.chromium.launch(headless=True)
+
+
 def _sniff_media_with_playwright(
     url: str,
     *,
@@ -968,7 +1083,10 @@ def _sniff_media_with_playwright(
 ) -> tuple[str, str, list[dict[str, Any]]]:
     """Tier-3 dynamic browser network sniffing using Playwright when available.
     Strictly muted (--mute-audio); traverses subframes; captures Referer/UA; never bypasses CAPTCHA/DRM.
+    Enforces SSRF validation across all navigations, redirects, and subresources via context.route.
     """
+    validate_url(url)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
     except Exception:
@@ -978,6 +1096,7 @@ def _sniff_media_with_playwright(
     seen: set[str] = set()
     title = ""
     final_url = url
+    blocked_main: dict[str, UnsafeUrlError | None] = {"err": None}
 
     def _record(
         cand_url: str,
@@ -1083,16 +1202,26 @@ def _sniff_media_with_playwright(
 
     try:
         with sync_playwright() as p:
-            launch_kwargs: dict[str, Any] = {
-                "headless": True,
-                "args": ["--mute-audio", "--autoplay-policy=no-user-gesture-required"],
-            }
-            if proxy:
-                launch_kwargs["proxy"] = {"server": proxy}
-            browser = p.chromium.launch(**launch_kwargs)
+            browser = _launch_sniff_browser(p, proxy=clean_proxy)
             try:
                 context = browser.new_context(user_agent=USER_AGENT)
                 page = context.new_page()
+
+                def _ssrf_route(route) -> None:
+                    req_url = route.request.url
+                    if req_url.startswith(("data:", "blob:", "about:", "chrome:", "chrome-error:")):
+                        route.continue_()
+                        return
+                    try:
+                        validate_url(req_url)
+                    except UnsafeUrlError as exc:
+                        if route.request.is_navigation_request() and route.request.frame == page.main_frame:
+                            blocked_main["err"] = exc
+                        route.abort("blockedbyclient")
+                        return
+                    route.continue_()
+
+                context.route("**/*", _ssrf_route)
 
                 def on_response(resp) -> None:
                     try:
@@ -1106,12 +1235,16 @@ def _sniff_media_with_playwright(
 
                 page.on("response", on_response)
                 page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                if blocked_main["err"] is not None:
+                    raise blocked_main["err"]
                 try:
                     page.wait_for_timeout(2000)
                 except Exception:
                     pass
                 title = page.title() or ""
                 final_url = page.url or url
+                if final_url.startswith(("http://", "https://")):
+                    validate_url(final_url)
                 for frame in page.frames:
                     _collect_frame_dom(frame)
                 if not sniffed:
@@ -1125,7 +1258,11 @@ def _sniff_media_with_playwright(
                         _collect_frame_dom(frame)
             finally:
                 browser.close()
+    except UnsafeUrlError:
+        raise
     except Exception:
+        if blocked_main["err"] is not None:
+            raise blocked_main["err"]
         return title, final_url, sniffed
 
     return title, final_url, sniffed
@@ -1152,6 +1289,8 @@ def inspect_media_url(
     parsed = urllib.parse.urlsplit(cleaned)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError("请输入有效的 http:// 或 https:// 网址")
+    validate_url(cleaned)
+    proxy = validate_proxy_url(proxy) if proxy else ""
 
     # Tier 0: Bilibili enhanced adapter
     if is_bilibili_video_url(cleaned):
@@ -1247,7 +1386,7 @@ def inspect_media_url(
             "confidence": 98,
         }
         if stream_type in ("hls", "dash"):
-            reachable, reason = _preflight_media_candidate(cand, proxy=proxy, timeout=min(timeout, 8.0))
+            reachable, reason = _preflight_media_candidate(cand, proxy=proxy, timeout=min(timeout, 8.0), strict_ssrf=True)
             if not reachable:
                 return {
                     "url": cleaned, "finalUrl": cand["url"], "title": name, "kind": "article",
@@ -1282,7 +1421,7 @@ def inspect_media_url(
             "streamType": stream_type,
         }
         if stream_type in ("hls", "dash"):
-            reachable, reason = _preflight_media_candidate(cand, proxy=proxy, timeout=min(timeout, 8.0))
+            reachable, reason = _preflight_media_candidate(cand, proxy=proxy, timeout=min(timeout, 8.0), strict_ssrf=True)
             if not reachable:
                 return {
                     "url": cleaned, "finalUrl": cand["url"], "title": name, "kind": "article",
@@ -1314,6 +1453,8 @@ def inspect_media_url(
             max_bytes=5 * 1024 * 1024,
             allowed_content_types=("text/html", "application/xhtml+xml", "text/plain"),
         )
+    except UnsafeUrlError:
+        raise
     except Exception:
         raw_bytes = b""
 
@@ -1567,6 +1708,85 @@ def inspect_media_url(
     }
 
 
+def _sanitize_ffmpeg_header_value(value: str) -> str:
+    """Strip CR/LF/NUL characters so untrusted UA/Referer values cannot inject HTTP headers into ffmpeg."""
+    return re.sub(r"[\r\n\x00]+", " ", str(value or "")).strip()
+
+
+def _validate_manifest_resource_url(base_url: str, raw_uri: str) -> str:
+    cleaned = (raw_uri or "").strip()
+    if not cleaned:
+        return ""
+    resolved = urllib.parse.urljoin(base_url, cleaned)
+    try:
+        validate_url(resolved)
+    except UnsafeUrlError as exc:
+        raise AssetUploadError(str(exc), status=400) from exc
+    return resolved
+
+
+def _validate_hls_manifest_urls(current_url: str, manifest: str) -> list[str]:
+    """Validate every HLS playlist/segment/map/key URI and return sub-playlist URLs to recurse."""
+    sub_playlists: list[str] = []
+    lines = manifest.splitlines()
+    expect_variant_uri = False
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            upper = line.upper()
+            if upper.startswith("#EXT-X-STREAM-INF:"):
+                expect_variant_uri = True
+                continue
+            if upper.startswith(("#EXT-X-MEDIA:", "#EXT-X-I-FRAME-STREAM-INF:")):
+                for uri in re.findall(r'URI="([^"]+)"', line):
+                    resolved = _validate_manifest_resource_url(current_url, uri)
+                    if resolved:
+                        sub_playlists.append(resolved)
+                continue
+            if upper.startswith(("#EXT-X-MAP:", "#EXT-X-KEY:", "#EXT-X-SESSION-KEY:")):
+                for uri in re.findall(r'URI="([^"]+)"', line):
+                    _validate_manifest_resource_url(current_url, uri)
+                continue
+            # Validate any other tag bearing URI="..."
+            if 'URI="' in line:
+                for uri in re.findall(r'URI="([^"]+)"', line):
+                    _validate_manifest_resource_url(current_url, uri)
+            continue
+        resolved = _validate_manifest_resource_url(current_url, line)
+        if expect_variant_uri:
+            expect_variant_uri = False
+            if resolved:
+                sub_playlists.append(resolved)
+    return sub_playlists
+
+
+def _validate_dash_manifest_urls(current_url: str, manifest: str) -> None:
+    """Validate all DASH <BaseURL> entries and explicit segment/media URLs against SSRF."""
+    base_urls: list[str] = []
+    for match in re.finditer(r"<(?:[\w.-]+:)?BaseURL\b[^>]*>([^<]+)</(?:[\w.-]+:)?BaseURL>", manifest, re.IGNORECASE):
+        raw_base = html_lib.unescape(match.group(1)).strip()
+        if raw_base:
+            resolved = _validate_manifest_resource_url(current_url, raw_base)
+            if resolved:
+                base_urls.append(resolved)
+    effective_base = base_urls[0] if base_urls else current_url
+    for match in re.finditer(
+        r"""\b(?:media|initialization|sourceURL|xlink:href)\s*=\s*["']([^"']+)["']""",
+        manifest,
+        re.IGNORECASE,
+    ):
+        raw_ref = html_lib.unescape(match.group(1)).strip()
+        if not raw_ref:
+            continue
+        # Only skip DASH template placeholders when relative to an already-validated base;
+        # still check any explicit scheme or host embedded in the attribute.
+        parsed_ref = urllib.parse.urlsplit(raw_ref)
+        if parsed_ref.scheme or raw_ref.startswith("//"):
+            _validate_manifest_resource_url(effective_base, raw_ref)
+
+
 def _download_manifest_to_mp4(
     url: str,
     dest: Path,
@@ -1577,12 +1797,16 @@ def _download_manifest_to_mp4(
     proxy: str = "",
     timeout: int = 300,
     cancel_event: threading.Event | None = None,
+    max_bytes: int | None = None,
 ) -> None:
     label = stream_type.upper()
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
+    size_limit = get_max_media_download_bytes() if max_bytes is None else max(1, int(max_bytes))
+    check_disk_space_for_download(dest.parent)
     if not has_ffmpeg():
         raise AssetUploadError(f"本地未检测到 ffmpeg，无法离线封装 {label} 视频流", status=422)
     ffmpeg_bin = ffmpeg_executable() or "ffmpeg"
-    # Check the complete manifest, including HLS variant and rendition playlists.
+    # Check the complete manifest, including HLS variants, renditions, segments, keys, maps, and DASH BaseURLs.
     pending = [url]
     checked: set[str] = set()
     while pending:
@@ -1593,23 +1817,29 @@ def _download_manifest_to_mp4(
             continue
         if len(checked) >= 32 or urllib.parse.urlsplit(current).scheme not in ("http", "https"):
             raise AssetUploadError("媒体清单层级或地址不受支持", status=422)
+        try:
+            validate_url(current)
+        except UnsafeUrlError as exc:
+            raise AssetUploadError(str(exc), status=400) from exc
         checked.add(current)
         try:
             raw, _ = _http_get_bytes(current, referer=referer, extra_headers=extra_headers,
-                                     proxy=proxy, timeout=15.0, max_bytes=4 * 1024 * 1024)
+                                     proxy=clean_proxy, timeout=15.0, max_bytes=4 * 1024 * 1024)
+        except UnsafeUrlError as exc:
+            raise AssetUploadError(str(exc), status=400) from exc
         except Exception as exc:
             raise AssetUploadError(f"无法检查 {label} 清单", status=502) from exc
         manifest = raw.decode("utf-8-sig", "replace").strip()
         if stream_type == "dash":
             valid = re.search(r"<(?:[\w.-]+:)?MPD\b", manifest)
             encrypted = _DASH_ENCRYPTED_RE.search(manifest)
+            if valid and not encrypted:
+                _validate_dash_manifest_urls(current, manifest)
         else:
             valid = manifest.startswith("#EXTM3U")
             encrypted = _HLS_ENCRYPTED_KEY_RE.search(manifest)
-            if "#EXT-X-STREAM-INF:" in manifest:
-                children = [line.strip() for line in manifest.splitlines() if line.strip() and not line.strip().startswith("#")]
-                children.extend(re.findall(r'^#EXT-X-MEDIA:.*?URI="([^"]+)"', manifest, re.MULTILINE))
-                pending.extend(urllib.parse.urljoin(current, child) for child in children)
+            if valid and not encrypted:
+                pending.extend(_validate_hls_manifest_urls(current, manifest))
         if encrypted:
             raise AssetUploadError("该视频流已加密（受站点保护），暂无法离线保存", status=403)
         if not valid:
@@ -1617,18 +1847,35 @@ def _download_manifest_to_mp4(
     cmd = [ffmpeg_bin, "-nostdin", "-y", "-xerror", "-loglevel", "error",
            "-protocol_whitelist", "http,https,tcp,tls"]
     hdr_lines: list[str] = []
-    ua = (extra_headers or {}).get("User-Agent") or (extra_headers or {}).get("user-agent") or USER_AGENT
-    hdr_lines.append(f"User-Agent: {ua}")
-    if referer:
-        hdr_lines.append(f"Referer: {referer}")
+    ua = _sanitize_ffmpeg_header_value(
+        (extra_headers or {}).get("User-Agent") or (extra_headers or {}).get("user-agent") or USER_AGENT
+    )
+    if ua:
+        hdr_lines.append(f"User-Agent: {ua}")
+    clean_referer = _sanitize_ffmpeg_header_value(referer)
+    if clean_referer:
+        hdr_lines.append(f"Referer: {clean_referer}")
     if hdr_lines:
         cmd.extend(["-headers", "\r\n".join(hdr_lines) + "\r\n"])
-    if proxy:
-        cmd.extend(["-http_proxy", proxy])
+    if clean_proxy:
+        cmd.extend(["-http_proxy", clean_proxy])
     cmd.extend(["-i", url, "-c", "copy", str(dest)])
-    proc = _run_media_command(cmd, timeout=timeout, cancel_event=cancel_event, output_dir=dest.parent)
-    if proc.returncode != 0 or not dest.exists() or dest.stat().st_size <= 0:
-        raise AssetUploadError(f"{label} 视频封装失败：{(proc.stderr or '').strip()[:240]}", status=502)
+    try:
+        proc = _run_media_command(
+            cmd,
+            timeout=timeout,
+            cancel_event=cancel_event,
+            output_dir=dest.parent,
+            max_bytes=size_limit,
+        )
+        if proc.returncode != 0 or not dest.exists() or dest.stat().st_size <= 0:
+            raise AssetUploadError(f"{label} 视频封装失败：{(proc.stderr or '').strip()[:240]}", status=502)
+        if dest.stat().st_size > size_limit:
+            limit_label = format_size(size_limit) or f"{size_limit} B"
+            raise AssetUploadError(f"媒体文件超过单文件体积上限（{limit_label}）", status=413)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
 
 
 def fetch_remote_media(
@@ -1645,6 +1892,8 @@ def fetch_remote_media(
 ) -> dict[str, Any]:
     """Inspect a URL, download the resolved image/audio/video locally, and return local hosted metadata."""
     cleaned = (url or "").strip()
+    validate_url(cleaned)
+    proxy = validate_proxy_url(proxy) if proxy else ""
     info = inspect_media_url(cleaned, proxy=proxy, timeout=min(timeout, 15.0), allow_browser_sniff=allow_browser_sniff)
     kind = info.get("kind")
     candidates = info.get("candidates") or []
@@ -1669,7 +1918,14 @@ def fetch_remote_media(
             audio_only = kind == "audio"
             ext = str(chosen.get("ext") or (".m4a" if audio_only else ".mp4"))
             out_file = tmp_path / f"ytdlp{ext}"
-            _download_with_yt_dlp(media_url, out_file, format_id=str(chosen.get("formatId") or ""), audio_only=audio_only, proxy=proxy)
+            _download_with_yt_dlp(
+                media_url,
+                out_file,
+                format_id=str(chosen.get("formatId") or ""),
+                audio_only=audio_only,
+                proxy=proxy,
+                max_bytes=100 * 1024 * 1024,
+            )
             if out_file.stat().st_size > 100 * 1024 * 1024:
                 raise AssetUploadError("媒体文件超过 100MB 上限", status=413)
             data = out_file.read_bytes()
@@ -1677,7 +1933,15 @@ def fetch_remote_media(
             mime = str(chosen.get("mime") or ("audio/mp4" if audio_only else "video/mp4"))
         elif stream_type in ("hls", "dash"):
             out_file = tmp_path / "stream.mp4"
-            _download_manifest_to_mp4(media_url, out_file, stream_type=stream_type, referer=eff_referer, extra_headers=cand_headers, proxy=proxy)
+            _download_manifest_to_mp4(
+                media_url,
+                out_file,
+                stream_type=stream_type,
+                referer=eff_referer,
+                extra_headers=cand_headers,
+                proxy=proxy,
+                max_bytes=100 * 1024 * 1024,
+            )
             if out_file.stat().st_size > 100 * 1024 * 1024:
                 raise AssetUploadError("媒体文件超过 100MB 上限", status=413)
             data = out_file.read_bytes()
@@ -1862,6 +2126,8 @@ class GenericMediaImporter:
         asset_rel = f"assets/{asset_name}"
         asset_path = assets_dir / asset_name
 
+        max_media_bytes = get_max_media_download_bytes()
+        check_disk_space_for_download(assets_dir)
         with tempfile.TemporaryDirectory(prefix="ll-media-import-") as tmpdir:
             tmp_file = Path(tmpdir) / asset_name
             if stream_type == "ytdlp":
@@ -1872,6 +2138,7 @@ class GenericMediaImporter:
                     format_id=str(chosen.get("formatId") or ""),
                     audio_only=(kind == "audio"),
                     proxy=self.source.proxy,
+                    max_bytes=max_media_bytes,
                 )
             elif stream_type in ("hls", "dash"):
                 _download_manifest_to_mp4(
@@ -1882,6 +2149,7 @@ class GenericMediaImporter:
                     referer=referer,
                     extra_headers=cand_headers,
                     proxy=self.source.proxy,
+                    max_bytes=max_media_bytes,
                 )
             else:
                 _stream_download(
@@ -1893,6 +2161,7 @@ class GenericMediaImporter:
                     cancel_event=self.cancel_event,
                     timeout=float(self.source.timeout or 25),
                     extra_headers=cand_headers,
+                    max_bytes=max_media_bytes,
                 )
             self._check_cancelled()
             if not tmp_file.is_file() or not tmp_file.stat().st_size:
@@ -1981,24 +2250,35 @@ class GenericMediaImporter:
         self._check_cancelled()
         page_id = identifier(url)
         local_path = f"pages/{page_id}.html"
-        publish(self.folder / local_path, chapter_html.encode("utf-8"))
+        encoded = chapter_html.encode("utf-8")
+        checksum = hashlib.sha256(encoded).hexdigest()
+        from .portable import short_version_hash
 
-        import json
+        version_path = f"versions/{page_id}/{short_version_hash(checksum)}.html"
+        publish(self.folder / version_path, encoded)
+        publish(self.folder / local_path, encoded)
+
         from datetime import datetime, timezone
 
         now_iso = datetime.now(timezone.utc).isoformat()
         record = {
             "id": page_id,
-            "parentId": None,
-            "sourceId": self.source.id,
+            "source_id": self.source.id,
+            "parent_id": None,
             "title": title,
             "slug": page_id,
-            "type": "article",
-            "originalUrl": url,
-            "localPath": local_path,
             "order": 1,
+            "page_type": "article",
+            "original_url": url,
+            "local_path": local_path,
+            "checksum": checksum,
         }
         manifest = {
+            "sourceId": self.source.id,
+            "sourceUrl": self.source.homepage,
+            "importTaskId": self.progress.task_id,
+            "importAttempt": self.progress.attempt,
+            "importedAt": now_iso,
             "source": self.source.as_dict(),
             "generatedAt": now_iso,
             "pages": [record],
@@ -2007,15 +2287,7 @@ class GenericMediaImporter:
         self.store.save_page(
             self.progress.task_id,
             self.source.id,
-            {
-                "id": page_id,
-                "parent_id": None,
-                "title": title,
-                "slug": page_id,
-                "page_type": "article",
-                "original_url": url,
-                "local_path": local_path,
-                "order": 1,
-            },
+            record,
+            version_path=version_path,
         )
         return page_id

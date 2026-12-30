@@ -89,13 +89,17 @@ test.describe('Reading Progress: 4-Stage Pills & Weighted Learning Plan', () => 
       await progressCard.locator('.plan-add-input').press('Enter')
 
       await expect(progressCard.locator('.plan-item')).toHaveCount(3)
-      await expect(progressCard.locator('.plan-summary-meta')).toContainText('核心 0/1 · 重要 0/1 · 了解 0/1')
+      await expect(progressCard.locator('.plan-summary-meta')).toHaveCount(0)
+      await progressCard.locator('.progress-pct-btn').click()
+      await expect(progressCard.locator('.progress-pct-popover')).toContainText('核心 0/1 · 重要 0/1 · 了解 0/1')
 
       // 3. Check core item -> weight 3 / (3+2+1) = 50%
       const firstItem = progressCard.locator('.plan-item').nth(0)
       await firstItem.locator('.plan-check').click()
       await expect(progressCard.locator('.progress-pct')).toHaveText('50%')
-      await expect(progressCard.locator('.plan-summary-meta')).toContainText('核心 1/1')
+      await progressCard.locator('.progress-pct-btn').click()
+      await expect(progressCard.locator('.progress-pct-popover')).toContainText('核心 1/1')
+      await progressCard.locator('.progress-pct-btn').click()
 
       // 4. Click priority badge on 2nd item (重要 -> 了解): weights become 3, 1, 1 -> 3/5 = 60%
       const secondItem = progressCard.locator('.plan-item').nth(1)
@@ -486,6 +490,163 @@ test.describe('Reading Progress: 4-Stage Pills & Weighted Learning Plan', () => 
       expect(Math.abs(mobileExpanded.noteW - mobileCollapsed.noteW)).toBeLessThanOrEqual(0.5)
       expect(Math.abs(mobileExpanded.taW - mobileCollapsed.taW)).toBeLessThanOrEqual(0.5)
       await toggleWithFrames()
+    } finally {
+      await request.delete(`/api/sources/${srcId}`).catch(() => {})
+      await request.delete(`/api/sources/${srcId}/purge`).catch(() => {})
+    }
+  })
+
+  test('progress bar upgrades: magnetic track, weighted segment interaction, real scroll bar, end-of-article plan confirm, and tree SVG rings', async ({ page, request }) => {
+    const suffix = Date.now().toString(36)
+    const srcId = `plan-prog-v2-${suffix}`
+    const bookName = `进度条全套验收 ${suffix}`
+
+    try {
+      const createSrc = await request.post('/api/sources', {
+        data: {
+          source: {
+            id: srcId,
+            name: bookName,
+            homepage: '',
+            description: '验证 5 项进度条交互与视觉升级',
+            kind: 'book',
+          },
+        },
+      })
+      expect(createSrc.ok()).toBeTruthy()
+
+      const longParagraphs = Array.from({ length: 32 }, (_, idx) =>
+        `<h2>第 ${idx + 1} 节</h2><p>这是一段用于验证真实滚动进度条的长文内容，确保滚动容器在桌面端与移动端都具有充足的纵向滚动高度。段落编号 ${idx + 1}。</p>`,
+      ).join('')
+
+      const ch1Res = await request.post(`/api/library/${srcId}/chapters`, {
+        data: { title: '第一章 磁吸与滚动验证', body: longParagraphs },
+      })
+      const ch2Res = await request.post(`/api/library/${srcId}/chapters`, {
+        data: { title: '第二章 进行中目录环', body: '<p>进行中章节。</p>' },
+      })
+      const ch3Res = await request.post(`/api/library/${srcId}/chapters`, {
+        data: { title: '第三章 已完成目录环', body: '<p>已完成章节。</p>' },
+      })
+      expect(ch1Res.ok() && ch2Res.ok() && ch3Res.ok()).toBeTruthy()
+      const ch1 = await ch1Res.json()
+      const ch2 = await ch2Res.json()
+      const ch3 = await ch3Res.json()
+
+      // Seed ch2=30%, ch3=100% so PageTree shows 0% / 30% / 100% three states
+      await request.put(`/api/library/${srcId}/chapters/${ch2.id}/state`, { data: { progress: 30 } })
+      await request.put(`/api/library/${srcId}/chapters/${ch3.id}/state`, { data: { progress: 100 } })
+
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.goto('/')
+      await expect(page.locator('.app-bar')).toBeVisible()
+
+      await page.locator('.source-trigger').click()
+      await page.locator('.source-option', { hasText: bookName }).click()
+      await expect(page.locator('.reader h1')).toContainText('第一章 磁吸与滚动验证')
+
+      // 1. Verify PageTree 10px SVG progress rings (0% empty, 30% partial, 100% done)
+      const row1Dot = page.locator(`.tree-row[data-page-id="${ch1.id}"] .tree-dot`)
+      const row2Dot = page.locator(`.tree-row[data-page-id="${ch2.id}"] .tree-dot`)
+      const row3Dot = page.locator(`.tree-row[data-page-id="${ch3.id}"] .tree-dot`)
+      await expect(row1Dot).toHaveAttribute('data-progress-state', 'empty')
+      await expect(row2Dot).toHaveAttribute('data-progress-state', 'partial')
+      await expect(row3Dot).toHaveAttribute('data-progress-state', 'done')
+      await expect(row2Dot.locator('svg.tree-progress-svg circle.tree-ring-arc')).toHaveCount(1)
+
+      // 2. Verify real-time scroll progress bar on long article
+      const scrollBar = page.locator('.reading-progress-bar')
+      await expect(scrollBar).toHaveAttribute('data-scroll-progress', '0')
+      await page.locator('.center-stage').evaluate(el => {
+        el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * 0.5)
+      })
+      await page.waitForTimeout(120)
+      const midScroll = Number(await scrollBar.getAttribute('data-scroll-progress'))
+      expect(midScroll).toBeGreaterThan(35)
+      expect(midScroll).toBeLessThan(65)
+
+      await page.locator('.center-stage').evaluate(el => {
+        el.scrollTop = el.scrollHeight
+      })
+      await page.waitForTimeout(120)
+      const endScroll = Number(await scrollBar.getAttribute('data-scroll-progress'))
+      expect(endScroll).toBeGreaterThanOrEqual(95)
+
+      // 3. Verify top-right quick stage micro-pill switches 4 stages without opening companion rail
+      const stagePill = page.locator('.reading-stage-pill')
+      await expect(stagePill).toContainText('0%')
+      await stagePill.click()
+      const stagePopover = page.locator('.reading-stage-popover')
+      await expect(stagePopover).toBeVisible()
+      await stagePopover.locator('.reading-stage-opt', { hasText: '精读' }).click()
+      await expect(stagePill).toContainText('70%')
+      await expect(row1Dot).toHaveAttribute('data-progress-state', 'partial')
+
+      // 4. Verify LearningPlanCard 4-stage magnetic track click/drag + keyboard + magnetic pill indicator
+      await page.locator('.companion-tab', { hasText: '笔记' }).click()
+      const progressCard = page.locator('.progress-card')
+      await expect(progressCard.locator('.stage-pills.has-mag-indicator > .mag-active-pill')).toHaveCount(1)
+
+      const trackHit = progressCard.locator('.progress-track-hit')
+      const box = await trackHit.boundingBox()
+      expect(box).not.toBeNull()
+      // Drag from 70% to ~30% and release -> snaps to 30%
+      await page.mouse.move(box!.x + box!.width * 0.7, box!.y + box!.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(box!.x + box!.width * 0.31, box!.y + box!.height / 2, { steps: 6 })
+      await page.mouse.up()
+      await expect(progressCard.locator('.progress-pct')).toHaveText('30%')
+
+      // Keyboard ArrowRight steps 30% -> 70%
+      await trackHit.focus()
+      await page.keyboard.press('ArrowRight')
+      await expect(progressCard.locator('.progress-pct')).toHaveText('70%')
+
+      // 5. Verify weighted segment hover popover, two-way list highlight & direct click toggle
+      await progressCard.locator('.plan-open-btn').click()
+      await progressCard.locator('.plan-picker-pill', { hasText: '核心' }).click()
+      await progressCard.locator('.plan-add-input').fill('推导反向传播公式')
+      await progressCard.locator('.plan-add-input').press('Enter')
+
+      await progressCard.locator('.plan-picker-pill', { hasText: '重要' }).click()
+      await progressCard.locator('.plan-add-input').fill('手写优化器实验')
+      await progressCard.locator('.plan-add-input').press('Enter')
+
+      const firstSeg = progressCard.locator('.weighted-seg').nth(0)
+      await firstSeg.hover()
+      await expect(progressCard.locator('.weighted-seg-popover')).toContainText('推导反向传播公式')
+      await expect(progressCard.locator('.plan-item').nth(0)).toHaveClass(/is-seg-linked/)
+
+      // Click segment directly on PC -> toggles completion (3 / 5 = 60%)
+      await firstSeg.click()
+      await expect(progressCard.locator('.progress-pct')).toHaveText('60%')
+
+      // 6. Verify end-of-article "标记为已学习" with incomplete plan asks confirmation (no fake success!)
+      const markDoneBtn = page.locator('.article-mark-done-btn')
+      await markDoneBtn.scrollIntoViewIfNeeded()
+      await expect(markDoneBtn).toContainText('标记为已学习')
+      await markDoneBtn.click()
+
+      const confirmDialog = page.locator('.confirm-dialog')
+      await expect(confirmDialog).toBeVisible()
+      await expect(confirmDialog).toContainText('将全部学习计划标记为完成')
+      // Cancel first -> progress must remain 60%
+      await confirmDialog.locator('button', { hasText: '取消' }).click()
+      await expect(progressCard.locator('.progress-pct')).toHaveText('60%')
+
+      // Confirm -> batch marks all items done (100%) & updates tree dot to done
+      await markDoneBtn.click()
+      await confirmDialog.locator('button', { hasText: '全部标记完成' }).click()
+      await expect(progressCard.locator('.progress-pct')).toHaveText('100%')
+      await expect(markDoneBtn).toContainText('已完成学习')
+      await expect(row1Dot).toHaveAttribute('data-progress-state', 'done')
+
+      // Clicking "已完成学习" again offers reset/cancel
+      await markDoneBtn.click()
+      await expect(confirmDialog).toContainText('取消「已完成学习」标记')
+      await confirmDialog.locator('button', { hasText: '重置为未完成' }).click()
+      await expect(progressCard.locator('.progress-pct')).toHaveText('0%')
+      await expect(row1Dot).toHaveAttribute('data-progress-state', 'empty')
     } finally {
       await request.delete(`/api/sources/${srcId}`).catch(() => {})
       await request.delete(`/api/sources/${srcId}/purge`).catch(() => {})

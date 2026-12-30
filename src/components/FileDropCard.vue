@@ -97,7 +97,14 @@ onBeforeUnmount(() => {
 
         <div v-else-if="controller.phase.value === 'error'" class="export-error" role="alert">
           <span class="export-error-text">{{ controller.errorText.value }}</span>
-          <button type="button" class="export-error-retry" @click="controller.retry()">重试</button>
+          <button
+            v-if="controller.canRetry.value"
+            type="button"
+            class="export-error-retry"
+            @click="controller.retry()"
+          >
+            重试
+          </button>
         </div>
       </div>
     </div>

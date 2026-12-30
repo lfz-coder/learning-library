@@ -1,12 +1,13 @@
 <script setup lang="ts" generic="T extends string | number | boolean | null | undefined">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useSlots, watch } from 'vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import AppIcon from './AppIcon.vue'
+import AppIcon, { type IconName } from './AppIcon.vue'
 
 export interface SelectOption<V = string> {
   value: V
   label: string
   description?: string
+  icon?: IconName
   depth?: number
   disabled?: boolean
   previewFont?: string
@@ -284,8 +285,9 @@ watch(isMobile, () => {
           :disabled="disabled"
           @keydown="onKeydown"
         >
-          <span class="app-select-value" :class="{ placeholder: !selectedOption }">
-            {{ selectedOption ? selectedOption.label : placeholder }}
+          <span class="app-select-value" :class="{ placeholder: !selectedOption, 'has-icon': !!selectedOption?.icon }">
+            <AppIcon v-if="selectedOption?.icon" :name="selectedOption.icon" :size="14" class="app-select-trigger-icon" />
+            <span class="app-select-value-text">{{ selectedOption ? selectedOption.label : placeholder }}</span>
           </span>
           <AppIcon name="chevron-down" :size="14" class="app-select-chevron" />
         </button>
@@ -340,6 +342,7 @@ watch(isMobile, () => {
                 @mouseenter="onOptionEnter(idx)"
                 @click="selectOption(opt)"
               >
+                <AppIcon v-if="opt.icon" :name="opt.icon" :size="15" class="app-select-option-icon" />
                 <span class="app-select-option-body">
                   <span
                     class="app-select-option-label"
@@ -373,8 +376,9 @@ watch(isMobile, () => {
         @click="toggleMobileSheet"
         @keydown="onKeydown"
       >
-        <span class="app-select-value" :class="{ placeholder: !selectedOption }">
-          {{ selectedOption ? selectedOption.label : placeholder }}
+        <span class="app-select-value" :class="{ placeholder: !selectedOption, 'has-icon': !!selectedOption?.icon }">
+          <AppIcon v-if="selectedOption?.icon" :name="selectedOption.icon" :size="14" class="app-select-trigger-icon" />
+          <span class="app-select-value-text">{{ selectedOption ? selectedOption.label : placeholder }}</span>
         </span>
         <AppIcon name="chevron-down" :size="14" class="app-select-chevron" />
       </button>
@@ -430,6 +434,7 @@ watch(isMobile, () => {
                   :style="opt.depth ? { paddingLeft: `${16 + opt.depth * 14}px` } : undefined"
                   @click="selectOption(opt)"
                 >
+                  <AppIcon v-if="opt.icon" :name="opt.icon" :size="16" class="app-select-option-icon" />
                   <span class="app-select-option-body">
                     <span
                       class="app-select-option-label"

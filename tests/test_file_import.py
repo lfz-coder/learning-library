@@ -228,14 +228,14 @@ class FileImportTests(unittest.TestCase):
         self.assertEqual((folder / versions[0]["local_path"]).read_text(), body)
 
         stored = self.store.get_source(source_id)
-        self.assertEqual((stored["kind"], stored["name"], stored["homepage"]), ("file", "测试文档", ""))
+        self.assertEqual((stored["kind"], stored.get("sourceOrigin"), stored["name"], stored["homepage"]), ("docs", "upload", "测试文档", ""))
         self.assertEqual(self.store.content_counts()["assets"], 1)
         self.assertIn(task["id"], [item["id"] for item in self.queue.snapshot()[1]])
         self.assertEqual(list((self.data / "uploads").iterdir()), [])
 
     def test_unsupported_extension_is_rejected_before_a_source_exists(self):
         with self.assertRaisesRegex(ValueError, r"\.docx"):
-            self.submit(filename="notes.txt")
+            self.submit(filename="notes.rtf")
         self.assertEqual(self.store.list_sources(), [self.store.get_source("d2l-zh")])
 
     def test_every_supported_extension_is_accepted(self):
@@ -393,6 +393,96 @@ class FileImportTests(unittest.TestCase):
         self.assertNotIn("src=", body)
         codes = [row["code"] for row in self.store.list_diagnostics(task["id"])]
         self.assertEqual(codes.count("file_asset_missing"), 2)
+
+    def test_upload_infers_semantic_kind_by_extension(self):
+        cases = [
+            ("book.epub", _make_real_epub(), "book"),
+            ("paper.pdf", _make_real_pdf(), "book"),
+            ("guide.docx", self.docx_bytes, "docs"),
+            ("page.html", b"<html><body><h1>Title</h1><p>Body</p></body></html>", "docs"),
+        ]
+        for filename, blob, expected_kind in cases:
+            with self.subTest(filename=filename):
+                done = self.finish(self.submit(
+                    filename=filename,
+                    data=base64.b64encode(blob).decode(),
+                ))
+                self.assertEqual(done["status"], "succeeded", done)
+                stored = self.store.get_source(done["sourceId"])
+                self.assertEqual(stored["kind"], expected_kind)
+                self.assertEqual(stored.get("sourceOrigin"), "upload")
+
+    def test_legacy_file_source_promotes_source_origin_on_edit_and_remains_replaceable(self):
+        from server.management import manage
+        from server.models import SourceConfig
+
+        legacy = SourceConfig("legacy-pdf", "旧论文", "", kind="file")
+        self.store.save_source(legacy)
+
+        # Edit legacy file source to kind='paper' without passing sourceOrigin
+        handler = _Handler(
+            "/api/sources/legacy-pdf",
+            {"source": {"id": "legacy-pdf", "name": "旧论文", "homepage": "", "description": "修订", "kind": "paper"}},
+        )
+        manage(handler, "PUT", self.store, self.chapters, self.queue)
+        self.assertEqual(handler.response[0], 200)
+        stored = self.store.get_source("legacy-pdf")
+        self.assertEqual(stored["kind"], "paper")
+        self.assertEqual(stored.get("sourceOrigin"), "upload")
+
+        # Re-upload replacement must still succeed and keep kind='paper'
+        done = self.finish(self.submit(
+            filename="updated.html",
+            data=base64.b64encode(b"<html><body><h1>New</h1><p>Updated</p></body></html>").decode(),
+            replaceSourceId="legacy-pdf",
+        ))
+        self.assertEqual(done["status"], "succeeded", done)
+        after = self.store.get_source("legacy-pdf")
+        self.assertEqual(after["kind"], "paper")
+        self.assertEqual(after.get("sourceOrigin"), "upload")
+
+    def test_direct_replace_of_legacy_file_source_promotes_source_origin_in_db(self):
+        from server.models import SourceConfig
+
+        self.store.save_source(SourceConfig("legacy-direct", "旧上传", "", kind="file"))
+        done = self.finish(self.submit(
+            filename="v2.html",
+            data=base64.b64encode(b"<html><body><h1>V2</h1><p>Body</p></body></html>").decode(),
+            replaceSourceId="legacy-direct",
+        ))
+        self.assertEqual(done["status"], "succeeded", done)
+        after = self.store.get_source("legacy-direct")
+        self.assertEqual(after["kind"], "file")
+        self.assertEqual(after.get("sourceOrigin"), "upload")
+
+    def test_manual_notes_source_is_rejected_for_file_replace(self):
+        from server.models import SourceConfig
+
+        self.store.save_source(SourceConfig("my-notes", "个人笔记", "", kind="notes"))
+        with self.assertRaisesRegex(ValueError, "仅本地文件导入"):
+            self.submit(replaceSourceId="my-notes")
+
+    def test_recover_and_retry_treat_upload_origin_without_file_kind_as_file_task(self):
+        from server.models import SourceConfig
+
+        upload_src = SourceConfig("source-upload-docs", "上传文档", "", kind="docs", sourceOrigin="upload")
+        self.store.save_source(upload_src)
+        interrupted = ImportProgress(
+            "task-upload-interrupted",
+            upload_src.id,
+            status="running",
+            source=upload_src.as_dict(),
+        )
+        self.store.save(interrupted)
+
+        restarted = ImportQueue(self.store, self.root)
+        restarted.recover()
+        result = restarted.get("task-upload-interrupted")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["message"], "服务重启，请重新上传文件")
+        self.assertIsNone(self.store.get_source(upload_src.id))
+        with self.assertRaisesRegex(ImportConflict, "重新上传"):
+            restarted.retry("task-upload-interrupted")
 
 
 class _Handler:
@@ -565,7 +655,7 @@ class ChapterFileImportTests(unittest.TestCase):
         self.store.set_archived(self.source.id, False)
 
         with self.assertRaises(ValueError):
-            self.service.import_chapter(self.source.id, {"filename": "notes.txt", "data": "aGVsbG8="}, self.chapters)
+            self.service.import_chapter(self.source.id, {"filename": "notes.rtf", "data": "aGVsbG8="}, self.chapters)
 
         with self.assertRaises(ValueError):
             self.service.import_chapter(self.source.id, {"filename": "empty.md", "data": ""}, self.chapters)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.server
+import os
 import socketserver
 import tempfile
 import threading
@@ -135,16 +136,23 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
 class MediaInspectTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        prev_allow_private = os.environ.get("LEARNING_ALLOW_PRIVATE_FETCH")
+
+        def _restore_env():
+            if prev_allow_private is None:
+                os.environ.pop("LEARNING_ALLOW_PRIVATE_FETCH", None)
+            else:
+                os.environ["LEARNING_ALLOW_PRIVATE_FETCH"] = prev_allow_private
+
+        cls.addClassCleanup(_restore_env)
+        os.environ["LEARNING_ALLOW_PRIVATE_FETCH"] = "1"
         cls.httpd = socketserver.TCPServer(("127.0.0.1", 0), _FixtureHandler)
+        cls.addClassCleanup(cls.httpd.server_close)
         cls.port = cls.httpd.server_address[1]
         cls.base = f"http://127.0.0.1:{cls.port}"
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.httpd.shutdown()
-        cls.httpd.server_close()
+        cls.addClassCleanup(cls.httpd.shutdown)
 
     def test_inspect_direct_and_html5_and_article(self):
         img = inspect_media_url(f"{self.base}/pic.png", allow_browser_sniff=False)

@@ -1,5 +1,7 @@
 package com.lfzcoder.learninglibrary;
 
+import android.system.Os;
+import android.system.OsConstants;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -8,6 +10,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -16,7 +19,9 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Iterator;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,7 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class LanTransferPlugin extends Plugin {
     private static final String LAN_TMP_DIR = "lan_tmp";
     private static final int STREAM_BUF_BYTES = 64 * 1024;
-    private static final int MAX_JSON_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_JSON_BYTES = 32 * 1024 * 1024;
 
     private final ExecutorService ioPool = Executors.newFixedThreadPool(3);
     private final ConcurrentHashMap<String, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
@@ -135,7 +140,7 @@ public class LanTransferPlugin extends Plugin {
         String urlStr = call.getString("url", "").trim();
         String method = call.getString("method", "GET").toUpperCase();
         JSObject headersObj = call.getObject("headers");
-        int timeoutMs = Math.max(3000, Math.min(30000, call.getInt("timeoutMs", 10000)));
+        int timeoutMs = Math.max(3000, Math.min(60000, call.getInt("timeoutMs", 15000)));
         if (urlStr.isEmpty()) {
             call.reject("缺少请求地址");
             return;
@@ -240,7 +245,7 @@ public class LanTransferPlugin extends Plugin {
                     out.flush();
                     out.getFD().sync();
                 }
-                if (loaded == 0 || (total >= 0 && loaded != total) || tmpPart.length() != loaded)
+                if ((total > 0 && loaded != total) || (total < 0 && loaded == 0) || tmpPart.length() != loaded)
                     throw new IOException("接收文件长度不符");
                 if (!tmpPart.renameTo(finalFile)) {
                     throw new IOException("保存临时数据包失败");
@@ -349,6 +354,169 @@ public class LanTransferPlugin extends Plugin {
                     } catch (Exception ignored) {
                     }
                 }
+            }
+        });
+    }
+
+    private static void syncDir(File dir) throws Exception {
+        FileDescriptor fd = Os.open(dir.getPath(), OsConstants.O_RDONLY, 0);
+        try {
+            Os.fsync(fd);
+        } finally {
+            Os.close(fd);
+        }
+    }
+
+    private static void validateTargetMediaRelPath(String targetRelPath) throws IOException {
+        if (targetRelPath == null || targetRelPath.isEmpty()) {
+            throw new IOException("目标媒体路径不能为空");
+        }
+        if (targetRelPath.indexOf('\\') >= 0
+                || targetRelPath.startsWith("/")
+                || targetRelPath.endsWith("/")
+                || targetRelPath.contains("//")) {
+            throw new IOException("检测到非法目标媒体路径");
+        }
+        for (int i = 0; i < targetRelPath.length(); i++) {
+            if (targetRelPath.charAt(i) < 32) {
+                throw new IOException("目标媒体路径包含非法控制字符");
+            }
+        }
+        String[] parts = targetRelPath.split("/");
+        if (parts.length < 2) {
+            throw new IOException("目标媒体路径层级不足");
+        }
+        for (String p : parts) {
+            if (p.isEmpty() || ".".equals(p) || "..".equals(p)) {
+                throw new IOException("检测到路径穿越或空路径段");
+            }
+        }
+        String leaf = parts[parts.length - 1];
+        String leafLower = leaf.toLowerCase();
+        if (".ds_store".equals(leafLower)
+                || "thumbs.db".equals(leafLower)
+                || leafLower.endsWith(".tmp")
+                || leafLower.endsWith(".part")) {
+            throw new IOException("不允许写入系统或临时文件");
+        }
+        String top = parts[0];
+        if (!"_media".equals(top)) {
+            if (top.startsWith(".") || !top.matches("^[A-Za-z0-9._-]+$")) {
+                throw new IOException("非法的目标资料源目录");
+            }
+            if ("versions".equalsIgnoreCase(parts[1])) {
+                throw new IOException("不允许写入历史版本归档目录");
+            }
+            if ("source".equalsIgnoreCase(parts[1])) {
+                if (parts.length != 3
+                        || parts[2].startsWith(".")
+                        || !(leafLower.endsWith(".html") || leafLower.endsWith(".htm"))) {
+                    throw new IOException("不允许写入非合规 source 文件");
+                }
+            }
+        }
+    }
+
+    /**
+     * Stream-verify (size + optional SHA-256) a downloaded LAN cache file and atomically publish it
+     * directly into `filesDir/content/<targetRelPath>` with zero WebView JS heap usage.
+     */
+    @PluginMethod
+    public void commitCacheFileToLibrary(PluginCall call) {
+        String cacheRelPath = call.getString("cacheRelPath", "").trim();
+        String targetRelPath = call.getString("targetRelPath", "").trim();
+        String expectedSha = call.getString("expectedSha256", "").trim().toLowerCase();
+        long expectedSize = call.getData().has("expectedSize") ? call.getData().optLong("expectedSize", -1L) : -1L;
+        if (cacheRelPath.isEmpty() || targetRelPath.isEmpty()) {
+            call.reject("缺少缓存路径或目标媒体路径");
+            return;
+        }
+        if (!expectedSha.isEmpty() && !expectedSha.matches("^[0-9a-f]{64}$")) {
+            call.reject("无效的预期 SHA-256 校验值");
+            return;
+        }
+        ioPool.execute(() -> {
+            File stageTmp = null;
+            try {
+                validateTargetMediaRelPath(targetRelPath);
+                File srcFile = resolveSafeLanTmpFile(cacheRelPath);
+                if (!srcFile.isFile()) {
+                    throw new IOException("待落盘的临时媒体文件不存在");
+                }
+                long srcLen = srcFile.length();
+                if (expectedSize >= 0 && srcLen != expectedSize) {
+                    throw new IOException("媒体文件大小不匹配（期望 " + expectedSize + "，实收 " + srcLen + "）");
+                }
+
+                File filesBase = getContext().getFilesDir().getCanonicalFile();
+                File contentRoot = new File(filesBase, "content").getCanonicalFile();
+                if (!contentRoot.exists() && !contentRoot.mkdirs()) {
+                    throw new IOException("无法创建离线内容根目录");
+                }
+                File targetFile = LibraryFile.child(contentRoot, targetRelPath);
+                if (targetFile.isDirectory()) {
+                    throw new IOException("目标路径与现有目录冲突");
+                }
+                File parentDir = targetFile.getParentFile();
+                if (parentDir == null) {
+                    throw new IOException("无效的目标目录");
+                }
+                if (!parentDir.exists() && !parentDir.mkdirs()) {
+                    throw new IOException("无法创建目标媒体目录");
+                }
+                if (!parentDir.isDirectory()) {
+                    throw new IOException("目标上级路径不是目录");
+                }
+
+                stageTmp = new File(parentDir, ".lan-stage-" + UUID.randomUUID() + ".tmp");
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                long copied = 0;
+                try (InputStream in = new FileInputStream(srcFile); OutputStream out = new FileOutputStream(stageTmp)) {
+                    byte[] buf = new byte[STREAM_BUF_BYTES];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (n > 0) {
+                            out.write(buf, 0, n);
+                            digest.update(buf, 0, n);
+                            copied += n;
+                        }
+                    }
+                    out.flush();
+                    ((FileOutputStream) out).getFD().sync();
+                }
+
+                if (copied != srcLen || (expectedSize >= 0 && copied != expectedSize)) {
+                    throw new IOException("媒体落盘字节数不符");
+                }
+
+                StringBuilder hex = new StringBuilder();
+                for (byte b : digest.digest()) {
+                    hex.append(String.format("%02x", b & 0xff));
+                }
+                String actualSha = hex.toString();
+                if (!expectedSha.isEmpty() && !actualSha.equals(expectedSha)) {
+                    throw new IOException("媒体文件 SHA-256 校验失败，可能传输损坏");
+                }
+
+                Os.rename(stageTmp.getPath(), targetFile.getPath());
+                stageTmp = null;
+                try {
+                    syncDir(parentDir);
+                } catch (Exception ignored) {
+                }
+                //noinspection ResultOfMethodCallIgnored
+                srcFile.delete();
+
+                JSObject res = new JSObject();
+                res.put("bytes", copied);
+                res.put("sha256", actualSha);
+                call.resolve(res);
+            } catch (Exception e) {
+                if (stageTmp != null && stageTmp.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    stageTmp.delete();
+                }
+                call.reject(e.getMessage() != null ? e.getMessage() : "媒体文件写入失败");
             }
         });
     }

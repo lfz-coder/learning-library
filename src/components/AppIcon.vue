@@ -3,11 +3,13 @@ import { computed, type Component } from 'vue'
 import {
   AlertCircle,
   ArrowLeftRight,
+  ArrowRight,
   Bold,
   Book,
   BookA,
   Bookmark,
   BookOpen,
+  BookText,
   Camera,
   Check,
   CheckSquare,
@@ -26,10 +28,15 @@ import {
   FileText,
   Flag,
   Folder,
+  Globe,
+  GraduationCap,
   Heading,
+  Headphones,
   Highlighter,
+  Home,
   Image,
   Italic,
+  LayoutGrid,
   Link,
   List,
   ListOrdered,
@@ -40,6 +47,8 @@ import {
   Moon,
   MoreHorizontal,
   Music,
+  Newspaper,
+  NotebookPen,
   PanelRight,
   Paperclip,
   Pause,
@@ -54,6 +63,7 @@ import {
   Repeat,
   RotateCcw,
   RotateCw,
+  ScrollText,
   Search,
   Settings,
   StickyNote,
@@ -85,6 +95,8 @@ export type IconName =
   | 'undo' | 'redo' | 'strikethrough' | 'link' | 'check-square' | 'minus'
   | 'table' | 'image' | 'video' | 'music' | 'terminal' | 'volume' | 'volume-x' | 'dictionary' | 'pin' | 'paperclip'
   | 'play' | 'pause' | 'subtitles' | 'camera' | 'repeat' | 'pip'
+  | 'graduation-cap' | 'scroll-text' | 'book-text' | 'newspaper' | 'headphones' | 'notebook-pen' | 'globe'
+  | 'home' | 'arrow-right' | 'layout-grid'
 
 const ICON_MAP: Record<IconName, Component> = {
   menu: Menu,
@@ -158,6 +170,16 @@ const ICON_MAP: Record<IconName, Component> = {
   camera: Camera,
   repeat: Repeat,
   pip: PictureInPicture2,
+  'graduation-cap': GraduationCap,
+  'scroll-text': ScrollText,
+  'book-text': BookText,
+  newspaper: Newspaper,
+  headphones: Headphones,
+  'notebook-pen': NotebookPen,
+  globe: Globe,
+  home: Home,
+  'arrow-right': ArrowRight,
+  'layout-grid': LayoutGrid,
 }
 
 const props = withDefaults(

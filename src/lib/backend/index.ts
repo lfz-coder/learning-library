@@ -1,6 +1,7 @@
 import { recoverFiles } from './fileCommit'
+import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
-import { CapacitorFileStore } from './capacitorFs'
+import { CapacitorFileStore, decodeContentUrlToRelPath, encodeContentRelPath } from './capacitorFs'
 import { CapacitorSqliteExecutor, serializeSql } from './capacitorSqlite'
 import { LocalBackendRouter } from './localRouter'
 import { runMigrations } from './migrations'
@@ -17,9 +18,14 @@ import type { BackendMode, BackendResponse } from './types'
 import type { ZipImportSummary } from './zipImport'
 
 export { UnsupportedFeatureError } from './types'
-export { SUPPORTED_LOCAL_IMPORT_ACCEPT } from './localImport'
+export {
+  SUPPORTED_LOCAL_IMPORT_ACCEPT,
+  SUPPORTED_LOCAL_IMPORT_EXTENSIONS,
+  SUPPORTED_LOCAL_REUPLOAD_ACCEPT,
+  SUPPORTED_LOCAL_REUPLOAD_EXTENSIONS,
+} from './localImport'
 export type { BackendMode, BackendResponse, FileStore, SqlExecutor } from './types'
-export type { ZipImportSummary } from './zipImport'
+export type { SingleSourceMetaPayload, ZipImportOptions, ZipImportSummary } from './zipImport'
 export type { LocalChapterImportResult, LocalImportFormat, LocalImportSummary } from './localImport'
 export type { LocalExportPayload } from './localExport'
 export type { OfflineDictionaryStatus } from './offlineDictionary'
@@ -78,9 +84,29 @@ export async function getLocalBackend(): Promise<LocalBackendRouter> {
   return localRouterPromise
 }
 
+let lifecycleBound = false
+
 export async function initBackend(): Promise<void> {
   if (isLocalBackend()) {
-    await getLocalBackend()
+    const router = await getLocalBackend()
+    router.autoBackup.start()
+    if (!lifecycleBound) {
+      lifecycleBound = true
+      if (typeof window !== 'undefined' && Capacitor.isNativePlatform()) {
+        void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+          if (!isActive) {
+            void router.autoBackup.flushIfDirty('background')
+          }
+        }).catch(() => {})
+      }
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') {
+            void router.autoBackup.flushIfDirty('background')
+          }
+        })
+      }
+    }
     void cleanupExportCache(5 * 60 * 1000)
     return
   }
@@ -88,19 +114,14 @@ export async function initBackend(): Promise<void> {
 }
 
 export function resolveContentUrl(urlOrRelPath: string): string {
+  const rawRel = decodeContentUrlToRelPath(urlOrRelPath)
   if (!isLocalBackend()) {
-    const normalized = urlOrRelPath.startsWith('/content/')
-      ? urlOrRelPath
-      : `/content/${urlOrRelPath.replace(/^\/+/, '')}`
-    return resolveDesktopUrl(normalized)
+    return resolveDesktopUrl(`/content/${encodeContentRelPath(rawRel)}`)
   }
-  const rel = urlOrRelPath.startsWith('/content/')
-    ? urlOrRelPath.slice('/content/'.length)
-    : urlOrRelPath.replace(/^\/+/, '')
   if (localFsInstance) {
-    return localFsInstance.toPublicUrl(rel)
+    return localFsInstance.toPublicUrl(rawRel)
   }
-  return `/content/${rel}`
+  return `/content/${encodeContentRelPath(rawRel)}`
 }
 
 export async function readLocalContentText(relPath: string): Promise<string | null> {
@@ -114,9 +135,12 @@ export async function importOfflineZipFile(file: File): Promise<ZipImportSummary
   return router.importZip(new Uint8Array(buf), file.name || 'offline-package.zip')
 }
 
-export async function importLocalFile(file: File): Promise<LocalImportSummary> {
+export async function importLocalFile(
+  file: File,
+  options?: { replaceSourceId?: string },
+): Promise<LocalImportSummary> {
   const router = await getLocalBackend()
-  return router.importLocalFile(file, file.name || 'document')
+  return router.importLocalFile(file, file.name || 'document', options)
 }
 
 export async function importLocalChapterFile(
@@ -126,6 +150,15 @@ export async function importLocalChapterFile(
 ): Promise<LocalChapterImportResult> {
   const router = await getLocalBackend()
   return router.importLocalChapter(sourceId, file, file.name || 'document', options)
+}
+
+export async function importHotSnapshotFile(
+  file: File,
+  mode: 'replace' | 'merge' = 'merge',
+): Promise<Record<string, unknown>> {
+  const router = await getLocalBackend()
+  const buf = await file.arrayBuffer()
+  return router.importHotSnapshot(new Uint8Array(buf), mode)
 }
 
 export async function exportLocalPayload(url: string): Promise<LocalExportPayload> {
@@ -221,6 +254,23 @@ export async function backendFetch(
   try {
     const router = await getLocalBackend()
     const result = await router.handle(input, method, parsedBody)
+    if (typeof result === 'string') {
+      return {
+        ok: true,
+        status: 200,
+        async json<T = unknown>() {
+          return JSON.parse(result) as T
+        },
+        async text() {
+          return result
+        },
+        headers: {
+          get(name: string) {
+            return name.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null
+          },
+        },
+      }
+    }
     const serialized = JSON.stringify(result)
     return {
       ok: true,

@@ -16,7 +16,26 @@ const props = defineProps<{
   filterMode?: 'all' | 'bookmarked' | 'review'
   bookmarkedIds?: Set<string>
   reviewIds?: Set<string>
+  progressMap?: Record<string, number>
 }>()
+
+const RING_CIRCUMFERENCE = 2 * Math.PI * 3.8
+
+function pageProgress(pageId: string): number {
+  const raw = props.progressMap?.[pageId] ?? 0
+  return Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : 0
+}
+
+function progressState(pct: number): 'empty' | 'partial' | 'done' {
+  if (pct >= 100) return 'done'
+  if (pct > 0) return 'partial'
+  return 'empty'
+}
+
+function ringDashOffset(pct: number): string {
+  const clamped = Math.max(1, Math.min(99, pct))
+  return (RING_CIRCUMFERENCE * (1 - clamped / 100)).toFixed(2)
+}
 
 const emit = defineEmits<{
   select: [page: ContentPage]
@@ -388,7 +407,43 @@ watch(
         >
           <AppIcon :name="row.expanded ? 'chevron-down' : 'chevron-right'" :size="13" />
         </button>
-        <span v-else class="tree-dot" aria-hidden="true">·</span>
+        <span
+          v-else
+          class="tree-dot"
+          :class="'is-' + progressState(pageProgress(row.page.id))"
+          :data-progress="pageProgress(row.page.id)"
+          :data-progress-state="progressState(pageProgress(row.page.id))"
+          aria-hidden="true"
+        >
+          <svg class="tree-progress-svg" viewBox="0 0 10 10" width="10" height="10" focusable="false">
+            <circle
+              v-if="pageProgress(row.page.id) <= 0"
+              cx="5"
+              cy="5"
+              r="1.9"
+              class="tree-ring-empty"
+            />
+            <template v-else-if="pageProgress(row.page.id) < 100">
+              <circle cx="5" cy="5" r="3.8" class="tree-ring-track" />
+              <circle
+                cx="5"
+                cy="5"
+                r="3.8"
+                class="tree-ring-arc"
+                :stroke-dasharray="RING_CIRCUMFERENCE.toFixed(2)"
+                :stroke-dashoffset="ringDashOffset(pageProgress(row.page.id))"
+                transform="rotate(-90 5 5)"
+              />
+            </template>
+            <circle
+              v-else
+              cx="5"
+              cy="5"
+              r="3.5"
+              class="tree-ring-done"
+            />
+          </svg>
+        </span>
 
         <button
           type="button"

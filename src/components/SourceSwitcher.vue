@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { SourceConfig, SourceGroup } from '../types/library'
+import { getSourceKindIcon, getSourceKindLabel, getSourceKindSearchText } from '../lib/sourceKinds'
 import AppIcon from './AppIcon.vue'
 
 const props = withDefaults(
@@ -23,13 +24,6 @@ const query = ref('')
 const root = ref<HTMLElement>()
 const collapsedIds = ref<Set<string>>(new Set())
 
-const kindLabels: Record<SourceConfig['kind'], string> = {
-  book: '书籍',
-  course: '课程',
-  website: '网站',
-  file: '文件',
-}
-
 const active = computed(() => props.sources.find(s => s.id === props.activeId))
 const searching = computed(() => query.value.trim().length > 0)
 const showSearch = computed(() => props.sources.length > 1)
@@ -37,7 +31,9 @@ const showSearch = computed(() => props.sources.length > 1)
 const filtered = computed(() => {
   const term = query.value.trim().toLocaleLowerCase()
   if (!term) return props.sources
-  return props.sources.filter(s => (s.name + ' ' + s.description).toLocaleLowerCase().includes(term))
+  return props.sources.filter(s =>
+    (s.name + ' ' + s.description + ' ' + getSourceKindSearchText(s.kind)).toLocaleLowerCase().includes(term),
+  )
 })
 
 function sortPinned(list: SourceConfig[]): SourceConfig[] {
@@ -120,7 +116,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
       @click="open = !open"
     >
       <span class="source-trigger-main">
-        <AppIcon name="book-open" :size="15" />
+        <AppIcon :name="active ? getSourceKindIcon(active.kind) : 'book-open'" :size="15" />
         <span class="source-trigger-name" :title="active?.name">{{ active?.name || '选择资料源' }}</span>
       </span>
       <AppIcon name="chevron-down" :size="14" />
@@ -160,7 +156,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
                 <AppIcon v-else name="pin" :size="13" class="source-option-pin" />
                 <span class="source-option-name" :title="s.name">{{ s.name }}</span>
               </span>
-              <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
+              <span class="kind-tag">{{ getSourceKindLabel(s.kind) }}</span>
             </button>
           </div>
 
@@ -197,10 +193,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
                 >
                   <span class="source-option-left">
                     <AppIcon v-if="s.id === activeId" name="check" :size="14" />
-                    <AppIcon v-else name="book" :size="14" />
+                    <AppIcon v-else :name="getSourceKindIcon(s.kind)" :size="14" />
                     <span class="source-option-name" :title="s.name">{{ s.name }}</span>
                   </span>
-                  <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
+                  <span class="kind-tag">{{ getSourceKindLabel(s.kind) }}</span>
                 </button>
               </div>
             </div>
@@ -221,10 +217,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
             >
               <span class="source-option-left">
                 <AppIcon v-if="s.id === activeId" name="check" :size="14" />
-                <AppIcon v-else name="book" :size="14" />
+                <AppIcon v-else :name="getSourceKindIcon(s.kind)" :size="14" />
                 <span class="source-option-name" :title="s.name">{{ s.name }}</span>
               </span>
-              <span class="kind-tag">{{ kindLabels[s.kind] }}</span>
+              <span class="kind-tag">{{ getSourceKindLabel(s.kind) }}</span>
             </button>
           </template>
         </template>

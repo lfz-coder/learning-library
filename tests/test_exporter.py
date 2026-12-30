@@ -308,6 +308,37 @@ class ExporterTests(unittest.TestCase):
         self.assertIn('label="x&quot;&lt;y"', md)
         self.assertNotIn('label="x"<y"', md)
 
+    def test_export_source_zip_emits_source_kind_except_legacy_file(self) -> None:
+        from server.models import SourceConfig
+
+        self.store.save_source(SourceConfig("paper-src", "论文样例", "", kind="paper"))
+        self.chapters.change("paper-src", None, "create", {"title": "摘要", "body": "<p>正文</p>"})
+        _, raw_zip = export_source_zip(self.store, self.chapters, "paper-src")
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+            md = zf.read("01-摘要.md").decode("utf-8")
+        self.assertIn('source_kind: "paper"', md)
+
+        self.store.save_source(SourceConfig("legacy-file-src", "旧文件", "", kind="file"))
+        self.chapters.change("legacy-file-src", None, "create", {"title": "内容", "body": "<p>正文</p>"})
+        _, raw_file_zip = export_source_zip(self.store, self.chapters, "legacy-file-src")
+        with zipfile.ZipFile(io.BytesIO(raw_file_zip), "r") as zf:
+            md_file = zf.read("01-内容.md").decode("utf-8")
+        self.assertNotIn("source_kind:", md_file)
+
+    def test_export_source_zip_sanitizes_newlines_and_escapes_backslashes_in_source_kind(self) -> None:
+        from server.lan_transfer import _parse_frontmatter
+        from server.models import SourceConfig
+
+        tricky_kind = 'lab\\notes "v1"\nsource_id: hijacked'
+        self.store.save_source(SourceConfig("tricky-src", "特殊类型", "", kind=tricky_kind))
+        self.chapters.change("tricky-src", None, "create", {"title": "章一", "body": "<p>正文</p>"})
+        _, raw_zip = export_source_zip(self.store, self.chapters, "tricky-src")
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+            md = zf.read("01-章一.md").decode("utf-8")
+        meta, _ = _parse_frontmatter(md)
+        self.assertEqual(meta["source_id"], "tricky-src")
+        self.assertEqual(meta["source_kind"], 'lab\\notes "v1" source_id: hijacked')
+
 
 if __name__ == "__main__":
     unittest.main()

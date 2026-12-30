@@ -137,7 +137,201 @@ test('desktop: enhanced Koma comic variables and halftone chrome leave reading p
   expect(metrics.komaShadow).toContain('3px 3px 0')
   expect(metrics.appBarBgImage).toContain('radial-gradient')
   expect(metrics.readerBgImage).toBe('none')
-  expect(metrics.settingsShadow).toContain('3px 3px 0px')
+  expect(metrics.settingsShadow).not.toBe('none')
+})
+
+test('desktop: pure-CSS plush material renders WebP micro-fiber tiles, stitching, hover fleece guard, and zero plush canvases', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await page.getByRole('button', { name: '阅读设置' }).click()
+
+  const plushHeader = page.locator('.settings-panel .theme-cat[data-theme-category="plush"] .theme-cat-header')
+  await plushHeader.click()
+
+  for (const mode of ['plush-cream', 'plush-cocoa'] as const) {
+    await page.locator(`button[data-theme-option="${mode}"]`).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', mode)
+    await expect(page.locator('html')).toHaveAttribute('data-material', 'plush')
+    await expect(page.locator('html')).toHaveAttribute('data-sound-pack', 'plush')
+    await expect(page.locator('.reading-app')).toHaveAttribute('data-material', 'plush')
+    await expect(page.locator('.settings-panel .sound-pack-pill')).toHaveText('绒布闷音')
+
+    const expectedTile = mode === 'plush-cocoa' ? 'plush-cocoa-tile.webp' : 'plush-cream-tile.webp'
+    const metrics = await page.evaluate(() => {
+      const appBarStyle = getComputedStyle(document.querySelector('.app-bar')!)
+      const settingsStyle = getComputedStyle(document.querySelector('.settings-panel')!)
+      const readerMainStyle = getComputedStyle(document.querySelector('.reading-main')!)
+      const catalogStyle = getComputedStyle(document.querySelector('.catalog-rail')!)
+      return {
+        appBarBgImage: appBarStyle.backgroundImage,
+        catalogBgImage: catalogStyle.backgroundImage,
+        settingsBgImage: settingsStyle.backgroundImage,
+        settingsOutlineStyle: settingsStyle.outlineStyle,
+        settingsShadow: settingsStyle.boxShadow,
+        readerBgImage: readerMainStyle.backgroundImage,
+        hasHook: '__PLUSH_PHYSICS__' in window,
+        furCanvases: document.querySelectorAll('.plush-fur-canvas').length,
+        napCanvases: document.querySelectorAll('.plush-nap-canvas').length,
+      }
+    })
+
+    expect(metrics.appBarBgImage).toContain(expectedTile)
+    expect(metrics.catalogBgImage).toContain(expectedTile)
+    expect(metrics.settingsBgImage).toContain(expectedTile)
+    expect(metrics.settingsOutlineStyle).toBe('none')
+    expect(metrics.settingsShadow).toContain('inset')
+    expect(metrics.readerBgImage).toBe('none')
+    expect(metrics.hasHook).toBe(false)
+    expect(metrics.furCanvases).toBe(0)
+    expect(metrics.napCanvases).toBe(0)
+  }
+
+  // Verify hovering "经典护眼" collapsible header never wipes plush fleece texture
+  const classicCat = page.locator('.settings-panel .theme-cat[data-theme-category="classic"]')
+  const classicHeader = classicCat.locator('.theme-cat-header')
+  const hdrBox = (await classicHeader.boundingBox())!
+  await page.mouse.move(hdrBox.x + hdrBox.width * 0.45, hdrBox.y + hdrBox.height * 0.5)
+  const hoverCheck = await page.evaluate(() => {
+    const cat = document.querySelector('.settings-panel .theme-cat[data-theme-category="classic"]')!
+    const hdr = cat.querySelector('.theme-cat-header')!
+    const catCs = getComputedStyle(cat)
+    const hdrCs = getComputedStyle(hdr)
+    return {
+      catBgImage: catCs.backgroundImage,
+      catOutlineStyle: catCs.outlineStyle,
+      hdrBgColor: hdrCs.backgroundColor,
+    }
+  })
+  expect(hoverCheck.catBgImage).toContain('plush-cocoa-tile.webp')
+  expect(hoverCheck.catOutlineStyle).toBe('none')
+  expect(hoverCheck.hdrBgColor).toBe('rgba(0, 0, 0, 0)')
+
+  // Switching away to classic theme leaves zero canvases and classic material
+  await classicHeader.click()
+  await page.locator('button[data-theme-option="paper"]').click()
+  await expect(page.locator('html')).toHaveAttribute('data-material', 'classic')
+  const afterSwitch = await page.evaluate(() => ({
+    hasHook: '__PLUSH_PHYSICS__' in window,
+    furCanvases: document.querySelectorAll('.plush-fur-canvas').length,
+    napCanvases: document.querySelectorAll('.plush-nap-canvas').length,
+  }))
+  expect(afterSwitch.hasHook).toBe(false)
+  expect(afterSwitch.furCanvases).toBe(0)
+  expect(afterSwitch.napCanvases).toBe(0)
+})
+
+test('desktop: anti-freeze regression — rapid theme switching and chapter switching under Mermaid chapters', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text())
+  })
+  page.on('pageerror', err => pageErrors.push(String(err)))
+
+  const mermaidA = [
+    'flowchart LR',
+    '  A["客户端入口"] --> B["任务调度器"]',
+    '  B --> C["渲染管线"]',
+    '  C --> D["稳定性监控"]',
+  ].join('\n')
+  const mermaidB = [
+    'sequenceDiagram',
+    '  participant UI as 主线程',
+    '  participant Worker as 后台线程',
+    '  UI->>Worker: 提交渲染任务',
+    '  Worker-->>UI: 返回结果',
+  ].join('\n')
+
+  await page.route('**/api/library/d2l-zh/chapters', route => route.fulfill({
+    json: {
+      pages: [
+        { id: 'mermaid-a', sourceId: 'd2l-zh', title: 'Mermaid 章节 A', localPath: 'mermaid-a.html', order: 0 },
+        { id: 'mermaid-b', sourceId: 'd2l-zh', title: 'Mermaid 章节 B', localPath: 'mermaid-b.html', order: 1 },
+      ],
+      trash: [],
+    },
+  }))
+  await page.route('**/mermaid-a.html', route => route.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: `<!doctype html><html><body><article><h1>Mermaid 章节 A</h1><div class="rich-mermaid" data-mermaid="${mermaidA.replace(/"/g, '&quot;')}"><pre class="rich-mermaid-source"><code class="language-mermaid">${mermaidA}</code></pre></div><pre data-lang="ts"><code>const ok = true</code></pre><table><thead><tr><th>项</th><th>状态</th></tr></thead><tbody><tr><td>毛绒</td><td>纯 CSS</td></tr></tbody></table></article></body></html>`,
+  }))
+  await page.route('**/mermaid-b.html', route => route.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: `<!doctype html><html><body><article><h1>Mermaid 章节 B</h1><div class="rich-mermaid" data-mermaid="${mermaidB.replace(/"/g, '&quot;')}"><pre class="rich-mermaid-source"><code class="language-mermaid">${mermaidB}</code></pre></div></article></body></html>`,
+  }))
+
+  await page.goto('/')
+  await expect(page.locator('.snapshot .rich-mermaid-canvas svg').first()).toBeVisible({ timeout: 15000 })
+
+  await page.getByRole('button', { name: '阅读设置' }).click()
+  const sequence: Array<{ cat: string; theme: string }> = [
+    { cat: 'plush', theme: 'plush-cream' },
+    { cat: 'plush', theme: 'plush-cocoa' },
+    { cat: 'classic', theme: 'paper' },
+    { cat: 'glass', theme: 'glass-glacier' },
+    { cat: 'plush', theme: 'plush-cream' },
+    { cat: 'frosted', theme: 'frosted-dusk' },
+    { cat: 'plush', theme: 'plush-cocoa' },
+    { cat: 'cartoon', theme: 'cartoon-peach' },
+    { cat: 'plush', theme: 'plush-cream' },
+    { cat: 'classic', theme: 'paper' },
+    { cat: 'plush', theme: 'plush-cocoa' },
+    { cat: 'plush', theme: 'plush-cream' },
+  ]
+
+  const startedAt = Date.now()
+  for (let i = 0; i < sequence.length; i++) {
+    const step = sequence[i]
+    const catEl = page.locator(`.settings-panel .theme-cat[data-theme-category="${step.cat}"]`)
+    const header = catEl.locator('.theme-cat-header')
+    if ((await header.getAttribute('aria-expanded')) !== 'true') {
+      await header.click()
+    }
+    await catEl.locator(`button[data-theme-option="${step.theme}"]`).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', step.theme)
+
+    if (i === 5) {
+      await page.getByRole('navigation', { name: '资料目录' }).getByRole('button', { name: 'Mermaid 章节 B', exact: true }).click()
+      await expect(page.locator('.snapshot .rich-mermaid-canvas svg').first()).toBeVisible({ timeout: 15000 })
+      if (!(await page.locator('.settings-panel').isVisible())) {
+        await page.getByRole('button', { name: '阅读设置' }).click()
+        await expect(page.locator('.settings-panel')).toBeVisible()
+      }
+    }
+  }
+
+  // Switch back to chapter A under plush-cream and verify main-thread responsiveness & plush rich-block styles
+  await page.getByRole('navigation', { name: '资料目录' }).getByRole('button', { name: 'Mermaid 章节 A', exact: true }).click()
+  await expect(page.locator('.snapshot .rich-mermaid-canvas svg').first()).toBeVisible({ timeout: 15000 })
+
+  const elapsedMs = Date.now() - startedAt
+  expect(elapsedMs).toBeLessThan(15000)
+
+  const check = await page.evaluate(async () => {
+    const t0 = performance.now()
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    const rafDelayMs = performance.now() - t0
+    const mermaidCard = document.querySelector('.snapshot .rich-mermaid')
+    const mermaidCs = mermaidCard ? getComputedStyle(mermaidCard) : null
+    return {
+      rafDelayMs,
+      hasHook: '__PLUSH_PHYSICS__' in window,
+      furCanvases: document.querySelectorAll('.plush-fur-canvas').length,
+      napCanvases: document.querySelectorAll('.plush-nap-canvas').length,
+      mermaidBgImage: mermaidCs?.backgroundImage ?? '',
+      mermaidOutlineStyle: mermaidCs?.outlineStyle ?? '',
+    }
+  })
+
+  expect(check.hasHook).toBe(false)
+  expect(check.furCanvases).toBe(0)
+  expect(check.napCanvases).toBe(0)
+  expect(check.rafDelayMs).toBeLessThan(1000)
+  expect(check.mermaidBgImage).toContain('plush-cream-tile.webp')
+  expect(check.mermaidOutlineStyle).toBe('none')
+  expect(consoleErrors).toEqual([])
+  expect(pageErrors).toEqual([])
 })
 
 test.describe('mobile narrow viewport & touch press feedback', () => {
@@ -209,4 +403,122 @@ test('all 24 theme cards switch the document and application together', async ({
     }
   }
   expect(themes.size).toBe(24)
+})
+
+test('desktop: all 6 material families render distinct chrome + synced article rich blocks with zero Canvas & 60fps RAF', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text())
+  })
+  page.on('pageerror', err => pageErrors.push(String(err)))
+
+  const mermaidSrc = [
+    'flowchart LR',
+    '  A["输入"] --> B["材质引擎"]',
+    '  B --> C["渲染输出"]',
+  ].join('\n')
+
+  await page.route('**/api/library/d2l-zh/chapters', route => route.fulfill({
+    json: {
+      pages: [{ id: 'rich', sourceId: 'd2l-zh', title: '材质富文本验证', localPath: 'rich.html', order: 0 }],
+      trash: [],
+    },
+  }))
+  await page.route('**/rich.html', route => route.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: `<!doctype html><html><body><article><h1>材质富文本验证</h1><div class="rich-mermaid" data-mermaid="${mermaidSrc.replace(/"/g, '&quot;')}"><pre class="rich-mermaid-source"><code class="language-mermaid">${mermaidSrc}</code></pre></div><pre data-lang="ts"><code>export const material = 'pure-css'</code></pre><table><thead><tr><th>材质</th><th>实现</th></tr></thead><tbody><tr><td>全部 6 套</td><td>纯 CSS</td></tr></tbody></table><blockquote><p>正文文字始终锐利清晰。</p></blockquote></article></body></html>`,
+  }))
+
+  await page.goto('/')
+  await expect(page.locator('.snapshot .rich-mermaid-canvas svg').first()).toBeVisible({ timeout: 15000 })
+  await page.getByRole('button', { name: '阅读设置' }).click()
+
+  const materialCases: Array<{
+    cat: string
+    theme: string
+    material: string
+  }> = [
+    { cat: 'classic', theme: 'paper', material: 'classic' },
+    { cat: 'koma', theme: 'koma-paper', material: 'manga' },
+    { cat: 'koma', theme: 'koma-night', material: 'manga' },
+    { cat: 'plush', theme: 'plush-cream', material: 'plush' },
+    { cat: 'cartoon', theme: 'cartoon-peach', material: 'cartoon' },
+    { cat: 'cartoon', theme: 'cartoon-starlight', material: 'cartoon' },
+    { cat: 'glass', theme: 'glass-glacier', material: 'glass' },
+    { cat: 'glass', theme: 'glass-obsidian', material: 'glass' },
+    { cat: 'frosted', theme: 'frosted-mist', material: 'frosted' },
+    { cat: 'frosted', theme: 'frosted-dusk', material: 'frosted' },
+  ]
+
+  const startedAt = Date.now()
+  for (const item of materialCases) {
+    const catEl = page.locator(`.settings-panel .theme-cat[data-theme-category="${item.cat}"]`)
+    const header = catEl.locator('.theme-cat-header')
+    if ((await header.getAttribute('aria-expanded')) !== 'true') {
+      await header.click()
+    }
+    await catEl.locator(`button[data-theme-option="${item.theme}"]`).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', item.theme)
+    await expect(page.locator('html')).toHaveAttribute('data-material', item.material)
+    await expect(page.locator('.reading-app')).toHaveAttribute('data-material', item.material)
+
+    const probe = await page.evaluate(async () => {
+      const t0 = performance.now()
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      const rafMs = performance.now() - t0
+      const appCs = getComputedStyle(document.querySelector('.reading-app')!)
+      const settingsCs = getComputedStyle(document.querySelector('.settings-panel')!)
+      const mermaidCs = getComputedStyle(document.querySelector('.snapshot .rich-mermaid')!)
+      const thCs = getComputedStyle(document.querySelector('.snapshot th')!)
+      const readerCs = getComputedStyle(document.querySelector('.reading-main')!)
+      const searchInput = document.querySelector('.search-box input')
+      const searchInputBorderWidth = searchInput ? getComputedStyle(searchInput).borderTopWidth : '0px'
+      return {
+        rafMs,
+        canvasCount: document.querySelectorAll('canvas').length,
+        appBgImage: appCs.backgroundImage,
+        settingsBorderWidth: settingsCs.borderTopWidth,
+        settingsShadow: settingsCs.boxShadow,
+        settingsBackdrop: settingsCs.backdropFilter || (settingsCs as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter || '',
+        mermaidBgImage: mermaidCs.backgroundImage,
+        mermaidShadow: mermaidCs.boxShadow,
+        mermaidBorderWidth: mermaidCs.borderTopWidth,
+        thBgImage: thCs.backgroundImage,
+        readerBgImage: readerCs.backgroundImage,
+        searchInputBorderWidth,
+      }
+    })
+
+    expect(probe.canvasCount).toBe(0)
+    expect(probe.rafMs).toBeLessThan(250)
+    expect(probe.readerBgImage).toBe('none')
+    expect(probe.searchInputBorderWidth).toBe('0px')
+
+    if (item.material === 'glass') {
+      expect(probe.appBgImage).toContain('radial-gradient')
+      expect(probe.settingsBackdrop).toContain('blur(')
+      expect(probe.mermaidBgImage).toContain('linear-gradient')
+    } else if (item.material === 'frosted') {
+      expect(probe.settingsBackdrop).toContain('blur(')
+      expect(probe.mermaidBgImage).toContain('radial-gradient')
+      expect(probe.thBgImage).toContain('radial-gradient')
+    } else if (item.material === 'cartoon') {
+      expect(probe.settingsBorderWidth).toBe('1px')
+      expect(probe.mermaidBorderWidth).toBe('1px')
+      expect(probe.settingsShadow).not.toBe('none')
+    } else if (item.material === 'manga') {
+      expect(probe.appBgImage).toContain('radial-gradient')
+      expect(probe.mermaidBgImage).toContain('radial-gradient')
+      expect(probe.thBgImage).toContain('radial-gradient')
+      expect(probe.settingsBorderWidth).toBe('1px')
+    } else if (item.material === 'plush') {
+      expect(probe.mermaidBgImage).toContain('plush-cream-tile.webp')
+    }
+  }
+
+  expect(Date.now() - startedAt).toBeLessThan(15000)
+  expect(consoleErrors).toEqual([])
+  expect(pageErrors).toEqual([])
 })

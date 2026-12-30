@@ -34,7 +34,11 @@ const props = defineProps<{
   togglePinSource?: (id: string, pinned: boolean) => Promise<SourceConfig>
   moveSourceToGroup?: (id: string, groupId: string | null) => Promise<SourceConfig>
   convertSources?: string[]
-  uploadFiles?: (files: File[], target: 'html' | 'md' | ((file: File) => 'html' | 'md')) => Promise<ImportTask[]>
+  uploadFiles?: (
+    files: File[],
+    target: 'html' | 'md' | ((file: File) => 'html' | 'md'),
+    options?: { replaceSourceId?: string },
+  ) => Promise<ImportTask[]>
   clearingTasks?: boolean
   clearingDiagnostics?: boolean
 }>()

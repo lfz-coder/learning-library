@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { SourceConfig, SourceGroup } from '../types/library'
 import type { ThemeMode } from '../composables/useTheme'
 import { searchLibrary, type SearchCounts, type SearchDocType, type SearchHit } from '../lib/searchApi'
+import { getSourceKindIcon, getSourceKindLabel, getSourceKindSearchText } from '../lib/sourceKinds'
 import { useBottomSheetDrag } from '../composables/useBottomSheetDrag'
 import AppIcon, { type IconName } from './AppIcon.vue'
 
@@ -109,7 +110,15 @@ const filteredSources = computed(() => {
   const list = sortedSources.value
   if (!q) return list.slice(0, 6)
   return list
-    .filter(s => matchesLocal(q, [s.name, s.id, s.description || '', groupNameMap.value.get(s.groupId || '') || '']))
+    .filter(s =>
+      matchesLocal(q, [
+        s.name,
+        s.id,
+        s.description || '',
+        groupNameMap.value.get(s.groupId || '') || '',
+        getSourceKindSearchText(s.kind),
+      ]),
+    )
     .slice(0, 5)
 })
 
@@ -582,7 +591,7 @@ onBeforeUnmount(() => {
                   <!-- Source item -->
                   <template v-if="item.kind === 'source'">
                     <span class="cmdk-item-icon">
-                      <AppIcon :name="item.source.pinned ? 'pin' : 'book'" :size="15" />
+                      <AppIcon :name="item.source.pinned ? 'pin' : getSourceKindIcon(item.source.kind)" :size="15" />
                     </span>
                     <div class="cmdk-item-main">
                       <div class="cmdk-item-head">
@@ -593,6 +602,7 @@ onBeforeUnmount(() => {
                           </template>
                         </span>
                         <span v-if="item.source.id === activeSourceId" class="cmdk-badge cmdk-badge-accent">当前</span>
+                        <span class="cmdk-badge">{{ getSourceKindLabel(item.source.kind) }}</span>
                         <span v-if="item.source.groupId && groupNameMap.get(item.source.groupId)" class="cmdk-badge">
                           {{ groupNameMap.get(item.source.groupId) }}
                         </span>

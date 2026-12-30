@@ -6,9 +6,11 @@ const TWO_PAGE_XML = `<mxfile host="koma" version="1.1.0">
       <root>
         <mxCell id="0"/>
         <mxCell id="1" parent="0"/>
-        <mxCell id="2" value="核心网关" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="1">
-          <mxGeometry x="60" y="60" width="140" height="60" as="geometry"/>
-        </mxCell>
+        <object id="2" label="核心网关" link="data:page/id,pg-2">
+          <mxCell style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+            <mxGeometry x="60" y="60" width="140" height="60" as="geometry"/>
+          </mxCell>
+        </object>
       </root>
     </mxGraphModel>
   </diagram>
@@ -53,7 +55,9 @@ const PAGE2_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 180"
 async function checkExportedPages(fig: import('@playwright/test').Locator, request: import('@playwright/test').APIRequestContext) {
   const urls = (await fig.getAttribute('data-drawio-page-svgs'))!.split(',')
   expect(urls).toHaveLength(2)
-  expect(await (await request.get(urls[0])).text()).toContain('核心网关')
+  const first = await (await request.get(urls[0])).text()
+  expect(first).toContain('核心网关')
+  expect(first).toContain('data:page/id,pg-2')
   expect(await (await request.get(urls[1])).text()).toContain('SQLite WAL')
 }
 
@@ -240,11 +244,17 @@ test('fullscreen offline draw.io editor: loads same-origin offline webapp, saves
   const fig = page.locator('figure.rich-drawio').first()
   await expect(fig).toBeVisible()
 
+  await page.route('**/vendor/drawio/index.html*', route =>
+    route.fulfill({ status: 503, contentType: 'text/plain', body: 'offline' }), { times: 1 })
   // Click "编辑图表" in reading mode
   await fig.locator('button[data-drawio-action="edit"]').click()
 
   const modal = page.locator('[data-drawio-editor-modal="1"]')
   await expect(modal).toBeVisible()
+  const alert = modal.getByRole('alert')
+  await expect(alert).toContainText('加载失败')
+  await expect(alert).not.toContainText(/npm|prepare:drawio|python/i)
+  await modal.getByRole('button', { name: '重试' }).click()
   const iframe = modal.locator('iframe.drawio-editor-iframe')
   await expect(iframe).toBeVisible()
   const srcAttr = await iframe.getAttribute('src')
@@ -405,6 +415,9 @@ test('mobile touch gestures: pan-y unzoomed, Pointer Events pinch to 300% + sing
   expect(mobileUiMetrics.editTapHighlight).toBe('rgba(0, 0, 0, 0)')
   expect(mobileUiMetrics.tabTapHighlight).toBe('rgba(0, 0, 0, 0)')
 
+  // On narrow screens the initial fit is smaller than native size.
+  await fig.locator('[data-drawio-action="actual"]').click()
+  await expect(fig).toHaveAttribute('data-drawio-committed-zoom', '100')
   // 3. Simulate two-finger Pointer Events pinch-to-zoom from 100% -> 300% (distance 60 -> 180)
   await viewport.evaluate(el => {
     const rect = el.getBoundingClientRect()
@@ -467,6 +480,7 @@ test('mobile touch gestures: pan-y unzoomed, Pointer Events pinch to 300% + sing
     fire('pointerup', cx + 45, cy - 30)
   })
 
+  await expect(fig.locator('.rich-drawio-vector-layer')).toHaveAttribute('data-drawio-pan','45,-30')
   const panState = await fig.locator('.rich-drawio-vector-layer').evaluate(el => ({
     panAttr: (el as HTMLElement).dataset.drawioPan || '',
     transform: (el as HTMLElement).style.transform || '',
@@ -478,6 +492,7 @@ test('mobile touch gestures: pan-y unzoomed, Pointer Events pinch to 300% + sing
   await fig.locator('button[data-drawio-action="fullscreen"]').click()
   const lightbox = page.locator('[data-drawio-lightbox="1"]')
   await expect(lightbox).toBeVisible()
+  await lightbox.locator('[data-drawio-action=lb-actual]').click()
   await lightbox.locator('.rich-drawio-lightbox-viewport').evaluate(el => {
     const rect = el.getBoundingClientRect()
     const cx = rect.left + rect.width / 2
@@ -766,7 +781,11 @@ test('large vector zoom samples animation frames and commits 400% without bitmap
       el.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:i%24<12 ? -1 : 1,cancelable:true}))
     }
     const gaps = times.slice(1).map((t,i)=>t-times[i]).sort((a,b)=>a-b)
-    for (let i=0;i<12;i++) el.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:-1,cancelable:true}))
+    const rect = el.getBoundingClientRect()
+    for (let i=0;i<18;i++) el.dispatchEvent(new WheelEvent('wheel',{
+      ctrlKey:true,deltaY:-120,cancelable:true,
+      clientX:rect.left+el.clientWidth/2,clientY:rect.top+el.clientHeight/2,
+    }))
     return {frames:gaps.length, fps:120000/(times[120]-times[0]), p95ms:gaps[113], maxMs:gaps[119]}
   })
   console.log('[drawio-zoom-rAF]',JSON.stringify(stats))
@@ -776,7 +795,7 @@ test('large vector zoom samples animation frames and commits 400% without bitmap
   await expect(inline).toHaveAttribute('width','20000')
   await expect(inline).toHaveAttribute('height','9600')
   expect(await inline.evaluate(el=>el.getBoundingClientRect().width)).toBe(20000)
-  expect(await fig.locator('.rich-drawio-vector-layer').evaluate(el=>getComputedStyle(el).transform)).toBe('none')
+  expect(await fig.locator('.rich-drawio-vector-layer').evaluate(el=>el.style.transform)).not.toContain('scale(')
   await request.delete('/api/library/d2l-zh/chapters/' + encodeURIComponent(id))
 })
 
@@ -824,5 +843,315 @@ test('Markdown media insertion saves an editable diagram directive and renders t
     expect(saved).toContain('.drawio')
   } finally {
     await request.delete(url)
+  }
+})
+
+test('full-canvas HTML labels respect node bounds, drag threshold, anchored zoom and history', async ({page, request}) => {
+  const svg = PAGE1_SVG.replace('x="24" y="30" width="160" height="60">',
+    'x="0" y="0" width="100%" height="100%" style="pointer-events:all">')
+    .replace('fill="#dbeafe" stroke="#2563eb"', 'fill="none" stroke="none"')
+  const saved = await (await request.post('/api/sources/d2l-zh/diagrams', {
+    data: {xml:TWO_PAGE_XML, pageSvgs:[svg, PAGE2_SVG], title:'透明链接'},
+  })).json()
+  const title = '图表命中测试'
+  const body = `<figure class="rich-drawio" data-drawio-src="${saved.drawioUrl}"
+    data-drawio-page-svgs="${saved.pageSvgs.join(',')}" data-drawio-page-ids="pg-1|pg-2">
+    <div class="rich-drawio-canvas"><img src="${saved.svgUrl}"></div></figure>`
+  const {id} = await (await request.post('/api/library/d2l-zh/chapters', {data:{title,body}})).json()
+  await page.goto('/')
+  await page.getByRole('button',{name:title}).click()
+  const fig = page.locator('figure.rich-drawio').first()
+  const viewport = fig.locator('.rich-drawio-viewport')
+  const layer = fig.locator('.rich-drawio-vector-layer')
+  const drawing = layer.locator('svg.rich-drawio-svg')
+  await drawing.waitFor()
+  const r = (await drawing.boundingBox())!
+  await page.mouse.click(r.x + 300, r.y + 150)
+  await page.mouse.move(r.x + 80, r.y + 50)
+  await page.mouse.down()
+  await page.mouse.move(r.x + 95, r.y + 60, {steps:3})
+  await page.mouse.up()
+  await expect(layer).toHaveAttribute('data-drawio-pan',/^1[456],(9|10|11)$/)
+  const priorPan = (await layer.getAttribute('data-drawio-pan'))!
+  await expect(fig).toHaveAttribute('data-drawio-active-page','0')
+  await page.mouse.click(r.x + 90, r.y + 60)
+  await expect(fig).toHaveAttribute('data-drawio-active-page','1')
+  await expect(layer).toHaveAttribute('data-drawio-pan','0,0')
+  await fig.locator('[data-drawio-action="back"]').click()
+  await expect(layer).toHaveAttribute('data-drawio-pan',priorPan)
+  const result = await viewport.evaluate(async el => {
+    const svg = el.querySelector('svg')!
+    const before = svg.getBoundingClientRect()
+    const clientX = Math.round(before.x+100), clientY = Math.round(before.y+55)
+    const scroll = el.dispatchEvent(new WheelEvent('wheel',{deltaY:100,cancelable:true}))
+    el.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,clientX,clientY,deltaY:-100,cancelable:true}))
+    await new Promise(r=>requestAnimationFrame(r))
+    const mid = svg.getBoundingClientRect()
+    await new Promise(r=>setTimeout(r,250))
+    const after = svg.getBoundingClientRect()
+    return {scroll, drift: Math.hypot(after.x-mid.x,after.y-mid.y),
+      anchor: Math.hypot(after.x+(clientX-before.x)*after.width/before.width-clientX,
+        after.y+(clientY-before.y)*after.height/before.height-clientY)}
+  })
+  expect(result.scroll).toBe(true)
+  expect(result.anchor).toBeLessThan(0.1)
+  expect(result.drift).toBeLessThan(0.1)
+  await fig.locator('[data-drawio-action="fullscreen"]').click()
+  const full = page.locator('.rich-drawio-lightbox')
+  const surface = full.locator('.rich-drawio-lightbox-viewport')
+  await surface.dispatchEvent('wheel',{deltaX:30,deltaY:0})
+  await expect(full).toHaveAttribute('data-drawio-zoom','100')
+  await expect(full.locator('.rich-drawio-vector-layer')).toHaveAttribute('data-drawio-pan','-30,0')
+  await surface.dblclick({position:{x:8,y:8}})
+  await expect(full.locator('.rich-drawio-vector-layer')).toHaveAttribute('data-drawio-pan','0,0')
+  await page.keyboard.press('Escape')
+  await request.delete('/api/library/d2l-zh/chapters/' + encodeURIComponent(id))
+})
+
+test('lazy release restores fallback far offscreen and mobile double-tap toggles zoom with soft bounds', async ({ page, request }) => {
+  const saved = await (await request.post('/api/sources/d2l-zh/diagrams', {
+    data: { xml: TWO_PAGE_XML, pageSvgs: [PAGE1_SVG, PAGE2_SVG], title: '按需释放与边界测试' },
+  })).json()
+  const title = 'DrawIO 按需释放与移动双击'
+  const body = `
+    <main>
+      <h1>按需释放测试</h1>
+      <figure class="rich-drawio"
+              data-drawio-id="${saved.diagramId}"
+              data-drawio-src="${saved.drawioUrl}"
+              data-drawio-svg="${saved.svgUrl}"
+              data-drawio-pages="2"
+              data-drawio-page-svgs="${saved.pageSvgs.join(',')}"
+              data-drawio-page-ids="pg-1|pg-2">
+        <div class="rich-drawio-canvas"><img src="${saved.svgUrl}" alt="按需释放与边界测试" /></div>
+      </figure>
+      <div style="height: 3600px"></div>
+      <p id="far-bottom">底部段落</p>
+    </main>
+  `
+  const { id } = await (await request.post('/api/library/d2l-zh/chapters', { data: { title, body } })).json()
+  try {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/')
+    const mobileTocBtn = page.locator('.mobile-bottom-nav button', { hasText: '目录' })
+    if (await mobileTocBtn.isVisible()) await mobileTocBtn.click()
+    await page.getByRole('button', { name: title }).click()
+
+    const fig = page.locator('figure.rich-drawio').first()
+    await expect(fig).toHaveAttribute('data-drawio-hydrated', '1')
+    const viewport = fig.locator('.rich-drawio-viewport')
+    const layer = fig.locator('.rich-drawio-vector-layer')
+
+    // Mobile double-tap blank zooms in 2x fit, extreme pan obeys soft boundary, double-tap resets
+    const mobileCheck = await viewport.evaluate(async el => {
+      const f = el.closest('figure')!
+      const rect = el.getBoundingClientRect()
+      const cx = rect.left + rect.width / 2
+      const cy = rect.top + rect.height / 2
+      const fire = (type: string, pointerId: number, x: number, y: number) =>
+        el.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y,
+        }))
+      const initZoom = Number(f.getAttribute('data-drawio-committed-zoom'))
+      fire('pointerdown', 1, cx, cy); fire('pointerup', 1, cx, cy)
+      await new Promise(r => setTimeout(r, 60))
+      fire('pointerdown', 1, cx, cy); fire('pointerup', 1, cx, cy)
+      await new Promise(r => setTimeout(r, 200))
+      const zoomed = Number(f.getAttribute('data-drawio-committed-zoom'))
+      const touchActionZoomed = el.getAttribute('data-drawio-touch-action')
+      // Pan far right and check soft boundary keeps drawing overlapping viewport
+      fire('pointerdown', 2, cx, cy)
+      fire('pointermove', 2, cx + 2000, cy)
+      fire('pointerup', 2, cx + 2000, cy)
+      await new Promise(r => setTimeout(r, 180))
+      const svgRect = el.querySelector('svg')!.getBoundingClientRect()
+      const vpRect = el.getBoundingClientRect()
+      const visibleOverlapX = Math.min(svgRect.right, vpRect.right) - Math.max(svgRect.left, vpRect.left)
+      // Double-tap again resets to fit & 0,0
+      fire('pointerdown', 3, cx, cy); fire('pointerup', 3, cx, cy)
+      await new Promise(r => setTimeout(r, 60))
+      fire('pointerdown', 3, cx, cy); fire('pointerup', 3, cx, cy)
+      await new Promise(r => setTimeout(r, 200))
+      return {
+        initZoom,
+        zoomed,
+        touchActionZoomed,
+        visibleOverlapX,
+        resetZoom: Number(f.getAttribute('data-drawio-committed-zoom')),
+        resetPan: el.querySelector('.rich-drawio-vector-layer')!.getAttribute('data-drawio-pan'),
+        touchActionReset: el.getAttribute('data-drawio-touch-action'),
+      }
+    })
+    expect(mobileCheck.zoomed).toBeGreaterThan(mobileCheck.initZoom)
+    expect(mobileCheck.touchActionZoomed).toBe('none')
+    expect(mobileCheck.visibleOverlapX).toBeGreaterThanOrEqual(40)
+    expect(mobileCheck.resetZoom).toBe(mobileCheck.initZoom)
+    expect(mobileCheck.resetPan).toBe('0,0')
+    expect(mobileCheck.touchActionReset).toBe('pan-y')
+
+    // Scroll far below (>1600px) -> inline SVG released, fallback img restored
+    await page.locator('#far-bottom').scrollIntoViewIfNeeded()
+    await expect(fig).not.toHaveAttribute('data-drawio-hydrated', '1', { timeout: 5000 })
+    await expect(layer.locator('svg.rich-drawio-svg')).toHaveCount(0)
+    await expect(layer.locator('img')).toHaveCount(1)
+
+    // Scroll back -> re-hydrates inline SVG
+    await fig.scrollIntoViewIfNeeded()
+    await expect(fig).toHaveAttribute('data-drawio-hydrated', '1', { timeout: 5000 })
+    await expect(layer.locator('svg.rich-drawio-svg')).toHaveCount(1)
+  } finally {
+    await request.delete('/api/library/d2l-zh/chapters/' + encodeURIComponent(id))
+  }
+})
+
+test('portrait/short-window full viewport width, native light-dark() theme handling, and scrollable tab bar cues', async ({ page, request }) => {
+  const PORTRAIT_ADAPTIVE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1363 1998" width="1363" height="1998" style="background: transparent; color-scheme: light dark;">
+    <rect x="0" y="0" width="1363" height="120" style="fill: light-dark(rgb(240, 244, 248), rgb(24, 30, 42)); stroke: light-dark(rgb(15, 23, 42), rgb(226, 232, 240));"/>
+    <foreignObject x="40" y="20" width="1280" height="80">
+      <div xmlns="http://www.w3.org/1999/xhtml" style="color: light-dark(rgb(15, 23, 42), rgb(241, 245, 249)); font-size: 28px;">竖图自适应深浅色标题</div>
+    </foreignObject>
+  </svg>`
+  const LANDSCAPE_LEGACY_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1100" width="1600" height="1100">
+    <rect x="8" y="8" width="1584" height="1084" fill="#ffffff" stroke="#334155" stroke-width="2"/>
+    <text x="800" y="550" text-anchor="middle" font-size="36" fill="#0f172a">普通横图（无 light-dark）</text>
+  </svg>`
+  const pageNames = Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 页 · 架构视图与模块明细`)
+  const pageIds = Array.from({ length: 12 }, (_, i) => `p-${i + 1}`)
+  const pageSvgs = Array.from({ length: 12 }, (_, i) => (i === 0 ? PORTRAIT_ADAPTIVE_SVG : LANDSCAPE_LEGACY_SVG))
+  const saved = await (await request.post('/api/sources/d2l-zh/diagrams', {
+    data: {
+      xml: TWO_PAGE_XML,
+      pageSvgs,
+      pageNames,
+      pageIds,
+      title: '竖图全宽与自适应配色回归测试',
+      diagramId: 'fig-viewport-adaptive-tabs',
+    },
+  })).json()
+  const title = 'DrawIO 视口全宽与自适应深色回归'
+  const body = `
+    <main>
+      <h1>${title}</h1>
+      <figure class="rich-drawio"
+              data-drawio-id="${saved.diagramId}"
+              data-drawio-title="竖图全宽与自适应配色回归测试"
+              data-drawio-src="${saved.drawioUrl}"
+              data-drawio-svg="${saved.svgUrl}"
+              data-drawio-pages="12"
+              data-drawio-page-svgs="${saved.pageSvgs.join(',')}"
+              data-drawio-page-names="${pageNames.join('|')}"
+              data-drawio-page-ids="${pageIds.join('|')}">
+        <div class="rich-drawio-canvas"><img src="${saved.svgUrl}" alt="竖图全宽与自适应配色回归测试" /></div>
+      </figure>
+    </main>
+  `
+  const { id } = await (await request.post('/api/library/d2l-zh/chapters', { data: { title, body } })).json()
+  try {
+    await page.setViewportSize({ width: 1440, height: 877 })
+    await page.goto('/')
+    await page.getByRole('button', { name: title }).click()
+
+    const fig = page.locator('figure.rich-drawio').first()
+    await expect(fig).toHaveAttribute('data-drawio-hydrated', '1')
+
+    // 1. Both normal (1440x877) and short (1440x650) windows keep viewport width == canvas width across portrait & landscape pages and zoom modes
+    for (const vp of [{ width: 1440, height: 877 }, { width: 1440, height: 650 }]) {
+      await page.setViewportSize(vp)
+      for (const pageIdx of [0, 1]) {
+        await fig.locator(`button.rich-drawio-tab[data-drawio-page-index="${pageIdx}"]`).click()
+        await expect(fig).toHaveAttribute('data-drawio-active-page', String(pageIdx))
+        for (const action of ['zoom-fit', 'actual', 'zoom-in', 'zoom-fit'] as const) {
+          await fig.locator(`button[data-drawio-action="${action}"]`).click()
+          const metrics = await fig.evaluate(el => {
+            const c = el.querySelector('.rich-drawio-canvas')!.getBoundingClientRect()
+            const v = el.querySelector('.rich-drawio-viewport')!.getBoundingClientRect()
+            const s = el.querySelector('svg.rich-drawio-svg')!.getBoundingClientRect()
+            return {
+              widthDiff: Math.abs(c.width - v.width),
+              rightOverflow: s.right - v.right,
+              leftOverflow: v.left - s.left,
+            }
+          })
+          expect(metrics.widthDiff).toBeLessThanOrEqual(1)
+          if (action === 'zoom-fit') {
+            expect(metrics.rightOverflow).toBeLessThanOrEqual(1)
+            expect(metrics.leftOverflow).toBeLessThanOrEqual(1)
+          }
+        }
+      }
+    }
+
+    // 2. Adaptive light-dark() page 0 vs legacy page 1 under dark & light themes
+    await page.setViewportSize({ width: 1440, height: 877 })
+    await fig.locator('button.rich-drawio-tab[data-drawio-page-index="0"]').click()
+    await expect(fig).toHaveAttribute('data-drawio-active-page', '0')
+    await expect(fig).toHaveAttribute('data-drawio-adaptive', '1')
+
+    await page.getByRole('button', { name: '阅读设置' }).click()
+    const komaCat = page.locator('.settings-panel .theme-cat[data-theme-category="koma"] .theme-cat-header')
+    if ((await komaCat.getAttribute('aria-expanded')) !== 'true') await komaCat.click()
+
+    // Light theme -> color-scheme: light, no dark-invert
+    await page.locator('button[data-theme-option="koma-paper"]').click()
+    await expect(fig).not.toHaveClass(/is-dark-invert/)
+    await expect(fig.locator('.rich-drawio-viewport')).toHaveAttribute('data-drawio-color-scheme', 'light')
+
+    // Dark theme on adaptive page 0 -> color-scheme: dark, NO default is-dark-invert, filter: none
+    await page.locator('button[data-theme-option="koma-night"]').click()
+    await expect(fig).not.toHaveClass(/is-dark-invert/)
+    await expect(fig.locator('.rich-drawio-viewport')).toHaveAttribute('data-drawio-color-scheme', 'dark')
+    const darkAdaptiveCheck = await fig.evaluate(el => ({
+      filter: getComputedStyle(el.querySelector('.rich-drawio-vector-layer')!).filter,
+      svgHasColorScheme: /color-scheme/i.test(el.querySelector('svg.rich-drawio-svg')?.getAttribute('style') || ''),
+    }))
+    expect(darkAdaptiveCheck.filter).toBe('none')
+    expect(darkAdaptiveCheck.svgHasColorScheme).toBe(false)
+
+    // Close settings panel, manual toggle-invert still works on adaptive SVG
+    await page.keyboard.press('Escape')
+    await fig.locator('button[data-drawio-action="toggle-invert"]').click()
+    await expect(fig).toHaveClass(/is-dark-invert/)
+    await fig.locator('button[data-drawio-action="toggle-invert"]').click()
+    await expect(fig).not.toHaveClass(/is-dark-invert/)
+
+    // Switch to legacy page 1 (without light-dark) in dark theme -> color-scheme: light
+    await fig.locator('button.rich-drawio-tab[data-drawio-page-index="1"]').click()
+    await expect(fig).toHaveAttribute('data-drawio-active-page', '1')
+    await expect(fig).toHaveAttribute('data-drawio-adaptive', '0')
+    await expect(fig.locator('.rich-drawio-viewport')).toHaveAttribute('data-drawio-color-scheme', 'light')
+
+    // 3. Scrollable 12-page tab bar edge fades + desktop wheel horizontal scrolling
+    const tabsCheck = await fig.evaluate(async el => {
+      const tabs = el.querySelector('.rich-drawio-tabs') as HTMLElement
+      const wrap = el.querySelector('.rich-drawio-tabs-wrap') as HTMLElement
+      tabs.scrollLeft = 0
+      tabs.dispatchEvent(new Event('scroll'))
+      await new Promise(r => setTimeout(r, 60))
+      const atStart = {
+        canLeft: wrap.classList.contains('can-scroll-left'),
+        canRight: wrap.classList.contains('can-scroll-right'),
+      }
+      tabs.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, cancelable: true, bubbles: true }))
+      await new Promise(r => setTimeout(r, 60))
+      const afterWheel = {
+        scrollLeft: tabs.scrollLeft,
+        canLeft: wrap.classList.contains('can-scroll-left'),
+        canRight: wrap.classList.contains('can-scroll-right'),
+      }
+      tabs.scrollLeft = tabs.scrollWidth
+      tabs.dispatchEvent(new Event('scroll'))
+      await new Promise(r => setTimeout(r, 60))
+      const atEnd = {
+        canLeft: wrap.classList.contains('can-scroll-left'),
+        canRight: wrap.classList.contains('can-scroll-right'),
+      }
+      return { atStart, afterWheel, atEnd }
+    })
+    expect(tabsCheck.atStart).toEqual({ canLeft: false, canRight: true })
+    expect(tabsCheck.afterWheel.scrollLeft).toBeGreaterThan(0)
+    expect(tabsCheck.afterWheel.canLeft).toBe(true)
+    expect(tabsCheck.atEnd).toEqual({ canLeft: true, canRight: false })
+  } finally {
+    await request.delete('/api/library/d2l-zh/chapters/' + encodeURIComponent(id))
   }
 })

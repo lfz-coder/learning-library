@@ -1,37 +1,42 @@
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Capacitor } from '@capacitor/core'
-import { readSoundEnabled, setSoundEnabled } from '../lib/uiSound'
+import {
+  DEFAULT_SOUND_VOLUME,
+  readSoundEnabled,
+  readSoundVolume,
+  setActiveSoundPack,
+  setSoundEnabled,
+  setSoundVolume,
+} from '../lib/uiSound'
+import {
+  DARK_THEME_MODES,
+  THEME_BG_COLORS,
+  VALID_THEME_MODES,
+  getThemeDescriptor,
+  resolveMaterialFamily,
+  resolveSoundPackId,
+  type MaterialFamily,
+  type SoundPackId,
+  type ThemeCategoryId,
+  type ThemeDescriptor,
+  type ThemeMode,
+} from '../lib/themeManifest'
 
-export type ThemeMode =
-  | 'koma-paper'
-  | 'koma-sky'
-  | 'koma-grid'
-  | 'koma-night'
-  | 'plush-cream'
-  | 'plush-cocoa'
-  | 'cartoon-peach'
-  | 'cartoon-starlight'
-  | 'glass-glacier'
-  | 'glass-obsidian'
-  | 'frosted-mist'
-  | 'frosted-dusk'
-  | 'light'
-  | 'eink'
-  | 'paper'
-  | 'mist'
-  | 'sage'
-  | 'rose'
-  | 'sepia'
-  | 'forest'
-  | 'dark'
-  | 'mocha'
-  | 'midnight'
-  | 'dusk'
+export {
+  DARK_THEME_MODES,
+  THEME_BG_COLORS,
+  getThemeDescriptor,
+  resolveMaterialFamily,
+  resolveSoundPackId,
+}
+export type { MaterialFamily, SoundPackId, ThemeCategoryId, ThemeDescriptor, ThemeMode }
+
 export type FontFamilyMode = 'serif' | 'sans' | 'wenkai' | 'fangsong'
 export type CodeFontMode = 'jetbrains' | 'fira' | 'system'
 export type LineHeightMode = 'compact' | 'normal' | 'relaxed'
 export type ObjectAnnotateType = 'image' | 'formula' | 'media'
 export type DictionaryAccent = 'us' | 'uk'
+export type StartupViewMode = 'home' | 'reader'
 
 export interface DictionarySettings {
   enabled: boolean
@@ -57,46 +62,6 @@ export const DEFAULT_OBJECT_ANNOTATE: Readonly<ObjectAnnotateSettings> = {
   media: false,
 }
 
-export const THEME_BG_COLORS: Record<ThemeMode, string> = {
-  'koma-paper': '#faf5ec',
-  'koma-sky': '#eef4fc',
-  'koma-grid': '#f6f5f1',
-  'koma-night': '#1c1917',
-  'plush-cream': '#fbf6f0',
-  'plush-cocoa': '#221b18',
-  'cartoon-peach': '#fff8f3',
-  'cartoon-starlight': '#1b1e34',
-  'glass-glacier': '#eef5fc',
-  'glass-obsidian': '#0f141e',
-  'frosted-mist': '#eef2f6',
-  'frosted-dusk': '#181c24',
-  light: '#ffffff',
-  eink: '#f4f4f1',
-  paper: '#faf8f3',
-  mist: '#eef3f7',
-  sage: '#eef4ee',
-  rose: '#faf2f3',
-  sepia: '#f4ead8',
-  forest: '#121f1a',
-  dark: '#161b18',
-  mocha: '#1d1815',
-  midnight: '#121822',
-  dusk: '#181622',
-}
-
-export const DARK_THEME_MODES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
-  'koma-night',
-  'plush-cocoa',
-  'cartoon-starlight',
-  'glass-obsidian',
-  'frosted-dusk',
-  'forest',
-  'dark',
-  'mocha',
-  'midnight',
-  'dusk',
-])
-
 function syncMetaThemeColor(mode: ThemeMode) {
   if (typeof document === 'undefined') return
   const color = THEME_BG_COLORS[mode] ?? '#faf8f3'
@@ -109,37 +74,13 @@ function syncMetaThemeColor(mode: ThemeMode) {
   meta.content = color
 }
 
-const VALID_THEMES: ReadonlySet<string> = new Set<ThemeMode>([
-  'koma-paper',
-  'koma-sky',
-  'koma-grid',
-  'koma-night',
-  'plush-cream',
-  'plush-cocoa',
-  'cartoon-peach',
-  'cartoon-starlight',
-  'glass-glacier',
-  'glass-obsidian',
-  'frosted-mist',
-  'frosted-dusk',
-  'light',
-  'eink',
-  'paper',
-  'mist',
-  'sage',
-  'rose',
-  'sepia',
-  'forest',
-  'dark',
-  'mocha',
-  'midnight',
-  'dusk',
-])
 const VALID_FONTS: ReadonlySet<string> = new Set<FontFamilyMode>(['serif', 'sans', 'wenkai', 'fangsong'])
 const VALID_CODE_FONTS: ReadonlySet<string> = new Set<CodeFontMode>(['jetbrains', 'fira', 'system'])
 const VALID_LEADINGS: ReadonlySet<string> = new Set<LineHeightMode>(['compact', 'normal', 'relaxed'])
+const VALID_STARTUP_VIEWS: ReadonlySet<string> = new Set<StartupViewMode>(['home', 'reader'])
 
 const THEME_KEY = 'learning-library:theme'
+const STARTUP_VIEW_KEY = 'learning-library:startup-view'
 const KOMA_MIGRATED_KEY = 'learning-library:koma-migrated-v060'
 const SIZE_KEY = 'learning-library:text-size'
 const MEASURE_KEY = 'learning-library:measure'
@@ -208,11 +149,14 @@ function readInitialTheme(): ThemeMode {
       return 'koma-paper'
     }
   }
-  return stored && VALID_THEMES.has(stored) ? (stored as ThemeMode) : fallback
+  return stored && VALID_THEME_MODES.has(stored) ? (stored as ThemeMode) : fallback
 }
 
 export function useTheme() {
   const theme = ref<ThemeMode>(readInitialTheme())
+  const themeDescriptor = computed<ThemeDescriptor>(() => getThemeDescriptor(theme.value))
+  const materialFamily = computed<MaterialFamily>(() => themeDescriptor.value.materialFamily)
+  const soundPackId = computed<SoundPackId>(() => themeDescriptor.value.soundPackId)
   const textSize = ref(localStorage.getItem(SIZE_KEY) || '标准')
   const measure = ref(localStorage.getItem(MEASURE_KEY) || '标准')
   const fontFamily = ref<FontFamilyMode>(readValid(FONT_KEY, VALID_FONTS, 'serif'))
@@ -222,12 +166,20 @@ export function useTheme() {
   const objectAnnotate = ref<ObjectAnnotateSettings>(readObjectAnnotate())
   const dictionary = ref<DictionarySettings>(readDictionarySettings())
   const soundEnabled = ref<boolean>(readSoundEnabled())
+  const soundVolume = ref<number>(readSoundVolume())
+  const startupView = ref<StartupViewMode>(readValid(STARTUP_VIEW_KEY, VALID_STARTUP_VIEWS, 'home'))
 
   watch(
     theme,
     value => {
+      const desc = getThemeDescriptor(value)
       localStorage.setItem(THEME_KEY, value)
-      document.documentElement.dataset.theme = value
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.theme = value
+        document.documentElement.dataset.material = desc.materialFamily
+        document.documentElement.dataset.soundPack = desc.soundPackId
+      }
+      setActiveSoundPack(desc.soundPackId)
       syncMetaThemeColor(value)
     },
     { immediate: true },
@@ -257,6 +209,12 @@ export function useTheme() {
     { deep: true },
   )
   watch(soundEnabled, value => setSoundEnabled(value), { immediate: true })
+  watch(soundVolume, value => setSoundVolume(value), { immediate: true })
+  watch(startupView, value => {
+    try {
+      localStorage.setItem(STARTUP_VIEW_KEY, value)
+    } catch { /* ignore */ }
+  })
 
   function resetAppearance() {
     theme.value = getDefaultTheme()
@@ -269,7 +227,26 @@ export function useTheme() {
     objectAnnotate.value = { ...DEFAULT_OBJECT_ANNOTATE }
     dictionary.value = { ...DEFAULT_DICTIONARY_SETTINGS }
     soundEnabled.value = true
+    soundVolume.value = DEFAULT_SOUND_VOLUME
+    startupView.value = 'home'
   }
 
-  return { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, soundEnabled, resetAppearance }
+  return {
+    theme,
+    themeDescriptor,
+    materialFamily,
+    soundPackId,
+    textSize,
+    measure,
+    fontFamily,
+    codeFont,
+    lineHeight,
+    codeWrap,
+    objectAnnotate,
+    dictionary,
+    soundEnabled,
+    soundVolume,
+    startupView,
+    resetAppearance,
+  }
 }

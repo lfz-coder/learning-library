@@ -1,6 +1,7 @@
 /**
- * Pure-local Web Audio API soft UI interaction sound engine.
- * - Zero external audio assets, zero network requests, ultra-low latency.
+ * Pure-local Web Audio API themed UI interaction sound engine.
+ * - Pluggable SoundPack architecture: every theme family owns a distinct, cohesive sound pack.
+ * - Zero external audio assets, zero network requests, ultra-low latency (PC + Android WebView offline).
  * - Gentle, restrained volumes with proper attack/release envelopes (zero clicks/pops).
  * - Lazy AudioContext creation/resume strictly after user gesture (zero Autoplay warnings).
  * - Built-in 35ms global throttle to prevent duplicate sounds on bubbling or rapid double clicks.
@@ -8,43 +9,72 @@
  * - Gracefully degrades on prefers-reduced-motion or environments without Web Audio API.
  */
 
-export type UiSoundKind = 'tap' | 'snap' | 'toggleOn' | 'toggleOff' | 'sheet' | 'page' | 'chime'
+import {
+  ALL_SOUND_EVENTS,
+  DEFAULT_SOUND_PACK_ID,
+  SOUND_PACKS,
+  SOUND_PACK_IDS,
+  getSoundPack,
+  isValidSoundEvent,
+  isValidSoundPackId,
+  type NoiseScheduleOptions,
+  type SoundEvent,
+  type SoundPackDescriptor,
+  type SoundPackId,
+  type SoundSynthHelpers,
+  type ToneScheduleOptions,
+  type UiSoundKind,
+} from './soundPacks'
+
+export {
+  ALL_SOUND_EVENTS,
+  DEFAULT_SOUND_PACK_ID,
+  SOUND_PACKS,
+  SOUND_PACK_IDS,
+  getSoundPack,
+  isValidSoundEvent,
+  isValidSoundPackId,
+}
+export type { SoundEvent, SoundPackDescriptor, SoundPackId, UiSoundKind }
 
 export interface PlayUiSoundOptions {
   /** Bypass the 35ms global throttle window when explicitly needed. */
   bypassThrottle?: boolean
   /** Play even if sound is currently disabled (e.g. toggleOff confirmation). */
   force?: boolean
+  /** Override the active theme's sound pack for this single event (e.g. theme preview). */
+  packId?: SoundPackId
 }
 
 export const SOUND_ENABLED_KEY = 'learning-library:sound-enabled'
+export const SOUND_VOLUME_KEY = 'learning-library:sound-volume'
 export const SOUND_THROTTLE_MS = 35
-
-const VALID_SOUND_KINDS: ReadonlySet<string> = new Set<UiSoundKind>([
-  'tap',
-  'snap',
-  'toggleOn',
-  'toggleOff',
-  'sheet',
-  'page',
-  'chime',
-])
+export const DEFAULT_SOUND_VOLUME = 1
 
 const TAP_TARGET_SELECTOR =
   'button:not(:disabled), [role="button"]:not([aria-disabled="true"]), .source-card, a[href], summary'
 
 let audioCtx: AudioContext | null = null
-let noiseBuffer: AudioBuffer | null = null
+const noiseBuffers: Partial<Record<'pink' | 'brown' | 'white', AudioBuffer>> = {}
+const decodedSampleCache = new Map<string, AudioBuffer>()
+const pendingSampleLoads = new Map<string, Promise<AudioBuffer | null>>()
 let lastPlayedAt = -Infinity
 let userGestureSeen = false
 let delegationInstalled = false
 let soundEnabledCache: boolean | null = null
+let soundVolumeCache: number | null = null
+let activeSoundPackId: SoundPackId = DEFAULT_SOUND_PACK_ID
 
 function nowMs(): number {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
     return performance.now()
   }
   return Date.now()
+}
+
+function clampVolume(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_SOUND_VOLUME
+  return Math.max(0, Math.min(1, value))
 }
 
 export function readSoundEnabled(): boolean {
@@ -74,6 +104,53 @@ export function setSoundEnabled(enabled: boolean): void {
   } catch {
     // Ignore storage quota or sandbox errors
   }
+}
+
+export function readSoundVolume(): number {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_SOUND_VOLUME
+    const raw = localStorage.getItem(SOUND_VOLUME_KEY)
+    if (raw === null) return DEFAULT_SOUND_VOLUME
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? clampVolume(parsed) : DEFAULT_SOUND_VOLUME
+  } catch {
+    return DEFAULT_SOUND_VOLUME
+  }
+}
+
+export function getSoundVolume(): number {
+  if (soundVolumeCache === null) {
+    soundVolumeCache = readSoundVolume()
+  }
+  return soundVolumeCache
+}
+
+export function setSoundVolume(volume: number): void {
+  soundVolumeCache = clampVolume(volume)
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SOUND_VOLUME_KEY, String(Math.round(soundVolumeCache * 100) / 100))
+    }
+  } catch {
+    // Ignore storage quota or sandbox errors
+  }
+}
+
+export function getActiveSoundPackId(): SoundPackId {
+  return activeSoundPackId
+}
+
+export function getActiveSoundPack(): SoundPackDescriptor {
+  return getSoundPack(activeSoundPackId)
+}
+
+export function setActiveSoundPack(packId: SoundPackId | string): SoundPackId {
+  activeSoundPackId = isValidSoundPackId(packId) ? packId : DEFAULT_SOUND_PACK_ID
+  // Lazily warm offline foley AudioBuffers if a user gesture has already unlocked AudioContext
+  if (hasActiveUserGesture() && audioCtx && audioCtx.state !== 'closed') {
+    void preloadSoundPackSamples(activeSoundPackId)
+  }
+  return activeSoundPackId
 }
 
 export function markUserGesture(): void {
@@ -137,11 +214,104 @@ function getAudioContextConstructor(): AudioContextConstructor | null {
   return null
 }
 
+function clearNoiseBuffers(): void {
+  delete noiseBuffers.pink
+  delete noiseBuffers.brown
+  delete noiseBuffers.white
+}
+
+function clearSampleCache(): void {
+  decodedSampleCache.clear()
+  pendingSampleLoads.clear()
+}
+
+function canFetchAndDecode(ctx: AudioContext): boolean {
+  return (
+    typeof fetch === 'function' &&
+    typeof ctx.decodeAudioData === 'function' &&
+    typeof ctx.createBufferSource === 'function'
+  )
+}
+
+function loadSampleBuffer(ctx: AudioContext, url: string): Promise<AudioBuffer | null> {
+  const cached = decodedSampleCache.get(url)
+  if (cached) return Promise.resolve(cached)
+  const inflight = pendingSampleLoads.get(url)
+  if (inflight) return inflight
+  if (!canFetchAndDecode(ctx)) return Promise.resolve(null)
+
+  const task = (async () => {
+    try {
+      const resp = await fetch(url)
+      if (!resp.ok) return null
+      const arrayBuf = await resp.arrayBuffer()
+      if (!arrayBuf || arrayBuf.byteLength === 0) return null
+      const decoded = await ctx.decodeAudioData(arrayBuf.slice(0))
+      if (decoded) {
+        decodedSampleCache.set(url, decoded)
+        return decoded
+      }
+      return null
+    } catch {
+      return null
+    } finally {
+      pendingSampleLoads.delete(url)
+    }
+  })()
+
+  pendingSampleLoads.set(url, task)
+  return task
+}
+
+/**
+ * Preload and decode all offline foley sample AudioBuffers for a sound pack.
+ * Safe to call multiple times; deduplicates in-flight fetches and silently ignores failures.
+ */
+export async function preloadSoundPackSamples(packId: SoundPackId = activeSoundPackId): Promise<number> {
+  const pack = getSoundPack(packId)
+  const urls = pack.sampleUrls ? Array.from(new Set(Object.values(pack.sampleUrls).filter((u): u is string => Boolean(u)))) : []
+  if (urls.length === 0) return 0
+
+  const ctx = ensureAudioContext()
+  if (!ctx || !canFetchAndDecode(ctx)) return 0
+
+  const results = await Promise.all(urls.map(url => loadSampleBuffer(ctx, url)))
+  return results.filter(Boolean).length
+}
+
+export function getCachedSampleCount(): number {
+  return decodedSampleCache.size
+}
+
+function playSampleBuffer(ctx: AudioContext, buffer: AudioBuffer, volumeScale: number, baseGain: number): boolean {
+  if (typeof ctx.createBufferSource !== 'function' || typeof ctx.createGain !== 'function') {
+    return false
+  }
+  const src = ctx.createBufferSource()
+  src.buffer = buffer
+  const gain = ctx.createGain()
+  const t0 = ctx.currentTime
+  const dur = Math.max(0.03, buffer.duration || (buffer.length / (buffer.sampleRate || 22050)))
+  const peak = Math.min(0.42, Math.max(0.0005, baseGain * clampVolume(volumeScale)))
+
+  gain.gain.setValueAtTime(0.0001, t0)
+  gain.gain.linearRampToValueAtTime(peak, t0 + 0.003)
+  gain.gain.setValueAtTime(peak, t0 + Math.max(0.006, dur - 0.012))
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
+
+  src.connect(gain)
+  gain.connect(ctx.destination)
+  src.start(t0)
+  src.stop(t0 + dur + 0.01)
+  return true
+}
+
 function ensureAudioContext(): AudioContext | null {
   if (audioCtx) {
     if (audioCtx.state === 'closed') {
       audioCtx = null
-      noiseBuffer = null
+      clearNoiseBuffers()
+      clearSampleCache()
     } else {
       if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
         try {
@@ -169,227 +339,147 @@ function ensureAudioContext(): AudioContext | null {
   }
 }
 
-function getOrCreateNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
-  if (noiseBuffer) return noiseBuffer
+function getOrCreateNoiseBuffer(ctx: AudioContext, color: 'pink' | 'brown' | 'white' = 'pink'): AudioBuffer | null {
+  const cached = noiseBuffers[color]
+  if (cached) return cached
   if (typeof ctx.createBuffer !== 'function') return null
   try {
     const sampleRate = ctx.sampleRate || 44100
-    const length = Math.max(1, Math.floor(sampleRate * 0.1))
+    const length = Math.max(1, Math.floor(sampleRate * 0.12))
     const buffer = ctx.createBuffer(1, length, sampleRate)
     const data = buffer.getChannelData(0)
-    // Soft pink-ish smoothed noise for gentle paper whisper
-    let prev = 0
-    for (let i = 0; i < length; i++) {
-      const white = Math.random() * 2 - 1
-      prev = prev * 0.72 + white * 0.28
-      data[i] = prev
+    if (color === 'white') {
+      for (let i = 0; i < length; i++) {
+        data[i] = (Math.random() * 2 - 1) * 0.65
+      }
+    } else if (color === 'brown') {
+      // Deep soft brown-ish noise for muffled fleece / cloth brush texture
+      let prev = 0
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1
+        prev = prev * 0.88 + white * 0.12
+        data[i] = prev * 1.4
+      }
+    } else {
+      // Soft pink-ish smoothed noise for gentle paper whisper
+      let prev = 0
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1
+        prev = prev * 0.72 + white * 0.28
+        data[i] = prev
+      }
     }
-    noiseBuffer = buffer
+    noiseBuffers[color] = buffer
     return buffer
   } catch {
     return null
   }
 }
 
-function scheduleTone(
-  ctx: AudioContext,
-  opts: {
-    type: OscillatorType
-    startFreq: number
-    endFreq: number
-    startTime: number
-    attack: number
-    duration: number
-    peakGain: number
-    filterFreq?: number
-  },
-): void {
-  const osc = ctx.createOscillator()
-  const gain = ctx.createGain()
-  const t0 = opts.startTime
-  const tAttack = t0 + opts.attack
-  const tEnd = t0 + opts.duration
+function createSynthHelpers(volumeScale: number): SoundSynthHelpers {
+  const safeScale = clampVolume(volumeScale)
 
-  osc.type = opts.type
-  osc.frequency.setValueAtTime(opts.startFreq, t0)
-  if (opts.endFreq !== opts.startFreq) {
-    osc.frequency.exponentialRampToValueAtTime(Math.max(20, opts.endFreq), tEnd)
-  }
+  const scheduleTone = (ctx: AudioContext, opts: ToneScheduleOptions): void => {
+    const scaledPeak = Math.min(0.1, Math.max(0.0002, opts.peakGain * safeScale))
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    const t0 = opts.startTime
+    const tAttack = t0 + opts.attack
+    const tEnd = t0 + opts.duration
 
-  gain.gain.setValueAtTime(0.0001, t0)
-  gain.gain.linearRampToValueAtTime(opts.peakGain, tAttack)
-  gain.gain.exponentialRampToValueAtTime(0.0001, tEnd)
-
-  if (opts.filterFreq && typeof ctx.createBiquadFilter === 'function') {
-    const filter = ctx.createBiquadFilter()
-    filter.type = 'lowpass'
-    filter.frequency.setValueAtTime(opts.filterFreq, t0)
-    osc.connect(filter)
-    filter.connect(gain)
-  } else {
-    osc.connect(gain)
-  }
-
-  gain.connect(ctx.destination)
-  osc.start(t0)
-  osc.stop(tEnd + 0.008)
-}
-
-function synthesizeSound(ctx: AudioContext, kind: UiSoundKind): void {
-  const t0 = ctx.currentTime
-
-  switch (kind) {
-    case 'tap': {
-      // Soft wooden / bubble tap (~30ms)
-      scheduleTone(ctx, {
-        type: 'sine',
-        startFreq: 520,
-        endFreq: 295,
-        startTime: t0,
-        attack: 0.003,
-        duration: 0.03,
-        peakGain: 0.052,
-        filterFreq: 1800,
-      })
-      break
+    osc.type = opts.type
+    osc.frequency.setValueAtTime(opts.startFreq, t0)
+    if (opts.endFreq !== opts.startFreq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, opts.endFreq), tEnd)
     }
 
-    case 'snap': {
-      // Crisp yet gentle magnetic "da" (~26ms)
-      scheduleTone(ctx, {
-        type: 'triangle',
-        startFreq: 840,
-        endFreq: 430,
-        startTime: t0,
-        attack: 0.002,
-        duration: 0.024,
-        peakGain: 0.056,
-        filterFreq: 2400,
-      })
-      scheduleTone(ctx, {
-        type: 'sine',
-        startFreq: 350,
-        endFreq: 240,
-        startTime: t0,
-        attack: 0.002,
-        duration: 0.028,
-        peakGain: 0.028,
-      })
-      break
-    }
+    gain.gain.setValueAtTime(0.0001, t0)
+    gain.gain.linearRampToValueAtTime(scaledPeak, tAttack)
+    gain.gain.exponentialRampToValueAtTime(0.0001, tEnd)
 
-    case 'toggleOn': {
-      // Gentle rising soft bubble (~62ms)
-      scheduleTone(ctx, {
-        type: 'sine',
-        startFreq: 420,
-        endFreq: 680,
-        startTime: t0,
-        attack: 0.004,
-        duration: 0.062,
-        peakGain: 0.056,
-        filterFreq: 2600,
-      })
-      break
-    }
-
-    case 'toggleOff': {
-      // Gentle falling soft settle (~62ms)
-      scheduleTone(ctx, {
-        type: 'sine',
-        startFreq: 560,
-        endFreq: 345,
-        startTime: t0,
-        attack: 0.004,
-        duration: 0.062,
-        peakGain: 0.05,
-        filterFreq: 2200,
-      })
-      break
-    }
-
-    case 'sheet':
-    case 'page': {
-      // Ultra-soft paper air whisper (~65-80ms)
-      const duration = kind === 'sheet' ? 0.078 : 0.058
-      const buf = getOrCreateNoiseBuffer(ctx)
-      if (buf && typeof ctx.createBufferSource === 'function') {
-        const src = ctx.createBufferSource()
-        src.buffer = buf
-        const gain = ctx.createGain()
-        const tAttack = t0 + 0.012
-        const tEnd = t0 + duration
-
-        gain.gain.setValueAtTime(0.0001, t0)
-        gain.gain.linearRampToValueAtTime(kind === 'sheet' ? 0.036 : 0.028, tAttack)
-        gain.gain.exponentialRampToValueAtTime(0.0001, tEnd)
-
-        if (typeof ctx.createBiquadFilter === 'function') {
-          const filter = ctx.createBiquadFilter()
-          filter.type = 'bandpass'
-          filter.frequency.setValueAtTime(kind === 'sheet' ? 1120 : 1320, t0)
-          filter.frequency.exponentialRampToValueAtTime(640, tEnd)
-          if (filter.Q) filter.Q.setValueAtTime(1.1, t0)
-          src.connect(filter)
-          filter.connect(gain)
-        } else {
-          src.connect(gain)
-        }
-
-        gain.connect(ctx.destination)
-        src.start(t0)
-        src.stop(tEnd + 0.008)
-      } else {
-        // Fallback when buffer source is unavailable
-        scheduleTone(ctx, {
-          type: 'sine',
-          startFreq: 320,
-          endFreq: 210,
-          startTime: t0,
-          attack: 0.01,
-          duration,
-          peakGain: 0.026,
-        })
+    if (opts.filterFreq && typeof ctx.createBiquadFilter === 'function') {
+      const filter = ctx.createBiquadFilter()
+      filter.type = opts.filterType ?? 'lowpass'
+      filter.frequency.setValueAtTime(opts.filterFreq, t0)
+      if (opts.filterQ && filter.Q) {
+        filter.Q.setValueAtTime(opts.filterQ, t0)
       }
-      break
+      osc.connect(filter)
+      filter.connect(gain)
+    } else {
+      osc.connect(gain)
     }
 
-    case 'chime': {
-      // Warm gentle two-note ding (G5 -> D6)
+    gain.connect(ctx.destination)
+    osc.start(t0)
+    osc.stop(tEnd + 0.008)
+  }
+
+  const scheduleNoise = (ctx: AudioContext, opts: NoiseScheduleOptions): void => {
+    const scaledPeak = Math.min(0.1, Math.max(0.0002, opts.peakGain * safeScale))
+    const t0 = opts.startTime
+    const tAttack = t0 + opts.attack
+    const tEnd = t0 + opts.duration
+    const buf = getOrCreateNoiseBuffer(ctx, opts.color ?? 'pink')
+    if (buf && typeof ctx.createBufferSource === 'function') {
+      const src = ctx.createBufferSource()
+      src.buffer = buf
+      const gain = ctx.createGain()
+
+      gain.gain.setValueAtTime(0.0001, t0)
+      gain.gain.linearRampToValueAtTime(scaledPeak, tAttack)
+      gain.gain.exponentialRampToValueAtTime(0.0001, tEnd)
+
+      if (typeof ctx.createBiquadFilter === 'function') {
+        const filter = ctx.createBiquadFilter()
+        filter.type = opts.filterType
+        filter.frequency.setValueAtTime(opts.startFreq, t0)
+        if (opts.endFreq && opts.endFreq !== opts.startFreq) {
+          filter.frequency.exponentialRampToValueAtTime(Math.max(20, opts.endFreq), tEnd)
+        }
+        if (opts.q && filter.Q) {
+          filter.Q.setValueAtTime(opts.q, t0)
+        }
+        src.connect(filter)
+        filter.connect(gain)
+      } else {
+        src.connect(gain)
+      }
+
+      gain.connect(ctx.destination)
+      src.start(t0)
+      src.stop(tEnd + 0.008)
+    } else {
+      // Graceful fallback when buffer source is unavailable
       scheduleTone(ctx, {
         type: 'sine',
-        startFreq: 783.99,
-        endFreq: 783.99,
+        startFreq: Math.min(400, opts.startFreq * 0.4),
+        endFreq: Math.max(120, (opts.endFreq ?? opts.startFreq) * 0.3),
         startTime: t0,
-        attack: 0.005,
-        duration: 0.17,
-        peakGain: 0.048,
-        filterFreq: 3200,
+        attack: opts.attack,
+        duration: opts.duration,
+        peakGain: opts.peakGain * 0.75,
+        filterType: 'lowpass',
+        filterFreq: Math.min(900, opts.startFreq),
       })
-      scheduleTone(ctx, {
-        type: 'sine',
-        startFreq: 1174.66,
-        endFreq: 1174.66,
-        startTime: t0 + 0.056,
-        attack: 0.005,
-        duration: 0.21,
-        peakGain: 0.042,
-        filterFreq: 3400,
-      })
-      break
     }
   }
+
+  return { scheduleTone, scheduleNoise }
 }
 
 /**
- * Play a soft UI interaction sound if enabled and permitted.
+ * Play a themed UI interaction sound if enabled and permitted.
  * Returns true if a sound was scheduled, false if skipped or suppressed.
  */
-export function playUiSound(kind: UiSoundKind, options?: PlayUiSoundOptions): boolean {
-  if (!VALID_SOUND_KINDS.has(kind)) return false
+export function playUiSound(kind: SoundEvent, options?: PlayUiSoundOptions): boolean {
+  if (!isValidSoundEvent(kind)) return false
   if (!options?.force && !isSoundEnabled()) return false
   if (prefersReducedMotion()) return false
   if (isAnyMediaPlaying()) return false
+
+  const volume = getSoundVolume()
+  if (!options?.force && volume <= 0.001) return false
 
   // When running with DOM delegation installed, never create AudioContext before first user gesture
   if (delegationInstalled && !hasActiveUserGesture()) return false
@@ -402,8 +492,22 @@ export function playUiSound(kind: UiSoundKind, options?: PlayUiSoundOptions): bo
   const ctx = ensureAudioContext()
   if (!ctx) return false
 
+  const pack = getSoundPack(options?.packId ?? activeSoundPackId)
+  const effectiveVolume = options?.force && volume <= 0.001 ? 0.5 : volume
+
   try {
-    synthesizeSound(ctx, kind)
+    const sampleUrl = pack.sampleUrls?.[kind]
+    if (sampleUrl) {
+      const cached = decodedSampleCache.get(sampleUrl)
+      if (cached && playSampleBuffer(ctx, cached, effectiveVolume, pack.sampleGain ?? 0.24)) {
+        lastPlayedAt = now
+        return true
+      }
+      // Warm this pack's offline samples in the background for subsequent interactions,
+      // while seamlessly falling back to zero-latency Web Audio synthesis right now.
+      void preloadSoundPackSamples(pack.id)
+    }
+    pack.play(ctx, kind, createSynthHelpers(effectiveVolume))
     lastPlayedAt = now
     return true
   } catch {
@@ -415,7 +519,7 @@ export function playUiSound(kind: UiSoundKind, options?: PlayUiSoundOptions): bo
  * Install global lightweight UI sound delegation on document:
  * - Marks first user gesture in capture phase (zero AudioContext work until actually needed).
  * - Captures bubble-phase clicks on buttons, [role="button"], .source-card, switches, and [data-sound].
- * - Supports data-sound="none|tap|snap|toggleOn|toggleOff|sheet|page|chime" for fine-grained control.
+ * - Supports data-sound="none|<SoundEvent>" for fine-grained control.
  * Returns a teardown function.
  */
 export function initUiSoundInteractions(): () => void {
@@ -439,8 +543,8 @@ export function initUiSoundInteractions(): () => void {
     if (explicitEl) {
       const spec = explicitEl.dataset.sound?.trim()
       if (!spec || spec === 'none') return
-      if (VALID_SOUND_KINDS.has(spec)) {
-        playUiSound(spec as UiSoundKind)
+      if (isValidSoundEvent(spec)) {
+        playUiSound(spec)
       }
       return
     }
@@ -458,7 +562,7 @@ export function initUiSoundInteractions(): () => void {
       return
     }
 
-    // 3. Elements with dedicated snap handlers skip generic tap fallback
+    // 3. Elements with dedicated snap/preview handlers skip generic tap fallback
     if (target.closest('.mobile-bottom-nav, .has-mag-indicator, .koma-theme-card, .theme-card')) {
       return
     }
@@ -485,9 +589,12 @@ export function initUiSoundInteractions(): () => void {
 /** Reset internal singleton state — intended for unit tests only. */
 export function resetUiSoundForTests(): void {
   audioCtx = null
-  noiseBuffer = null
+  clearNoiseBuffers()
+  clearSampleCache()
   lastPlayedAt = -Infinity
   userGestureSeen = false
   delegationInstalled = false
   soundEnabledCache = null
+  soundVolumeCache = null
+  activeSoundPackId = DEFAULT_SOUND_PACK_ID
 }

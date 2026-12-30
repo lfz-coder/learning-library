@@ -202,6 +202,63 @@ class BackupZipTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_single_source_markdown_zip_roundtrips_and_normalizes_source_kind(self) -> None:
+        from server.backup import import_single_source_zip
+        from server.exporter import export_source_zip
+        from server.models import SourceConfig
+
+        # 1. Export docs source -> import into fresh store preserves kind='docs' and sourceOrigin='upload'
+        root2 = self.base / "content2"
+        root2.mkdir(parents=True)
+        store2 = TaskStore(self.base / "data2" / "tasks.sqlite")
+        self.store1.save_source(SourceConfig("docs-roundtrip", "架构手册", "", kind="docs"))
+        self.chapters1.change("docs-roundtrip", None, "create", {"title": "总览", "body": "<p>内容</p>"})
+        _, raw_zip = export_source_zip(self.store1, self.chapters1, "docs-roundtrip")
+        zip_path = self.base / "docs-roundtrip.zip"
+        zip_path.write_bytes(raw_zip)
+
+        summary = import_single_source_zip(store2, root2, zip_path, filename="docs-roundtrip.zip")
+        imported = store2.get_source(summary["sourceId"])
+        self.assertEqual(imported["kind"], "docs")
+        self.assertEqual(imported.get("sourceOrigin"), "upload")
+
+        # 2. Frontmatter normalization: "  PAPER " -> "paper", "file" -> "notes"
+        paper_zip = self.base / "paper-norm.zip"
+        with zipfile.ZipFile(paper_zip, "w") as zf:
+            zf.writestr("README.md", "# 论文包\n\n## 目录\n\n- [一](01.md)\n")
+            zf.writestr("01.md", '---\ntitle: "一"\nsource_kind: "  PAPER "\n---\n\n正文\n')
+        s_paper = import_single_source_zip(store2, root2, paper_zip, filename="paper-norm.zip")
+        self.assertEqual(store2.get_source(s_paper["sourceId"])["kind"], "paper")
+
+        file_kind_zip = self.base / "file-kind.zip"
+        with zipfile.ZipFile(file_kind_zip, "w") as zf:
+            zf.writestr("README.md", "# 文件包\n\n## 目录\n\n- [一](01.md)\n")
+            zf.writestr("01.md", '---\ntitle: "一"\nsource_kind: "file"\n---\n\n正文\n')
+        s_file = import_single_source_zip(store2, root2, file_kind_zip, filename="file-kind.zip")
+        self.assertEqual(store2.get_source(s_file["sourceId"])["kind"], "notes")
+
+        # Chapter 1 "file" must not shadow Chapter 2 valid "paper"
+        mixed_zip = self.base / "mixed-kind.zip"
+        with zipfile.ZipFile(mixed_zip, "w") as zf:
+            zf.writestr("README.md", "# 混合包\n\n## 目录\n\n- [一](01.md)\n- [二](02.md)\n")
+            zf.writestr("01.md", '---\ntitle: "一"\nsource_kind: "file"\n---\n\n正文1\n')
+            zf.writestr("02.md", '---\ntitle: "二"\nsource_kind: "paper"\n---\n\n正文2\n')
+        s_mixed = import_single_source_zip(store2, root2, mixed_zip, filename="mixed-kind.zip")
+        self.assertEqual(store2.get_source(s_mixed["sourceId"])["kind"], "paper")
+
+        # 3. Replacing an existing course source preserves its kind='course'
+        store2.save_source(SourceConfig("existing-course", "课程源", "", kind="course", sourceOrigin="upload"))
+        s_rep = import_single_source_zip(
+            store2,
+            root2,
+            file_kind_zip,
+            filename="file-kind.zip",
+            replace_source_id="existing-course",
+        )
+        self.assertEqual(s_rep["sourceId"], "existing-course")
+        self.assertEqual(store2.get_source("existing-course")["kind"], "course")
+        self.assertEqual(store2.get_source("existing-course").get("sourceOrigin"), "upload")
+
 
 if __name__ == "__main__":
     unittest.main()

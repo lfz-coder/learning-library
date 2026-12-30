@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { triggerHaptic } from '../lib/haptics'
 import { playUiSound } from '../lib/uiSound'
+import { useMagneticIndicator } from '../composables/useMagneticIndicator'
 import type {
   LearningPlanEvidence,
   LearningPlanItem,
@@ -14,6 +16,7 @@ import {
   PRIORITY_META,
   PRIORITY_ORDER,
   PRIORITY_WEIGHTS,
+  applyMagneticSnap,
   computePlanProgress,
   createEvidenceId,
   createPlanItemId,
@@ -23,6 +26,8 @@ import {
   isValidPlanLinkUrl,
   nearestStageValue,
   nextPriority,
+  stageLabelForValue,
+  stepStageValue,
 } from '../lib/learningPlan'
 import { uploadMedia } from '../lib/noteStorage'
 import { useConfirm } from '../composables/useConfirm'
@@ -55,6 +60,42 @@ const displayProgress = computed(() => {
 
 const activeStage = computed(() => nearestStageValue(displayProgress.value))
 
+// 4-stage magnetic track + pill indicator state
+const trackHitRef = ref<HTMLElement | null>(null)
+const stagePillsRef = ref<HTMLElement | undefined>(undefined)
+const isDraggingTrack = ref(false)
+const dragProgress = ref<number | null>(null)
+let lastSnappedStage: number | null = null
+
+const visualProgress = computed(() =>
+  dragProgress.value !== null ? dragProgress.value : displayProgress.value,
+)
+const visualActiveStage = computed(() => nearestStageValue(visualProgress.value))
+const visualStageLabel = computed(() => stageLabelForValue(visualProgress.value))
+
+useMagneticIndicator(stagePillsRef, {
+  watchSource: () => [visualActiveStage.value, hasPlan.value],
+  haptic: false,
+})
+
+// Weighted segment interactive popover & two-way highlight state
+const weightedBarRef = ref<HTMLElement | null>(null)
+const hoveredSegId = ref<string | null>(null)
+const tappedSegId = ref<string | null>(null)
+const hoveredListItemId = ref<string | null>(null)
+const activeSegAnchorPct = ref(50)
+let lastSegPointerType = 'mouse'
+
+const activeSegId = computed(() => tappedSegId.value ?? hoveredSegId.value)
+const activeSegItem = computed(() => items.value.find(i => i.id === activeSegId.value) ?? null)
+
+// Header percentage summary tooltip (replaces permanent .plan-summary-meta)
+const pctTooltipPinned = ref(false)
+const pctTooltipHover = ref(false)
+const pctTooltipVisible = computed(
+  () => hasPlan.value && prioritySummaryParts.value.length > 0 && (pctTooltipPinned.value || pctTooltipHover.value),
+)
+
 const prioritySummaryParts = computed(() => {
   const bp = summary.value.byPriority
   const parts: string[] = []
@@ -66,6 +107,7 @@ const prioritySummaryParts = computed(() => {
   }
   return parts
 })
+const prioritySummaryText = computed(() => prioritySummaryParts.value.join(' · '))
 
 const withEvidenceCount = computed(
   () => summary.value.withEvidenceCount ?? computedPlan.value.summary.withEvidenceCount ?? 0,
@@ -116,7 +158,21 @@ watch(
       linkError.value = ''
       drawerFeedback.value = ''
       lightboxEvidence.value = null
+      isDraggingTrack.value = false
+      dragProgress.value = null
+      lastSnappedStage = null
+      hoveredSegId.value = null
+      tappedSegId.value = null
+      hoveredListItemId.value = null
+      pctTooltipPinned.value = false
+      pctTooltipHover.value = false
       return
+    }
+    if (tappedSegId.value && !nextItems.some(i => i.id === tappedSegId.value)) {
+      tappedSegId.value = null
+    }
+    if (hoveredSegId.value && !nextItems.some(i => i.id === hoveredSegId.value)) {
+      hoveredSegId.value = null
     }
     if (!expandedId.value) return
     const current = nextItems.find(i => i.id === expandedId.value)
@@ -129,30 +185,242 @@ watch(
 )
 
 function onGlobalKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && lightboxEvidence.value) {
-    e.preventDefault()
-    e.stopPropagation()
-    lightboxEvidence.value = null
+  if (e.key === 'Escape') {
+    if (lightboxEvidence.value) {
+      e.preventDefault()
+      e.stopPropagation()
+      lightboxEvidence.value = null
+      return
+    }
+    if (tappedSegId.value) {
+      tappedSegId.value = null
+    }
+    if (pctTooltipPinned.value) {
+      pctTooltipPinned.value = false
+    }
   }
 }
 
-watch(lightboxEvidence, val => {
-  if (typeof window === 'undefined') return
-  if (val) {
-    window.addEventListener('keydown', onGlobalKeydown, true)
-  } else {
-    window.removeEventListener('keydown', onGlobalKeydown, true)
+function onOutsidePointerDown(e: PointerEvent) {
+  const target = e.target as HTMLElement | null
+  if (tappedSegId.value && !target?.closest('.weighted-bar-wrap')) {
+    tappedSegId.value = null
   }
-})
+  if (pctTooltipPinned.value && !target?.closest('.progress-pct-wrap')) {
+    pctTooltipPinned.value = false
+  }
+}
+
+watch(
+  [lightboxEvidence, tappedSegId, pctTooltipPinned],
+  ([lightbox, tapped, pctPinned]) => {
+    if (typeof window === 'undefined') return
+    if (lightbox || tapped || pctPinned) {
+      window.addEventListener('keydown', onGlobalKeydown, true)
+    } else {
+      window.removeEventListener('keydown', onGlobalKeydown, true)
+    }
+    if (tapped || pctPinned) {
+      window.addEventListener('pointerdown', onOutsidePointerDown, true)
+    } else {
+      window.removeEventListener('pointerdown', onOutsidePointerDown, true)
+    }
+  },
+)
 
 onBeforeUnmount(() => {
   if (expandedId.value) {
     commitNoteDraft(expandedId.value, items.value, props.pageKey)
   }
+  cancelTrackDrag()
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onGlobalKeydown, true)
+    window.removeEventListener('pointerdown', onOutsidePointerDown, true)
+    window.removeEventListener('blur', cancelTrackDrag)
   }
 })
+
+// --- 4-Stage Magnetic Track Interactions ---
+
+function cancelTrackDrag() {
+  if (!isDraggingTrack.value && dragProgress.value === null) return
+  isDraggingTrack.value = false
+  dragProgress.value = null
+  lastSnappedStage = null
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('blur', cancelTrackDrag)
+  }
+}
+
+watch(hasPlan, nextHasPlan => {
+  if (nextHasPlan) cancelTrackDrag()
+})
+
+function selectStage(value: number) {
+  const target = nearestStageValue(value)
+  if (target !== displayProgress.value) {
+    triggerHaptic('selection')
+    playUiSound(target === 100 ? 'chime' : 'snap')
+  }
+  emit('progress', target)
+}
+
+function rawPercentFromClientX(clientX: number): number {
+  const el = trackHitRef.value
+  if (!el) return displayProgress.value
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0) return displayProgress.value
+  return Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100))
+}
+
+function onTrackPointerDown(e: PointerEvent) {
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  e.preventDefault()
+  const el = trackHitRef.value
+  el?.focus({ preventScroll: true })
+  try {
+    el?.setPointerCapture(e.pointerId)
+  } catch {
+    // Ignore pointer capture errors in synthetic tests
+  }
+  isDraggingTrack.value = true
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', cancelTrackDrag)
+  }
+  const raw = rawPercentFromClientX(e.clientX)
+  const snapped = applyMagneticSnap(raw, 6)
+  dragProgress.value = snapped.value
+  if (snapped.snappedStage !== null && snapped.snappedStage !== lastSnappedStage) {
+    lastSnappedStage = snapped.snappedStage
+    triggerHaptic('selection')
+    playUiSound('snap')
+  }
+}
+
+function onTrackPointerMove(e: PointerEvent) {
+  if (!isDraggingTrack.value) return
+  const raw = rawPercentFromClientX(e.clientX)
+  const snapped = applyMagneticSnap(raw, 6)
+  dragProgress.value = snapped.value
+  if (snapped.snappedStage !== null) {
+    if (snapped.snappedStage !== lastSnappedStage) {
+      lastSnappedStage = snapped.snappedStage
+      triggerHaptic('selection')
+      playUiSound('snap')
+    }
+  } else {
+    lastSnappedStage = null
+  }
+}
+
+function finishTrackDrag(e: PointerEvent, commit: boolean) {
+  if (!isDraggingTrack.value) return
+  isDraggingTrack.value = false
+  try {
+    if (trackHitRef.value?.hasPointerCapture?.(e.pointerId)) {
+      trackHitRef.value.releasePointerCapture(e.pointerId)
+    }
+  } catch {
+    // Ignore
+  }
+  const fallback = dragProgress.value ?? displayProgress.value
+  dragProgress.value = null
+  lastSnappedStage = null
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('blur', cancelTrackDrag)
+  }
+  if (!commit) return
+  const raw = Number.isFinite(e.clientX) ? rawPercentFromClientX(e.clientX) : fallback
+  const finalStage = nearestStageValue(raw)
+  selectStage(finalStage)
+}
+
+function onTrackKeydown(e: KeyboardEvent) {
+  if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+    e.preventDefault()
+    selectStage(stepStageValue(displayProgress.value, 1))
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+    e.preventDefault()
+    selectStage(stepStageValue(displayProgress.value, -1))
+  } else if (e.key === 'Home') {
+    e.preventDefault()
+    selectStage(0)
+  } else if (e.key === 'End') {
+    e.preventDefault()
+    selectStage(100)
+  }
+}
+
+// --- Weighted Segment Interactions & Two-Way Linkage ---
+
+function updateSegAnchor(segEl: HTMLElement | null) {
+  const bar = weightedBarRef.value
+  if (!bar || !segEl) return
+  const barRect = bar.getBoundingClientRect()
+  const segRect = segEl.getBoundingClientRect()
+  if (barRect.width <= 0) return
+  const centerRatio = ((segRect.left + segRect.width / 2) - barRect.left) / barRect.width
+  activeSegAnchorPct.value = Math.max(12, Math.min(88, Math.round(centerRatio * 100)))
+}
+
+function scrollLinkedPlanItem(id: string) {
+  void nextTick(() => {
+    const el = cardEl.value?.querySelector<HTMLElement>(`.plan-item[data-plan-id="${CSS.escape(id)}"]`)
+    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  })
+}
+
+function onSegPointerDown(e: PointerEvent) {
+  lastSegPointerType = e.pointerType || 'mouse'
+}
+
+function onSegPointerEnter(item: LearningPlanItem, e: PointerEvent) {
+  if (e.pointerType === 'touch') return
+  hoveredSegId.value = item.id
+  updateSegAnchor(e.currentTarget as HTMLElement)
+}
+
+function onSegPointerLeave(item: LearningPlanItem, e: PointerEvent) {
+  if (e.pointerType === 'touch') return
+  if (hoveredSegId.value === item.id) {
+    hoveredSegId.value = null
+  }
+}
+
+function onSegFocus(item: LearningPlanItem, e: FocusEvent) {
+  hoveredSegId.value = item.id
+  updateSegAnchor(e.currentTarget as HTMLElement)
+}
+
+function onSegBlur(item: LearningPlanItem) {
+  if (hoveredSegId.value === item.id) {
+    hoveredSegId.value = null
+  }
+}
+
+function onSegClick(item: LearningPlanItem, e: MouseEvent) {
+  const isTouch = lastSegPointerType === 'touch'
+  if (isTouch) {
+    if (tappedSegId.value !== item.id) {
+      tappedSegId.value = item.id
+      updateSegAnchor(e.currentTarget as HTMLElement)
+      if (collapsed.value) collapsed.value = false
+      scrollLinkedPlanItem(item.id)
+      triggerHaptic('light')
+      return
+    }
+    toggleItem(item.id)
+    return
+  }
+  updateSegAnchor(e.currentTarget as HTMLElement)
+  hoveredSegId.value = item.id
+  toggleItem(item.id)
+}
+
+function onPopoverToggleActiveSeg() {
+  if (!activeSegItem.value) return
+  toggleItem(activeSegItem.value.id)
+}
 
 function openComposer() {
   composerOpen.value = true
@@ -536,33 +804,92 @@ function closeLightbox() {
           <AppIcon name="paperclip" :size="11" />
           <span>{{ withEvidenceCount }}</span>
         </span>
-        <strong class="progress-pct">{{ displayProgress }}%</strong>
+        <div
+          v-if="hasPlan && prioritySummaryParts.length"
+          class="progress-pct-wrap"
+          @pointerenter="pctTooltipHover = true"
+          @pointerleave="pctTooltipHover = false"
+        >
+          <button
+            type="button"
+            class="progress-pct progress-pct-btn"
+            :aria-expanded="pctTooltipVisible"
+            :aria-label="`加权学习进度 ${displayProgress}%：${prioritySummaryText}`"
+            @click="pctTooltipPinned = !pctTooltipPinned"
+          >
+            {{ displayProgress }}%
+          </button>
+          <div
+            v-if="pctTooltipVisible"
+            class="progress-pct-popover"
+            role="tooltip"
+          >
+            {{ prioritySummaryText }}
+          </div>
+        </div>
+        <strong v-else class="progress-pct">{{ visualProgress }}%</strong>
       </div>
     </div>
 
     <!-- Mode 1: Weighted Learning Plan -->
     <template v-if="hasPlan">
-      <div v-if="prioritySummaryParts.length" class="plan-summary-meta">
-        {{ prioritySummaryParts.join(' · ') }}
-      </div>
+      <div class="weighted-bar-wrap">
+        <div
+          v-if="activeSegItem"
+          class="weighted-seg-popover"
+          :style="{ '--seg-anchor': `${activeSegAnchorPct}%` }"
+          role="status"
+        >
+          <span class="weighted-seg-pop-title">{{ activeSegItem.title }}</span>
+          <span class="weighted-seg-pop-badge" :data-priority="activeSegItem.priority">
+            {{ PRIORITY_META[activeSegItem.priority].label }} ×{{ PRIORITY_META[activeSegItem.priority].weight }}
+          </span>
+          <span class="weighted-seg-pop-state" :class="{ done: activeSegItem.done }">
+            {{ activeSegItem.done ? '已完成' : '未完成' }}
+          </span>
+          <button
+            v-if="tappedSegId === activeSegItem.id"
+            type="button"
+            class="weighted-seg-pop-action"
+            data-sound="none"
+            @click.stop="onPopoverToggleActiveSeg"
+          >
+            {{ activeSegItem.done ? '取消' : '完成' }}
+          </button>
+        </div>
 
-      <div
-        class="weighted-bar"
-        role="progressbar"
-        :aria-valuenow="displayProgress"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-label="加权学习进度"
-      >
-        <span
-          v-for="item in items"
-          :key="item.id"
-          class="weighted-seg"
-          :class="{ done: item.done }"
-          :data-priority="item.priority"
-          :style="{ flexGrow: PRIORITY_WEIGHTS[item.priority] }"
-          :title="segmentTooltip(item)"
-        />
+        <div
+          ref="weightedBarRef"
+          class="weighted-bar"
+          role="group"
+          :aria-label="`加权学习进度 ${displayProgress}%`"
+        >
+          <button
+            v-for="item in items"
+            :key="item.id"
+            type="button"
+            class="weighted-seg"
+            data-sound="none"
+            :class="{
+              done: item.done,
+              'is-active': activeSegId === item.id,
+              'is-linked': hoveredListItemId === item.id,
+            }"
+            :data-priority="item.priority"
+            :data-seg-id="item.id"
+            :aria-pressed="item.done"
+            :aria-label="segmentTooltip(item)"
+            :style="{ flexGrow: PRIORITY_WEIGHTS[item.priority] }"
+            @pointerdown="onSegPointerDown"
+            @pointerenter="onSegPointerEnter(item, $event)"
+            @pointerleave="onSegPointerLeave(item, $event)"
+            @focus="onSegFocus(item, $event)"
+            @blur="onSegBlur(item)"
+            @click="onSegClick(item, $event)"
+          >
+            <span class="weighted-seg-bar" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div class="plan-section">
@@ -611,12 +938,16 @@ function closeLightbox() {
           <li
             v-for="item in items"
             :key="item.id"
+            :data-plan-id="item.id"
             class="plan-item"
             :class="{
               'is-done': item.done,
               'is-expanded': expandedId === item.id,
               'has-record': hasPlanItemRecord(item),
+              'is-seg-linked': activeSegId === item.id,
             }"
+            @pointerenter="hoveredListItemId = item.id"
+            @pointerleave="hoveredListItemId === item.id && (hoveredListItemId = null)"
           >
             <div class="plan-item-row">
               <button
@@ -864,28 +1195,57 @@ function closeLightbox() {
       </div>
     </template>
 
-    <!-- Mode 2: Default 4-Stage Pills -->
+    <!-- Mode 2: Default 4-Stage Magnetic Track & Pills -->
     <template v-else>
       <div
-        class="progress-bar-track"
-        role="progressbar"
-        :aria-valuenow="displayProgress"
+        ref="trackHitRef"
+        class="progress-track-hit"
+        :class="{ 'is-dragging': isDraggingTrack }"
+        role="slider"
+        tabindex="0"
+        data-sound="none"
+        aria-label="章节学习进度"
         aria-valuemin="0"
         aria-valuemax="100"
-        aria-label="章节学习进度"
+        :aria-valuenow="visualProgress"
+        :aria-valuetext="`${visualStageLabel} ${visualProgress}%`"
+        @pointerdown="onTrackPointerDown"
+        @pointermove="onTrackPointerMove"
+        @pointerup="finishTrackDrag($event, true)"
+        @pointercancel="finishTrackDrag($event, false)"
+        @lostpointercapture="finishTrackDrag($event, false)"
+        @keydown="onTrackKeydown"
       >
-        <div class="progress-bar-fill" :style="{ width: `${displayProgress}%` }" />
+        <div class="progress-bar-track">
+          <div class="progress-bar-fill" :style="{ width: `${visualProgress}%` }" />
+          <span
+            v-for="stage in PLAN_STAGES"
+            :key="stage.value"
+            class="progress-track-tick"
+            :class="{
+              'is-passed': visualProgress >= stage.value,
+              'is-current': visualActiveStage === stage.value,
+            }"
+            :style="{ left: `${stage.value}%` }"
+            aria-hidden="true"
+          />
+        </div>
+        <span
+          class="progress-track-thumb"
+          :style="{ left: `${visualProgress}%` }"
+          aria-hidden="true"
+        />
       </div>
 
-      <div class="stage-pills" role="group" aria-label="学习阶段">
+      <div ref="stagePillsRef" class="stage-pills" role="group" aria-label="学习阶段">
         <button
           v-for="stage in PLAN_STAGES"
           :key="stage.value"
           type="button"
           class="stage-pill"
-          :class="{ active: activeStage === stage.value }"
-          :aria-pressed="activeStage === stage.value"
-          @click="emit('progress', stage.value)"
+          :class="{ active: visualActiveStage === stage.value }"
+          :aria-pressed="visualActiveStage === stage.value"
+          @click="selectStage(stage.value)"
         >
           {{ stage.label }}
         </button>

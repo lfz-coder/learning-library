@@ -74,16 +74,60 @@ function readCssVar(name: string, fallback: string): string {
   }
 }
 
-let mermaidModulePromise: Promise<typeof import('mermaid')> | null = null
+type MermaidModule = typeof import('mermaid')
+type MermaidLoader = () => Promise<MermaidModule>
+
+let mermaidLoader: MermaidLoader = () => import('mermaid')
+let mermaidModulePromise: Promise<MermaidModule> | null = null
 let lastConfiguredThemeKey = ''
 let renderSeq = 0
 
-async function getMermaid() {
-  if (!mermaidModulePromise) {
-    mermaidModulePromise = import('mermaid')
+function isDynamicImportError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '')
+  return /dynamically imported module|importing a module script failed|failed to fetch|outdated optimize dep|loading chunk/i.test(msg)
+}
+
+async function loadMermaidModule(maxAttempts = 3): Promise<MermaidModule> {
+  if (mermaidModulePromise) {
+    return mermaidModulePromise
   }
-  const mod = await mermaidModulePromise
-  const mermaid = mod.default
+  const attemptLoad = async (): Promise<MermaidModule> => {
+    let lastError: unknown
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await mermaidLoader()
+      } catch (err) {
+        lastError = err
+        if (attempt < maxAttempts && isDynamicImportError(err)) {
+          await new Promise(resolve => setTimeout(resolve, attempt * 250))
+          continue
+        }
+        throw err
+      }
+    }
+    throw lastError
+  }
+
+  const pending = attemptLoad().catch(err => {
+    if (mermaidModulePromise === pending) {
+      mermaidModulePromise = null
+    }
+    throw err
+  })
+  mermaidModulePromise = pending
+  return pending
+}
+
+/** @internal Exposed for unit tests to verify dynamic import recovery. */
+export function __setMermaidLoaderForTest(loader: MermaidLoader | null): void {
+  mermaidLoader = loader ?? (() => import('mermaid'))
+  mermaidModulePromise = null
+  lastConfiguredThemeKey = ''
+}
+
+async function getMermaid() {
+  const mod = await loadMermaidModule()
+  const mermaid = (mod as { default?: MermaidModule['default'] }).default ?? (mod as unknown as MermaidModule['default'])
 
   const themeName = getActiveThemeName()
   const dark = isDarkThemeName(themeName)
@@ -169,16 +213,20 @@ export async function renderMermaidSvg(
 }
 
 /**
- * Finds `.rich-mermaid` containers and standalone `pre > code.language-mermaid` blocks
- * inside a reading-mode container, lazily loads Mermaid, and renders theme-matched SVGs.
+ * Finds `.rich-mermaid` containers, standalone `pre > code.language-mermaid` blocks,
+ * and standard `<div class="mermaid">` / `<pre class="mermaid">` nodes inside a reading-mode
+ * container, lazily loads Mermaid, and renders theme-matched SVGs.
  */
 export async function renderMermaidBlocks(container: HTMLElement): Promise<boolean> {
   const richBlocks = Array.from(container.querySelectorAll<HTMLElement>('.rich-mermaid'))
   const bareCodes = Array.from(
     container.querySelectorAll<HTMLElement>('pre > code.language-mermaid, pre > code.lang-mermaid'),
   ).filter(code => !code.closest('.rich-mermaid'))
+  const bareDivs = Array.from(
+    container.querySelectorAll<HTMLElement>('div.mermaid, pre.mermaid'),
+  ).filter(el => !el.closest('.rich-mermaid') && !el.querySelector('code.language-mermaid, code.lang-mermaid'))
 
-  if (!richBlocks.length && !bareCodes.length) {
+  if (!richBlocks.length && !bareCodes.length && !bareDivs.length) {
     return false
   }
 
@@ -195,6 +243,27 @@ export async function renderMermaidBlocks(container: HTMLElement): Promise<boole
     pre.replaceWith(wrapper)
     pre.classList.add('rich-mermaid-source')
     wrapper.appendChild(pre)
+    targets.push(wrapper)
+  }
+
+  // Upgrade standard <div class="mermaid"> / <pre class="mermaid"> into .rich-mermaid structure
+  for (const rawEl of bareDivs) {
+    if (rawEl.querySelector('svg') && rawEl.getAttribute('data-processed') === 'true') {
+      continue
+    }
+    const src = (rawEl.dataset.mermaid || rawEl.textContent || '').trim()
+    if (!src) continue
+    const wrapper = document.createElement('div')
+    wrapper.className = 'rich-mermaid'
+    wrapper.dataset.mermaid = src
+    const pre = document.createElement('pre')
+    pre.className = 'rich-mermaid-source'
+    const code = document.createElement('code')
+    code.className = 'language-mermaid'
+    code.textContent = src
+    pre.appendChild(code)
+    wrapper.appendChild(pre)
+    rawEl.replaceWith(wrapper)
     targets.push(wrapper)
   }
 

@@ -15,6 +15,7 @@ from .portable import (
     PORTABLE_EXPORTS_TOKEN,
     StorageLayout,
     file_manager_label,
+    get_os_standard_data_dir,
     read_local_prefs,
     sanitize_cross_platform_filename,
     storage_mode_label,
@@ -139,8 +140,52 @@ def is_blocked_windows_path(raw_path: str) -> str | None:
     return None
 
 
-def _is_blocked_path(resolved: Path) -> str | None:
+_CLOUD_PROVIDER_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("icloud", "iCloud Drive", ("mobile documents", "icloud")),
+    ("onedrive", "OneDrive", ("onedrive",)),
+    ("nutstore", "坚果云", ("nutstore", "坚果云")),
+    ("dropbox", "Dropbox", ("dropbox",)),
+    ("gdrive", "Google Drive", ("google drive", "googledrive")),
+    ("baidunetdisk", "百度网盘", ("baidunetdisk",)),
+    ("syncthing", "Syncthing", ("syncthing",)),
+    ("nextcloud", "Nextcloud", ("nextcloud", "owncloud")),
+)
+
+
+def detect_cloud_sync_provider(path: Path | str | None) -> dict[str, str] | None:
+    """Identify whether a backup directory resides inside a known cloud sync folder or external volume."""
+    if not path:
+        return None
+    raw_str = str(path)
+    try:
+        p = Path(raw_str).expanduser()
+        resolved = p.resolve() if p.exists() else p
+    except OSError:
+        resolved = Path(raw_str)
+    lower_parts = [part.lower() for part in resolved.parts]
+    joined = "/".join(lower_parts)
+    for provider_id, label, markers in _CLOUD_PROVIDER_RULES:
+        for marker in markers:
+            if marker in joined:
+                return {"id": provider_id, "label": label}
+    if sys.platform == "darwin" and len(lower_parts) >= 2 and lower_parts[0] == "/" and lower_parts[1] == "volumes":
+        vol_name = resolved.parts[2] if len(resolved.parts) >= 3 else "外置磁盘"
+        return {"id": "external", "label": f"外置存储 · {vol_name}"}
+    if sys.platform.startswith("linux"):
+        if len(lower_parts) >= 2 and lower_parts[0] == "/" and lower_parts[1] in ("media", "mnt"):
+            return {"id": "external", "label": "外置/挂载存储"}
+    return None
+
+
+def _is_blocked_path(resolved: Path, *, allow_app_backup_root: Path | None = None) -> str | None:
     """Return a human-readable reason if `resolved` is a restricted system/credential path."""
+    if allow_app_backup_root is not None:
+        try:
+            if _is_under(resolved, allow_app_backup_root.resolve()):
+                return None
+        except OSError:
+            pass
+
     win_reason = is_blocked_windows_path(str(resolved))
     if win_reason:
         return win_reason
@@ -166,6 +211,104 @@ def _is_blocked_path(resolved: Path) -> str | None:
             return f"不允许将凭据或敏感配置目录（~/{rel}）设为默认导出路径"
 
     return None
+
+
+def validate_backup_directory(
+    raw_path: str,
+    layout: StorageLayout | None = None,
+    *,
+    data_dir: Path | None = None,
+    db_dir: Path | None = None,
+    content_dir: Path | None = None,
+    create_if_missing: bool = False,
+) -> Path:
+    """Validate and optionally create a safe, writable auto-backup directory.
+
+    Enforces:
+    1. System/credential path blocklist (while permitting the app's own standard `backups/` folder).
+    2. Anti-recursion / anti-containment against active `data_root`, `db_dir`, and `content_dir`
+       (neither equal to, inside of, nor an ancestor of any active library directory).
+    3. Writability probe.
+    """
+    expanded = _validate_raw_path_text(raw_path)
+    if expanded.exists() and not expanded.is_dir():
+        raise ValueError("目标路径已存在且不是文件夹")
+
+    app_backup_root = (get_os_standard_data_dir().parent / "backups").resolve()
+    ancestor = _nearest_existing_ancestor(expanded)
+    if ancestor.exists() and not ancestor.is_dir():
+        raise ValueError("目标路径的父级不是有效文件夹")
+
+    ancestor_real = ancestor.resolve()
+    try:
+        rel_tail = expanded.relative_to(ancestor)
+        projected_real = (ancestor_real / rel_tail).resolve()
+    except ValueError:
+        projected_real = expanded.resolve()
+
+    projected_in_app_backup = False
+    try:
+        projected_in_app_backup = _is_under(projected_real, app_backup_root)
+    except OSError:
+        projected_in_app_backup = False
+
+    candidates = [projected_real]
+    if not expanded.exists() and not projected_in_app_backup:
+        candidates.append(ancestor_real)
+    for candidate in candidates:
+        blocked_reason = _is_blocked_path(candidate, allow_app_backup_root=app_backup_root)
+        if blocked_reason:
+            raise ValueError(blocked_reason.replace("默认导出路径", "自动备份目录"))
+
+    # Anti-recursion & anti-ancestor check BEFORE mkdir so we never create folders inside active data dirs
+    forbidden_roots: list[tuple[str, Path]] = []
+    if layout is not None:
+        forbidden_roots.extend([
+            ("活跃数据目录", layout.data_root),
+            ("数据库目录", layout.db_dir),
+            ("离线内容目录", layout.content_dir),
+        ])
+    if data_dir is not None:
+        forbidden_roots.append(("活跃数据目录", data_dir))
+    if db_dir is not None:
+        forbidden_roots.append(("数据库目录", db_dir))
+    if content_dir is not None:
+        forbidden_roots.append(("离线内容目录", content_dir))
+
+    def _check_containment(target_real: Path) -> None:
+        for label, f_root in forbidden_roots:
+            try:
+                f_real = f_root.expanduser().resolve()
+            except OSError:
+                continue
+            if target_real == f_real or _is_under(target_real, f_real):
+                raise ValueError(f"不能将自动备份目录设在{label}内部或相同位置，请选择独立目录")
+            if _is_under(f_real, target_real):
+                raise ValueError(f"不能将资料库上级目录设为备份目录（包含{label}），请选择独立子目录")
+
+    _check_containment(projected_real)
+
+    if not expanded.exists():
+        if not create_if_missing:
+            raise ValueError("目标目录不存在，请先创建目录或允许自动创建")
+        if not os.access(ancestor_real, os.W_OK | os.X_OK):
+            raise ValueError("上级目录没有写入权限，无法自动创建目标目录")
+        try:
+            expanded.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ValueError(f"创建目标目录失败：{exc}") from exc
+
+    real_target = expanded.resolve()
+    if not real_target.is_dir():
+        raise ValueError("目标路径不是有效文件夹")
+
+    blocked_reason = _is_blocked_path(real_target, allow_app_backup_root=app_backup_root)
+    if blocked_reason:
+        raise ValueError(blocked_reason.replace("默认导出路径", "自动备份目录"))
+
+    _check_containment(real_target)
+    _probe_writable(real_target)
+    return real_target
 
 
 def compute_dir_size_bytes(directory: Path) -> int:
@@ -405,6 +548,7 @@ def get_storage_paths_info(
     can_open = sys.platform == "darwin" or sys.platform == "win32" or sys.platform.startswith("linux")
     storage_mode = layout.mode if layout is not None else (getattr(store, "storage_mode", "") or "legacy_dev")
     portable_exports_dir = str((layout.exports_dir if layout is not None else (resolved_data / "exports")).resolve())
+    uploads_dir = (layout.uploads_dir if layout is not None else (resolved_data / "uploads")).resolve()
     portable_exports_available = bool(
         layout.unified if layout is not None else storage_mode in ("portable", "standard", "explicit")
     )
@@ -423,6 +567,11 @@ def get_storage_paths_info(
             "envVar": "LEARNING_HOME" if os.environ.get("LEARNING_HOME", "").strip() else "LEARNING_CONTENT_DIR",
             "sizeBytes": compute_dir_size_bytes(resolved_content),
             "exists": resolved_content.exists(),
+        },
+        "uploadsDir": {
+            "path": str(uploads_dir),
+            "sizeBytes": compute_dir_size_bytes(uploads_dir),
+            "exists": uploads_dir.exists(),
         },
         "defaultExportDir": default_export_dir,
         "defaultExportDirRaw": raw_export_dir,
@@ -606,6 +755,8 @@ def open_allowed_path(
     target: str,
     file_path: str | None = None,
     *,
+    backup_dir: Path | None = None,
+    media_mirror_dir: Path | None = None,
     opener: Callable[[Path, bool], None] | None = None,
 ) -> dict[str, Any]:
     """Open or reveal a strictly whitelisted path in the system file manager (Finder on macOS)."""
@@ -620,6 +771,18 @@ def open_allowed_path(
         resolved = content_dir.resolve()
         if not resolved.exists():
             raise FileNotFoundError("离线内容目录不存在")
+    elif kind == "backupDir":
+        if backup_dir is None:
+            raise ValueError("尚未配置自动备份目录")
+        resolved = backup_dir.expanduser().resolve()
+        if not resolved.exists() or not resolved.is_dir():
+            raise FileNotFoundError("自动备份目录不存在")
+    elif kind == "mediaMirrorDir":
+        if media_mirror_dir is None:
+            raise ValueError("尚未配置冷媒体镜像目录")
+        resolved = media_mirror_dir.expanduser().resolve()
+        if not resolved.exists() or not resolved.is_dir():
+            raise FileNotFoundError("冷媒体镜像目录不存在，请先执行一次同步")
     elif kind == "exportDir":
         configured = get_default_export_dir(store)
         if not configured:

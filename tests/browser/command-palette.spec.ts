@@ -122,4 +122,37 @@ test.describe('Cmd+K Command Palette & FTS5 Cross-Source Search', () => {
     await expect(dialog).toBeHidden()
     await expect(page.locator('#companion-panel')).toBeVisible()
   })
+
+  test('renders source kind badge and matches Chinese kind keywords in Command Palette', async ({ page, request }) => {
+    const suffix = Date.now().toString(36)
+    const paperRes = await request.post('/api/sources', {
+      data: {
+        source: {
+          id: `cmdk-paper-${suffix}`,
+          name: `Attention Is All You Need ${suffix}`,
+          homepage: '',
+          description: '',
+          kind: 'paper',
+          crawlPattern: '',
+          enabled: true,
+        },
+      },
+    })
+    expect(paperRes.ok()).toBe(true)
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+    await expect(page.locator('.app-bar')).toBeVisible()
+
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+    await page.keyboard.press(`${mod}+KeyK`)
+    const dialog = page.locator('.cmdk-dialog')
+    await expect(dialog).toBeVisible()
+    const input = dialog.locator('.cmdk-input')
+    await input.fill('论文')
+    const paperSourceHit = dialog.locator('.cmdk-item', { hasText: `Attention Is All You Need ${suffix}` }).first()
+    await expect(paperSourceHit).toBeVisible()
+    await expect(paperSourceHit).toContainText('论文')
+    await page.keyboard.press('Escape')
+  })
 })

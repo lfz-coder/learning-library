@@ -4,9 +4,12 @@ from __future__ import annotations
 import base64
 import html as html_lib
 import io
+import json
 import mimetypes
+import os
 import posixpath
 import re
+import tempfile
 import threading
 import time
 import zipfile
@@ -14,7 +17,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import unquote
 
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, Declaration, Doctype, NavigableString, ProcessingInstruction, Tag
 
 from .framework_scope import FrameworkSelectionRequired, detect_frameworks, extract_framework_view
 from .chapters import Chapters
@@ -127,14 +130,26 @@ def html_to_markdown(
         if "personal-text" in classes:
             return first.get_text().strip()
 
+    # Strip document metadata, non-content nodes, and raw comments/doctypes so full HTML
+    # documents (<!DOCTYPE html><html><head><body>...) convert cleanly without flattening.
+    for non_text in list(soup.find_all(string=lambda s: isinstance(s, (Doctype, Comment, Declaration, ProcessingInstruction)))):
+        non_text.extract()
+    for removable in list(soup.find_all(["head", "style", "noscript", "template", "meta", "link", "base", "title"])):
+        removable.decompose()
+    for script in list(soup.find_all("script")):
+        if "math/tex" not in str(script.get("type", "")).lower():
+            script.decompose()
+
+    root_container: Tag = soup.body if soup.body is not None else (soup.html if soup.html is not None else soup)
+
     def rewrite_url(url: str) -> str:
         url = (url or "").strip()
         if not url or not asset_rewriter:
             return url
         return asset_rewriter(url)
 
-    def inline_children(parent: Tag) -> str:
-        return "".join(render_inline(child) for child in parent.contents)
+    def inline_children(parent: Tag, depth: int = 0) -> str:
+        return "".join(render_inline(child, depth + 1) for child in parent.contents)
 
     def media_url(url: str) -> str:
         url = (url or "").strip()
@@ -184,17 +199,31 @@ def html_to_markdown(
         body = "\n" + "\n".join(inner) + "\n" if inner else ""
         return f"<{tag} {' '.join(attrs)}>{body}</{tag}>"
 
-    def render_inline(node) -> str:
+    def render_inline(node, depth: int = 0) -> str:
+        if isinstance(node, (Doctype, Comment, Declaration, ProcessingInstruction)):
+            return ""
         if isinstance(node, NavigableString):
             return _normalize_math_text(re.sub(r"\s+", " ", str(node)))
         if not isinstance(node, Tag):
             return ""
+        if depth > 96:
+            return _normalize_math_text(re.sub(r"\s+", " ", node.get_text()))
         tag = node.name.lower()
         classes = set(node.get("class") or [])
+        if tag in ("head", "meta", "link", "base", "title", "noscript", "template"):
+            return ""
+        if tag == "svg":
+            title_el = node.find("title")
+            label = (
+                (title_el.get_text(" ", strip=True) if title_el else "")
+                or str(node.get("aria-label") or "").strip()
+            )
+            return f"[{label}]" if label else ""
         if tag in ("script", "style"):
-            if tag == "script" and "math/tex" in str(node.get("type", "")):
+            script_type = str(node.get("type", "")).lower()
+            if tag == "script" and "math/tex" in script_type:
                 tex = _strip_math_delimiters(node.get_text())
-                if "display" in str(node.get("type", "")):
+                if "display" in script_type:
                     return f"\n\n$$\n{tex}\n$$\n\n"
                 return f"${tex}$"
             return ""
@@ -212,19 +241,23 @@ def html_to_markdown(
             return "\n"
         if tag == "code":
             text = node.get_text()
-            return f"`` {text} ``" if "`" in text else f"`{text}`"
+            longest_run = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+            if longest_run == 0:
+                return f"`{text}`"
+            fence = "`" * (longest_run + 1)
+            return f"{fence} {text} {fence}"
         if tag in ("strong", "b"):
-            inner = inline_children(node).strip()
+            inner = inline_children(node, depth).strip()
             return f"**{inner}**" if inner else ""
         if tag in ("em", "i"):
-            inner = inline_children(node).strip()
+            inner = inline_children(node, depth).strip()
             return f"*{inner}*" if inner else ""
         if tag in ("del", "s"):
-            inner = inline_children(node).strip()
+            inner = inline_children(node, depth).strip()
             return f"~~{inner}~~" if inner else ""
         if tag == "a":
             href = (node.get("href") or "").strip()
-            text = inline_children(node).strip() or href
+            text = inline_children(node, depth).strip() or href
             return f"[{text}]({href})" if href else text
         if tag in ("video", "audio") and media_rewriter:
             rendered_media = render_media(node)
@@ -233,13 +266,24 @@ def html_to_markdown(
             src = rewrite_url(str(node.get("src") or ""))
             alt = str(node.get("alt") or "").strip()
             return f"![{alt}]({src})" if src else ""
-        return inline_children(node)
+        return inline_children(node, depth)
 
     def render_list(list_el: Tag, ordered: bool, indent: int = 0) -> str:
         lines: list[str] = []
         idx = 1
         pad = "  " * indent
-        for child in list_el.find_all("li", recursive=False):
+        for child in list_el.children:
+            if not isinstance(child, Tag):
+                continue
+            cname = child.name.lower()
+            # Defensive compatibility: handle direct child <ul>/<ol> siblings without dropping items.
+            if cname in ("ul", "ol"):
+                sub = render_list(child, cname == "ol", indent + 1)
+                if sub:
+                    lines.append(sub)
+                continue
+            if cname != "li":
+                continue
             marker = f"{idx}. " if ordered else "- "
             if ordered:
                 idx += 1
@@ -261,15 +305,65 @@ def html_to_markdown(
                     lines.append(sub)
         return "\n".join(lines)
 
+    _CELL_BLOCK_TAGS = frozenset({"p", "div", "li", "ul", "ol", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "table"})
+
     def render_table(table: Tag) -> str:
         def format_cell(cell: Tag) -> str:
-            text = inline_children(cell).strip()
+            has_block_kids = any(
+                isinstance(c, Tag) and c.name.lower() in _CELL_BLOCK_TAGS
+                for c in cell.contents
+            )
+            if has_block_kids:
+                parts: list[str] = []
+                inline_acc: list[str] = []
+
+                def flush_acc() -> None:
+                    joined = "".join(inline_acc).strip()
+                    if joined:
+                        parts.append(joined)
+                    inline_acc.clear()
+
+                for child in cell.contents:
+                    if isinstance(child, Tag) and child.name.lower() in _CELL_BLOCK_TAGS:
+                        flush_acc()
+                        cname = child.name.lower()
+                        if cname == "table":
+                            nested_txt = re.sub(r"\s+", " ", child.get_text(" ", strip=True))
+                            if nested_txt:
+                                parts.append(nested_txt)
+                        elif cname in ("ul", "ol"):
+                            list_txt = render_list(child, cname == "ol", 0).strip()
+                            if list_txt:
+                                parts.append(list_txt)
+                        else:
+                            part_txt = inline_children(child).strip()
+                            if part_txt:
+                                parts.append(part_txt)
+                    else:
+                        inline_acc.append(render_inline(child))
+                flush_acc()
+                text = "\n".join(parts)
+            else:
+                text = inline_children(cell).strip()
             text = re.sub(r"[ \t]*\n[ \t]*", "<br>", text)
             text = re.sub(r"[ \t]+", " ", text)
             return text.replace("|", "\\|")
 
+        # Collect ONLY direct rows belonging to this table (exclude rows inside nested <table>s).
+        direct_trs: list[Tag] = []
+        for child in table.children:
+            if not isinstance(child, Tag):
+                continue
+            cname = child.name.lower()
+            if cname == "tr":
+                direct_trs.append(child)
+            elif cname in ("thead", "tbody", "tfoot"):
+                for sub in child.children:
+                    if isinstance(sub, Tag) and sub.name.lower() == "tr":
+                        direct_trs.append(sub)
+
         rows = []
-        for tr in table.find_all("tr"):
+        for tr in direct_trs:
             cells = [
                 format_cell(cell)
                 for cell in tr.find_all(["th", "td"], recursive=False)
@@ -285,20 +379,52 @@ def html_to_markdown(
         body = [pad_row(r) for r in rows[1:]]
         return "\n".join([head, sep, *body])
 
-    def render_block(node) -> str:
+    _CONTAINER_TAGS = frozenset({"html", "body", "div", "section", "article", "main", "header", "footer", "aside"})
+
+    def _is_plain_container(node: Tag) -> bool:
+        tag = node.name.lower()
+        if tag not in _CONTAINER_TAGS:
+            return False
+        classes = set(node.get("class") or [])
+        if (
+            "katex-display" in classes
+            or ("math" in classes and "display" in classes)
+            or "rich-mermaid" in classes
+            or ("mermaid" in classes and tag == "div")
+            or "rich-drawio" in classes
+            or "rich-callout" in classes
+            or ("callout" in classes and node.has_attr("data-callout"))
+            or "code-copy-outer-scaffold" in classes
+        ):
+            return False
+        return True
+
+    def render_block(node, depth: int = 0) -> str:
+        if isinstance(node, (Doctype, Comment, Declaration, ProcessingInstruction)):
+            return ""
         if isinstance(node, NavigableString):
             return str(node).strip()
         if not isinstance(node, Tag):
             return ""
+        if depth > 80:
+            return _normalize_math_text(re.sub(r"\s+", " ", node.get_text(" ", strip=True)))
         tag = node.name.lower()
         classes = set(node.get("class") or [])
-        if tag == "script" and "math/tex" in str(node.get("type", "")):
+        script_type = str(node.get("type", "")).lower()
+        if tag == "script" and "math/tex" in script_type:
             tex = _strip_math_delimiters(node.get_text())
             if not tex:
                 return ""
-            return _math_markdown(tex, "display" in str(node.get("type", "")))
-        if tag in ("script", "style", "nav"):
+            return _math_markdown(tex, "display" in script_type)
+        if tag in ("script", "style", "nav", "head", "meta", "link", "base", "title", "noscript", "template"):
             return ""
+        if tag == "svg":
+            title_el = node.find("title")
+            label = (
+                (title_el.get_text(" ", strip=True) if title_el else "")
+                or str(node.get("aria-label") or "").strip()
+            )
+            return f"*{label}*" if label else ""
         if tag == "button" and "code-copy-button" in classes:
             return ""
         if "katex-display" in classes or ("math" in classes and "display" in classes):
@@ -310,9 +436,18 @@ def html_to_markdown(
             return f"{'#' * level} {text}" if text else ""
         if tag == "hr":
             return "---"
-        if "rich-mermaid" in classes:
+        if "rich-mermaid" in classes or ("mermaid" in classes and tag in ("div", "pre")):
+            data_src = str(node.get("data-mermaid") or "").strip()
             code_el = node.find("code")
-            src = str(node.get("data-mermaid") or (code_el.get_text() if code_el else "")).strip()
+            if data_src:
+                src = data_src
+            elif code_el is not None:
+                src = code_el.get_text().strip()
+            elif node.find("svg") is not None:
+                # Pre-rendered SVG Mermaid without raw source text: skip instead of emitting SVG CSS/labels.
+                return ""
+            else:
+                src = node.get_text().strip()
             return f"```mermaid\n{src}\n```" if src else ""
         if "rich-drawio" in classes:
             d_id = str(node.get("data-drawio-id") or "").strip()
@@ -355,7 +490,7 @@ def html_to_markdown(
             return f":::drawio{{{attr_str}}}\n{fallback_img}\n:::" if (d_src or d_svg) else ""
         if "rich-callout" in classes or ("callout" in classes and node.has_attr("data-callout")):
             kind = str(node.get("data-callout") or "note").strip().lower() or "note"
-            inner = render_blocks(node)
+            inner = render_blocks(node, depth + 1)
             quoted = (
                 "\n".join(f"> {line}" if line.strip() else ">" for line in inner.splitlines())
                 if inner
@@ -377,13 +512,13 @@ def html_to_markdown(
                 None,
             )
             if body_el is not None:
-                body_md = render_blocks(body_el)
+                body_md = render_blocks(body_el, depth + 1)
             else:
                 parts = []
                 for child in node.contents:
                     if child is summary_el:
                         continue
-                    rendered_child = render_block(child)
+                    rendered_child = render_block(child, depth + 1)
                     if rendered_child and rendered_child.strip():
                         parts.append(rendered_child.strip())
                 body_md = "\n\n".join(parts)
@@ -422,9 +557,11 @@ def html_to_markdown(
                 if lang:
                     break
             text = (code_el.get_text() if code_el else pre.get_text()).rstrip("\n")
-            return f"```{lang}\n{text}\n```"
+            longest_run = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+            fence = "`" * max(3, longest_run + 1)
+            return f"{fence}{lang}\n{text}\n{fence}"
         if tag == "blockquote":
-            inner = render_blocks(node)
+            inner = render_blocks(node, depth + 1)
             if not inner:
                 return ""
             return "\n".join(f"> {line}" if line.strip() else ">" for line in inner.splitlines())
@@ -455,13 +592,14 @@ def html_to_markdown(
             return "\n\n".join(parts)
         if tag == "p":
             return inline_children(node).strip()
-        if tag in ("div", "section", "article", "main", "header", "footer", "aside"):
-            return render_blocks(node)
+        if tag in _CONTAINER_TAGS:
+            return render_blocks(node, depth + 1)
         return inline_children(node).strip()
 
     inline_tags = {"a", "span", "strong", "b", "em", "i", "code", "del", "s", "img", "br", "sub", "sup", "math"}
 
-    def render_blocks(container: Tag) -> str:
+    def render_blocks(container: Tag, depth: int = 0) -> str:
+        """Iteratively flatten arbitrary nesting depths of generic containers without Python stack overflow."""
         blocks: list[str] = []
         inline_buf: list[str] = []
 
@@ -471,7 +609,15 @@ def html_to_markdown(
                 blocks.append(joined)
             inline_buf.clear()
 
-        for child in container.contents:
+        stack = [iter(container.contents)]
+        while stack:
+            child = next(stack[-1], None)
+            if child is None:
+                flush_inline()
+                stack.pop()
+                continue
+            if isinstance(child, (Doctype, Comment, Declaration, ProcessingInstruction)):
+                continue
             is_inline = isinstance(child, NavigableString) or (
                 isinstance(child, Tag)
                 and child.name.lower() in inline_tags
@@ -480,15 +626,18 @@ def html_to_markdown(
             )
             if is_inline:
                 inline_buf.append(render_inline(child))
+            elif isinstance(child, Tag) and _is_plain_container(child):
+                flush_inline()
+                stack.append(iter(child.contents))
             else:
                 flush_inline()
-                b = render_block(child)
+                b = render_block(child, depth)
                 if b and b.strip():
                     blocks.append(b.strip())
         flush_inline()
         return "\n\n".join(blocks)
 
-    out = render_blocks(soup)
+    out = render_blocks(root_container)
     return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 
@@ -617,7 +766,8 @@ def _build_frontmatter(
     # instead of duplicating it or orphaning the reader's notes.
     for key, value in (ids or {}).items():
         if value:
-            safe_value = str(value).replace('"', '\\"')
+            cleaned = re.sub(r"[\r\n]+", " ", str(value)).strip()
+            safe_value = cleaned.replace("\\", "\\\\").replace('"', '\\"')
             lines.append(f'{key}: "{safe_value}"')
     if progress:
         lines.append(f"progress: {progress}%")
@@ -835,7 +985,175 @@ def export_source_markdown(store: TaskStore, chapters: Chapters, source_id: str,
     return filename, full_md
 
 
-def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> tuple[str, bytes]:
+_ALLOWED_SOURCE_HTML_EXTS = frozenset({".html", ".htm"})
+
+
+def _resolve_source_content_folder(chapters: Chapters, source_id: str, source: dict | None = None) -> str:
+    root = chapters.root
+    if (root / source_id).is_dir():
+        return source_id
+    if isinstance(source, dict):
+        hint = str(source.get("folder") or "").strip()
+        if hint and "/" not in hint and "\\" not in hint and hint not in (".", "..") and (root / hint).is_dir():
+            return hint
+    if source_id == "d2l-zh" and (root / "d2l").is_dir():
+        return "d2l"
+    return source_id
+
+
+def build_single_source_meta(
+    store: TaskStore,
+    chapters: Chapters,
+    source_id: str,
+    *,
+    include_history: bool = True,
+) -> dict:
+    """Build a lossless, lightweight JSON metadata bundle for one source (excluding large media binaries)."""
+    source = store.get_source(source_id)
+    if not source:
+        raise KeyError("资料源不存在")
+
+    with store.lock, store.db() as conn:
+        src_row = conn.execute(
+            "SELECT payload, archived, archived_at, group_id, pinned, pinned_at FROM sources WHERE id=?",
+            (source_id,),
+        ).fetchone()
+        if not src_row:
+            raise KeyError("资料源不存在")
+        source_payload = store._source_row(src_row, include_archived_at=bool(src_row["archived"]))
+        group_id = src_row["group_id"]
+        source_group = None
+        if group_id:
+            grp_row = conn.execute(
+                "SELECT id, name, sort_order, created_at, updated_at FROM source_groups WHERE id=?",
+                (group_id,),
+            ).fetchone()
+            if grp_row:
+                source_group = store._group_row(grp_row)
+
+        imported_pages = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM imported_pages WHERE source_id=?",
+                (source_id,),
+            ).fetchall()
+        ]
+        imported_assets = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM imported_assets WHERE source_id=?",
+                (source_id,),
+            ).fetchall()
+        ]
+        chapter_edits = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM chapter_edits WHERE source_id=?",
+                (source_id,),
+            ).fetchall()
+        ]
+        chapter_edit_history: list[dict] = []
+        if include_history:
+            chapter_edit_history = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT source_id, page_id, title, body, origin, revision, char_count, created_at "
+                    "FROM chapter_edit_history WHERE source_id=? ORDER BY id ASC",
+                    (source_id,),
+                ).fetchall()
+            ]
+        order_row = conn.execute(
+            "SELECT source_id, descending FROM chapter_orders WHERE source_id=?",
+            (source_id,),
+        ).fetchone()
+        chapter_order = dict(order_row) if order_row else None
+        reading_states = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM reading_states WHERE source_id=?",
+                (source_id,),
+            ).fetchall()
+        ]
+        notes = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM notes WHERE source_id=?",
+                (source_id,),
+            ).fetchall()
+        ]
+        chapter_subtitles: list[dict] = []
+        has_sub_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chapter_subtitles'"
+        ).fetchone()
+        if has_sub_table:
+            chapter_subtitles = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM chapter_subtitles WHERE source_id=?",
+                    (source_id,),
+                ).fetchall()
+            ]
+
+    # Mirror manifest.json pages when imported_pages is empty or missing manifest entries
+    # (e.g., crawled/pre-packaged sources like d2l-zh whose catalog lives in manifest.json).
+    content_folder = _resolve_source_content_folder(chapters, source_id, source_payload)
+    manifest_path = chapters.root / content_folder / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            raw_manifest_pages = manifest_data.get("pages") if isinstance(manifest_data, dict) else None
+            if isinstance(raw_manifest_pages, list) and raw_manifest_pages:
+                existing_ids = {str(p.get("id") or "") for p in imported_pages if isinstance(p, dict)}
+                now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                for idx, item in enumerate(raw_manifest_pages):
+                    if not isinstance(item, dict):
+                        continue
+                    pid = str(item.get("id") or "").strip()
+                    if not pid or pid in existing_ids:
+                        continue
+                    existing_ids.add(pid)
+                    imported_pages.append({
+                        "source_id": source_id,
+                        "id": pid,
+                        "parent_id": item.get("parent_id", item.get("parentId")),
+                        "title": str(item.get("title") or "未命名章节"),
+                        "slug": str(item.get("slug") or ""),
+                        "page_type": str(item.get("page_type", item.get("pageType", "article")) or "article"),
+                        "original_url": str(item.get("original_url", item.get("originalUrl", "")) or ""),
+                        "local_path": str(item.get("local_path", item.get("localPath", "")) or ""),
+                        "catalog_order": item.get("order", item.get("catalog_order", idx)),
+                        "status": "succeeded",
+                        "updated_at": str(item.get("updated_at", item.get("updatedAt", now_iso)) or now_iso),
+                    })
+        except Exception:
+            pass
+
+    return {
+        "formatVersion": 1,
+        "sourceId": source_id,
+        "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "source": source_payload,
+        "sourceGroup": source_group,
+        "importedPages": imported_pages,
+        "importedAssets": imported_assets,
+        "chapterEdits": chapter_edits,
+        "chapterEditHistory": chapter_edit_history,
+        "chapterOrder": chapter_order,
+        "readingStates": reading_states,
+        "notes": notes,
+        "chapterSubtitles": chapter_subtitles,
+    }
+
+
+def export_source_zip_to_path(
+    store: TaskStore,
+    chapters: Chapters,
+    source_id: str,
+    dest_path: Path,
+    *,
+    include_source_meta: bool = True,
+) -> str:
+    """Stream-write a single-source offline package ZIP directly to `dest_path` (no BytesIO spike)."""
     source = store.get_source(source_id)
     if not source:
         raise KeyError("资料源不存在")
@@ -889,11 +1207,11 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
     bundled_assets: dict[Path, str] = {}
     asset_name_counts: dict[str, int] = {}
 
-    buf = io.BytesIO()
     notes_digest: list[str] = []
     toc_lines: list[str] = []
+    source_meta = build_single_source_meta(store, chapters, source_id) if include_source_meta else None
 
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(dest_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
         for page, depth, md_rel in ordered_entries:
             title = page.get("title") or "未命名章节"
             toc_lines.append(f"{'  ' * depth}- [{title}]({md_rel})")
@@ -926,11 +1244,15 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
                     f"## [{title}]({md_rel})\n{digest_notes_md.removeprefix(chr(10) + chr(10) + '---')}"
                 )
 
+            raw_source_kind = str(source.get("kind") or "").strip()
+            frontmatter_ids: dict[str, str] = {"source_id": source_id, "page_id": page["id"]}
+            if raw_source_kind and raw_source_kind.lower() != "file":
+                frontmatter_ids["source_kind"] = raw_source_kind
             frontmatter = _build_frontmatter(
                 title,
                 source_name,
                 int(state.get("progress") or 0),
-                ids={"source_id": source_id, "page_id": page["id"]},
+                ids=frontmatter_ids,
             )
             heading = "" if re.match(r"^#\s+", body_md) else f"# {title}\n\n"
             content = f"{frontmatter}\n\n{heading}{body_md}{notes_md}\n"
@@ -940,12 +1262,27 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
             zf.write(src_path, arcname=zip_path)
 
         # Complex imports carry the original source alongside semantic Markdown.
-        # Never silently flatten it away when producing the offline export.
-        layout_source = chapters.root / source_id / "source"
-        if layout_source.is_dir():
+        # Only pack compliant single-layer regular .html/.htm files (no symlinks or non-HTML).
+        content_folder = _resolve_source_content_folder(chapters, source_id, source)
+        layout_source = chapters.root / content_folder / "source"
+        if layout_source.is_dir() and not layout_source.is_symlink():
+            seen_source_names: set[str] = set()
             for original in sorted(layout_source.iterdir()):
-                if original.is_file():
-                    zf.write(original, arcname=f"source/{original.name}")
+                if original.is_symlink() or not original.is_file():
+                    continue
+                if original.name.startswith(".") or original.suffix.lower() not in _ALLOWED_SOURCE_HTML_EXTS:
+                    continue
+                lower_name = original.name.lower()
+                if lower_name in seen_source_names:
+                    continue
+                seen_source_names.add(lower_name)
+                zf.write(original, arcname=f"source/{original.name}")
+
+        if source_meta is not None:
+            zf.writestr(
+                "source_meta.json",
+                json.dumps(source_meta, ensure_ascii=False).encode("utf-8"),
+            )
 
         exported_at = time.strftime("%Y-%m-%d %H:%M:%S")
         desc = (source.get("description") or "").strip()
@@ -965,8 +1302,30 @@ def export_source_zip(store: TaskStore, chapters: Chapters, source_id: str) -> t
                 (f"# {source_name} — 学习笔记与便利贴汇总\n\n" + "\n\n---\n\n".join(notes_digest) + "\n").encode("utf-8"),
             )
 
-    filename = f"{sanitize_filename(source_name, source_id)}.zip"
-    return filename, buf.getvalue()
+    return f"{sanitize_filename(source_name, source_id)}.zip"
+
+
+def export_source_zip(
+    store: TaskStore,
+    chapters: Chapters,
+    source_id: str,
+    *,
+    include_source_meta: bool = True,
+) -> tuple[str, bytes]:
+    fd, tmp_name = tempfile.mkstemp(prefix="ll-export-", suffix=".zip")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        filename = export_source_zip_to_path(
+            store,
+            chapters,
+            source_id,
+            tmp_path,
+            include_source_meta=include_source_meta,
+        )
+        return filename, tmp_path.read_bytes()
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 class _AssetStage:

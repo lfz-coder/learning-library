@@ -1,5 +1,6 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import {api} from '../lib/request'
+import { isUploadSource } from '../lib/sourceKinds'
 import type { EmptyTrashResult, ImportTask, PurgeResult, SourceConfig, SourceGroup, SourceInput } from '../types/library'
 import {
   createSource,
@@ -171,26 +172,50 @@ export function useSources() {
   function runImport(targetSourceId?: string) {
     const source = sources.value.find(s => s.id === (targetSourceId ?? activeId.value))
     // Uploaded file sources can never be re-crawled; they are replaced by uploading again.
-    if (source && source.kind !== 'file') return submit(source.id, () => startImport(source))
+    if (source && !isUploadSource(source) && source.homepage?.trim()) return submit(source.id, () => startImport(source))
   }
-  /** One `POST /api/import/file` per file; each returned task is upserted immediately. */
+  /** One `POST /api/import/file` per file; each returned task is upserted immediately.
+   * Continues across remaining files on partial error so callers can refresh succeeded sources.
+   */
   async function uploadFiles(
     files: File[],
     target: 'html' | 'md' | ((file: File) => 'html' | 'md') = defaultUploadTarget,
+    options?: { replaceSourceId?: string },
   ) {
     const created: ImportTask[] = []
+    const failedFiles: File[] = []
+    const errors: string[] = []
+    const replaceSourceId = options?.replaceSourceId?.trim() || undefined
     for (let index = 0; index < files.length; index++) {
+      const file = files[index]
       try {
-        const file = files[index]
         const resolvedTarget = typeof target === 'function' ? target(file) : target
-        const task = await uploadForIngest(file, resolvedTarget)
+        const task = await uploadForIngest(
+          file,
+          resolvedTarget,
+          replaceSourceId && index === 0 ? { replaceSourceId } : undefined,
+        )
         upsert(task)
         created.push(task)
       } catch (cause) {
-        const error = (cause instanceof Error ? cause : new Error('上传文件失败')) as Error & { failedFiles?: File[] }
-        error.failedFiles = files.slice(index)
-        throw error
+        failedFiles.push(file)
+        const msg = cause instanceof Error ? cause.message : '上传文件失败'
+        errors.push(`${file.name}：${msg}`)
       }
+    }
+    if (failedFiles.length) {
+      const summary = created.length
+        ? `成功 ${created.length} 个、失败 ${failedFiles.length} 个（${errors[0]}）`
+        : errors[0] || '上传文件失败'
+      const error = new Error(summary) as Error & {
+        failedFiles?: File[]
+        succeededTasks?: ImportTask[]
+        errors?: string[]
+      }
+      error.failedFiles = failedFiles
+      error.succeededTasks = created
+      error.errors = errors
+      throw error
     }
     return created
   }

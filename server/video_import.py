@@ -28,6 +28,7 @@ from .direct_session import _tls_context
 from .fetching import browser_profile
 from .import_control import BrowserSessionError, ImportInterrupted
 from .models import ImportProgress, SourceConfig
+from .net_guard import UnsafeUrlError, build_safe_opener, validate_proxy_url, validate_url
 from .runtime_tools import resolve_ffmpeg
 from .snapshot_files import identifier, publish, publish_file
 from .snapshots import PageSnapshots
@@ -44,6 +45,49 @@ _BILI_VIDEO_RE = re.compile(
     re.IGNORECASE,
 )
 _DIRECT_VIDEO_EXTS = frozenset({".mp4", ".webm", ".mov", ".ogg", ".ogv", ".m4v"})
+
+DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB default per-file cap
+DEFAULT_MIN_FREE_DISK_BYTES = 256 * 1024 * 1024  # 256 MiB free-space headroom
+
+
+def get_max_media_download_bytes() -> int:
+    raw = os.environ.get("LEARNING_MEDIA_MAX_BYTES") or os.environ.get("LEARNING_MAX_MEDIA_DOWNLOAD_BYTES")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES
+    try:
+        return max(1024, int(str(raw).strip()))
+    except ValueError:
+        return DEFAULT_MAX_MEDIA_DOWNLOAD_BYTES
+
+
+def get_min_free_disk_bytes() -> int:
+    raw = os.environ.get("LEARNING_MEDIA_MIN_FREE_BYTES")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_MIN_FREE_DISK_BYTES
+    try:
+        return max(0, int(str(raw).strip()))
+    except ValueError:
+        return DEFAULT_MIN_FREE_DISK_BYTES
+
+
+def check_disk_space_for_download(
+    dest_dir: Path,
+    expected_bytes: int = 0,
+    *,
+    min_free_bytes: int | None = None,
+) -> int:
+    """Verify sufficient free disk space before or during a media download."""
+    probe = Path(dest_dir)
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    usage = shutil.disk_usage(probe)
+    headroom = get_min_free_disk_bytes() if min_free_bytes is None else max(0, int(min_free_bytes))
+    required = max(0, int(expected_bytes)) + headroom
+    if usage.free < required:
+        avail_label = format_size(usage.free) or f"{usage.free} B"
+        req_label = format_size(required) or f"{required} B"
+        raise ValueError(f"磁盘剩余空间不足（当前可用 {avail_label}，至少需要 {req_label}），已中止媒体下载")
+    return int(usage.free)
 
 # qn -> (label, short_label, default_width, default_height, requirement_tier)
 # requirement_tier: "anonymous" | "login" | "vip"
@@ -225,12 +269,8 @@ def is_direct_video_url(url: str) -> bool:
 
 
 def _build_opener(proxy: str = "") -> urllib.request.OpenerDirector:
-    handlers: list[urllib.request.BaseHandler] = [
-        urllib.request.HTTPSHandler(context=_tls_context()),
-    ]
-    if proxy:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    return urllib.request.build_opener(*handlers)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
+    return build_safe_opener(clean_proxy, context=_tls_context())
 
 
 def _cookie_header(cookies: dict[str, str] | None) -> str:
@@ -247,6 +287,8 @@ def _http_get_json(
     proxy: str = "",
     timeout: float = 15.0,
 ) -> dict[str, Any]:
+    clean_url, _ = validate_url(url)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
     headers = {
         "User-Agent": USER_AGENT,
         "Referer": referer,
@@ -255,8 +297,8 @@ def _http_get_json(
     cookie_str = _cookie_header(cookies)
     if cookie_str:
         headers["Cookie"] = cookie_str
-    req = urllib.request.Request(url, headers=headers)
-    opener = _build_opener(proxy)
+    req = urllib.request.Request(clean_url, headers=headers)
+    opener = _build_opener(clean_proxy)
     with opener.open(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", "replace")
     return json.loads(raw)
@@ -273,6 +315,8 @@ def _http_get_bytes(
     allowed_content_types: tuple[str, ...] | None = None,
     extra_headers: dict[str, str] | None = None,
 ) -> tuple[bytes, str]:
+    clean_url, _ = validate_url(url)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
     headers = {"User-Agent": USER_AGENT}
     if referer:
         headers["Referer"] = referer
@@ -283,8 +327,8 @@ def _http_get_bytes(
     cookie_str = _cookie_header(cookies)
     if cookie_str:
         headers["Cookie"] = cookie_str
-    req = urllib.request.Request(url, headers=headers)
-    opener = _build_opener(proxy)
+    req = urllib.request.Request(clean_url, headers=headers)
+    opener = _build_opener(clean_proxy)
     with opener.open(req, timeout=timeout) as resp:
         content_type = resp.headers.get("Content-Type", "")
         mime = content_type.split(";", 1)[0].strip().lower()
@@ -896,7 +940,16 @@ def probe_bilibili_video(
     }
 
 
+def _is_http_url(candidate: str) -> bool:
+    parsed = urllib.parse.urlsplit((candidate or "").strip())
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.hostname)
+
+
 def probe_html5_video(url: str, *, proxy: str = "", timeout: float = 15.0) -> dict[str, Any]:
+    clean_url, _ = validate_url(url)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
+    url = clean_url
+    proxy = clean_proxy
     if is_direct_video_url(url):
         name = Path(urllib.parse.urlsplit(url).path).name or "在线视频"
         ext = Path(name).suffix.lstrip(".").upper() or "MP4"
@@ -957,14 +1010,16 @@ def probe_html5_video(url: str, *, proxy: str = "", timeout: float = 15.0) -> di
 
     for idx, video in enumerate(videos, 1):
         if not poster and video.get("poster"):
-            poster = urllib.parse.urljoin(url, str(video["poster"]))
+            cand_poster = urllib.parse.urljoin(url, str(video["poster"]).strip())
+            if _is_http_url(cand_poster):
+                poster = cand_poster
         sources: list[tuple[str, str]] = []
         if video.get("src"):
-            sources.append((urllib.parse.urljoin(url, str(video["src"])), ""))
+            sources.append((urllib.parse.urljoin(url, str(video["src"]).strip()), ""))
         for src_tag in video.select("source[src]"):
-            sources.append((urllib.parse.urljoin(url, str(src_tag["src"])), str(src_tag.get("type") or "")))
+            sources.append((urllib.parse.urljoin(url, str(src_tag["src"]).strip()), str(src_tag.get("type") or "")))
         for src_url, mime in sources:
-            if not src_url or src_url in seen_urls:
+            if not src_url or not _is_http_url(src_url) or src_url in seen_urls:
                 continue
             seen_urls.add(src_url)
             ext = Path(urllib.parse.urlsplit(src_url).path).suffix.lstrip(".").upper() or mime.split("/")[-1].upper() or "VIDEO"
@@ -1022,9 +1077,11 @@ def probe_video(
     cleaned = (url or "").strip()
     if not cleaned:
         raise ValueError("请提供有效的视频链接")
+    cleaned, _ = validate_url(cleaned)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
     if is_bilibili_video_url(cleaned):
-        return probe_bilibili_video(cleaned, cookies=cookies, proxy=proxy, timeout=timeout)
-    return probe_html5_video(cleaned, proxy=proxy, timeout=timeout)
+        return probe_bilibili_video(cleaned, cookies=cookies, proxy=clean_proxy, timeout=timeout)
+    return probe_html5_video(cleaned, proxy=clean_proxy, timeout=timeout)
 
 
 def _cookies_list_to_dict(cookie_items: list[dict[str, Any]]) -> dict[str, str]:
@@ -1209,7 +1266,14 @@ def _stream_download(
     retries: int = 3,
     retry_backoff: float = 0.8,
     extra_headers: dict[str, str] | None = None,
+    max_bytes: int | None = None,
+    min_free_bytes: int | None = None,
 ) -> int:
+    url, _ = validate_url(url)
+    clean_proxy = validate_proxy_url(proxy) if proxy else ""
+    size_limit = get_max_media_download_bytes() if max_bytes is None else max(1, int(max_bytes))
+    check_disk_space_for_download(dest.parent, 0, min_free_bytes=min_free_bytes)
+
     base_headers = {"User-Agent": USER_AGENT, "Referer": referer}
     if extra_headers:
         for k, v in extra_headers.items():
@@ -1218,12 +1282,14 @@ def _stream_download(
     cookie_str = _cookie_header(cookies)
     if cookie_str:
         base_headers["Cookie"] = cookie_str
-    opener = _build_opener(proxy)
+    opener = _build_opener(clean_proxy)
     read_timeout = min(max(float(timeout), 15.0), 60.0)
     max_retries = max(0, int(retries))
 
     written = 0
     expected_total = 0
+    last_disk_check = 0
+    disk_check_interval = 16 * 1024 * 1024
 
     for attempt in range(max_retries + 1):
         if cancel_event.is_set():
@@ -1247,8 +1313,18 @@ def _stream_download(
                 else:
                     mode = "wb"
                     written = 0
-                    cl = int(resp.headers.get("Content-Length") or 0)
+                    raw_cl = (resp.headers.get("Content-Length") or "").strip()
+                    cl = int(raw_cl) if raw_cl.isdigit() else 0
                     expected_total = cl if cl > 0 else 0
+
+                if expected_total > size_limit:
+                    limit_label = format_size(size_limit) or f"{size_limit} B"
+                    raise ValueError(f"媒体文件超过单文件体积上限（{limit_label}），已中止下载")
+                check_disk_space_for_download(
+                    dest.parent,
+                    max(0, expected_total - written),
+                    min_free_bytes=min_free_bytes,
+                )
 
                 with open(dest, mode) as fh:
                     while True:
@@ -1257,8 +1333,21 @@ def _stream_download(
                         chunk = resp.read(256 * 1024)
                         if not chunk:
                             break
+                        if written + len(chunk) > size_limit:
+                            fh.close()
+                            dest.unlink(missing_ok=True)
+                            limit_label = format_size(size_limit) or f"{size_limit} B"
+                            raise ValueError(f"媒体文件超过单文件体积上限（{limit_label}），已中止下载")
                         fh.write(chunk)
                         written += len(chunk)
+                        if written - last_disk_check >= disk_check_interval:
+                            last_disk_check = written
+                            try:
+                                check_disk_space_for_download(dest.parent, 0, min_free_bytes=min_free_bytes)
+                            except ValueError:
+                                fh.close()
+                                dest.unlink(missing_ok=True)
+                                raise
                         if on_progress:
                             on_progress(written, expected_total)
 
@@ -1267,20 +1356,24 @@ def _stream_download(
             if expected_total > 0 and written < expected_total:
                 raise http.client.IncompleteRead(b"", expected_total - written)
             return written
-        except ImportInterrupted:
+        except (ImportInterrupted, ValueError):
+            dest.unlink(missing_ok=True)
             raise
         except urllib.error.HTTPError as exc:
             if exc.code == 416 and written > 0 and expected_total > 0 and written == expected_total:
                 return written
             retryable = exc.code in {408, 429} or exc.code >= 500
             if not retryable or attempt >= max_retries:
+                dest.unlink(missing_ok=True)
                 raise
         except (TimeoutError, socket.timeout, ConnectionError, urllib.error.URLError, http.client.HTTPException, OSError):
             if attempt >= max_retries:
+                dest.unlink(missing_ok=True)
                 raise
 
         delay = max(0.05, float(retry_backoff)) * (attempt + 1)
         if cancel_event.wait(delay):
+            dest.unlink(missing_ok=True)
             raise ImportInterrupted("导入已取消")
 
     return written
@@ -1580,6 +1673,10 @@ class BilibiliVideoImporter:
         use_durl = bool(durl_list and (durl_qn == target_qn or (not dash_videos)))
         tmp_dir = Path(tempfile.mkdtemp(prefix="ll-video-"))
         try:
+            size_limit = get_max_media_download_bytes()
+            check_disk_space_for_download(tmp_dir)
+            check_disk_space_for_download(self.folder)
+
             def report_progress(done: int, total: int) -> None:
                 if total > 0:
                     pct = p_start + int(min(1.0, done / total) * (p_span * 0.85))
@@ -1600,6 +1697,7 @@ class BilibiliVideoImporter:
                     proxy=self.source.proxy, timeout=self.source.timeout,
                     cancel_event=self.cancel_event, on_progress=report_progress,
                     retries=max(2, int(self.source.retries)),
+                    max_bytes=size_limit,
                 )
                 has_audio = True
             else:
@@ -1613,32 +1711,47 @@ class BilibiliVideoImporter:
                 video_url = str(v_stream.get("baseUrl") or v_stream.get("base_url") or "")
                 video_tmp = tmp_dir / "video.m4s"
                 self._set_status("running", f"{episode_prefix}正在离线下载视频轨「{label}」…", p_start + 1)
-                _stream_download(
+                video_bytes = _stream_download(
                     video_url, video_tmp, cookies=cookies, referer=referer,
                     proxy=self.source.proxy, timeout=self.source.timeout,
                     cancel_event=self.cancel_event, on_progress=report_progress,
                     retries=max(2, int(self.source.retries)),
+                    max_bytes=size_limit,
                 )
 
                 if dash_audios and has_ffmpeg():
+                    remaining_bytes = size_limit - video_bytes
+                    if remaining_bytes <= 0:
+                        limit_label = format_size(size_limit) or f"{size_limit} B"
+                        raise ValueError(f"音视频合流体积超过单文件上限（{limit_label}），已中止下载")
                     a_stream = max(dash_audios, key=lambda a: int(a.get("bandwidth") or 0))
                     audio_url = str(a_stream.get("baseUrl") or a_stream.get("base_url") or "")
                     audio_tmp = tmp_dir / "audio.m4s"
                     self._set_status("running", f"{episode_prefix}正在下载音频轨并封装为本地 MP4…", p_start + int(p_span * 0.9))
-                    _stream_download(
+                    audio_bytes = _stream_download(
                         audio_url, audio_tmp, cookies=cookies, referer=referer,
                         proxy=self.source.proxy, timeout=self.source.timeout,
                         cancel_event=self.cancel_event,
                         retries=max(2, int(self.source.retries)),
+                        max_bytes=remaining_bytes,
                     )
+                    combined_bytes = video_bytes + audio_bytes
+                    check_disk_space_for_download(tmp_dir, combined_bytes)
+                    check_disk_space_for_download(self.folder, combined_bytes)
                     if _mux_video_audio(video_tmp, audio_tmp, out_file, cancel_event=self.cancel_event):
                         has_audio = True
                     else:
                         shutil.copy2(video_tmp, out_file)
                         has_audio = False
                 else:
+                    check_disk_space_for_download(self.folder, video_bytes)
                     shutil.copy2(video_tmp, out_file)
                     has_audio = False
+
+            if out_file.is_file() and out_file.stat().st_size > size_limit:
+                limit_label = format_size(size_limit) or f"{size_limit} B"
+                raise ValueError(f"媒体文件超过单文件体积上限（{limit_label}），已中止保存")
+            check_disk_space_for_download(self.folder, out_file.stat().st_size if out_file.is_file() else 0)
 
             asset_key = f"{referer}#cid={cid}&qn={target_qn}"
             asset_rel = f"assets/{identifier(asset_key)}.mp4"

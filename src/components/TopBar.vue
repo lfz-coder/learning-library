@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { CodeFontMode, DictionarySettings, FontFamilyMode, LineHeightMode, ObjectAnnotateSettings, ThemeMode } from '../composables/useTheme'
+import type { CodeFontMode, DictionarySettings, FontFamilyMode, LineHeightMode, ObjectAnnotateSettings, StartupViewMode, ThemeMode } from '../composables/useTheme'
 import type { ExportPopoverController } from '../composables/useExportPopover'
+import { isTauriDesktop } from '../lib/desktopBridge'
 import AppIcon from './AppIcon.vue'
 import ExportPopover from './ExportPopover.vue'
 import ReadingSettings from './ReadingSettings.vue'
 
 defineProps<{
+  viewMode?: StartupViewMode
   sourceName: string
   chapterTitle: string
   canEdit: boolean
@@ -30,8 +32,12 @@ const focusMode = defineModel<boolean>('focusMode', { required: true })
 const objectAnnotate = defineModel<ObjectAnnotateSettings>('objectAnnotate', { required: true })
 const dictionary = defineModel<DictionarySettings>('dictionary', { required: true })
 const soundEnabled = defineModel<boolean>('soundEnabled', { required: true })
+const soundVolume = defineModel<number>('soundVolume', { default: 1 })
+const startupView = defineModel<StartupViewMode>('startupView', { default: 'home' })
 
 const emit = defineEmits<{
+  'go-home': []
+  'continue-reading': []
   'toggle-left': []
   'toggle-right': []
   'open-palette': []
@@ -56,11 +62,17 @@ function closeSettings() {
 defineExpose({ toggleSettings, closeSettings, settingsOpen })
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+const isMacDesktop = isTauriDesktop() && isMac
 </script>
 <template>
-  <header class="app-bar" :class="{ 'is-mobile-hidden': mobileHidden }">
-    <div class="bar-left">
+  <header
+    class="app-bar"
+    :class="{ 'is-mobile-hidden': mobileHidden, 'is-mac-desktop': isMacDesktop }"
+    :data-tauri-drag-region="isMacDesktop ? '' : undefined"
+  >
+    <div class="bar-left" :data-tauri-drag-region="isMacDesktop ? '' : undefined">
       <button
+        v-if="viewMode !== 'home'"
         type="button"
         class="top-btn top-btn-catalog-toggle"
         :class="{ active: leftOpen }"
@@ -71,7 +83,18 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
       >
         <AppIcon name="menu" :size="16" />
       </button>
-      <div class="wordmark">
+      <button
+        v-if="viewMode !== 'home'"
+        type="button"
+        class="top-btn top-btn-home"
+        aria-label="返回书房"
+        title="返回书房首页"
+        @click="emit('go-home')"
+      >
+        <AppIcon name="home" :size="15" />
+        <span class="top-btn-label">书房</span>
+      </button>
+      <div class="wordmark" :data-tauri-drag-region="isMacDesktop ? '' : undefined">
         <span class="book-mark koma-brand-mark" aria-hidden="true">
           <svg viewBox="0 0 28 28" width="22" height="22" fill="none">
             <rect x="1" y="1" width="26" height="26" rx="7" fill="#FBF2E3" stroke="#3A322C" stroke-width="1.4"/>
@@ -86,7 +109,7 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
       <div class="mobile-bar-title" :title="chapterTitle || sourceName || '阅格 Koma'">
         {{ chapterTitle || sourceName || '阅格 Koma' }}
       </div>
-      <div v-if="sourceName" class="breadcrumb" aria-label="当前位置">
+      <div v-if="viewMode !== 'home' && sourceName" class="breadcrumb" aria-label="当前位置" :data-tauri-drag-region="isMacDesktop ? '' : undefined">
         <span class="breadcrumb-sep">/</span>
         <span class="breadcrumb-item">{{ sourceName }}</span>
         <template v-if="chapterTitle">
@@ -110,7 +133,18 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
       </button>
 
       <button
-        v-if="editing"
+        v-if="viewMode === 'home' && sourceName"
+        type="button"
+        class="top-btn top-btn-accent"
+        aria-label="继续阅读"
+        @click="emit('continue-reading')"
+      >
+        <AppIcon name="book-open" :size="15" />
+        <span class="top-btn-label">继续阅读</span>
+      </button>
+
+      <button
+        v-if="viewMode !== 'home' && editing"
         type="button"
         class="top-btn"
         @click="emit('cancel-edit')"
@@ -118,7 +152,7 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
         <AppIcon name="close" :size="15" />
         <span class="top-btn-label">退出编辑</span>
       </button>
-      <template v-else-if="canEdit">
+      <template v-else-if="viewMode !== 'home' && canEdit">
         <button
           type="button"
           class="top-btn top-btn-accent"
@@ -143,17 +177,19 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
         v-model:object-annotate="objectAnnotate"
         v-model:dictionary="dictionary"
         v-model:sound-enabled="soundEnabled"
+        v-model:sound-volume="soundVolume"
+        v-model:startup-view="startupView"
         @reset="emit('reset-appearance')"
         @open-change="emit('settings-open-change', $event)"
       />
 
       <ExportPopover
-        v-if="showExport && exportController"
+        v-if="viewMode !== 'home' && showExport && exportController"
         :controller="exportController"
       />
 
       <button
-        v-if="!leftOpen"
+        v-if="viewMode === 'home' || !leftOpen"
         type="button"
         class="top-btn top-btn-manager-entry"
         aria-label="资料管理"
@@ -165,6 +201,7 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(n
       </button>
 
       <button
+        v-if="viewMode !== 'home'"
         type="button"
         class="top-btn"
         :class="{ active: rightOpen }"

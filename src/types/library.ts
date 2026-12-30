@@ -1,4 +1,6 @@
-export type SourceKind = 'book' | 'course' | 'website' | 'file';
+export type BuiltinSourceKind = 'book' | 'course' | 'paper' | 'docs' | 'article' | 'video' | 'audio' | 'notes' | 'website';
+export type SourceKind = BuiltinSourceKind | 'file' | (string & {});
+export type SourceOrigin = '' | 'upload';
 export type PageType = 'group' | 'article';
 export interface Source { readonly id:string; readonly name:string; readonly homepage:string; readonly description:string; readonly kind:SourceKind }
 export interface SourceGroup {
@@ -8,7 +10,7 @@ export interface SourceGroup {
   readonly createdAt: string
   readonly updatedAt: string
 }
-export interface SourceConfig extends Source { readonly crawlPattern:string; readonly enabled:boolean; readonly imported?:boolean; readonly groupId?:string|null; readonly pinned?:boolean; readonly pinnedAt?:string|null; readonly createdAt:string; readonly updatedAt:string; readonly archivedAt?:string; readonly diskBytes?:number; readonly retentionDays?:number; readonly adapter?:string; readonly pageConcurrency?:number; readonly rateLimit?:number; readonly proxy?:string; readonly timeout?:number; readonly retries?:number; readonly importMode?:'auto'|'direct'|'browser'; readonly browserProfile?:string; readonly videoQuality?:string; readonly selectedEpisodes?:string[]; readonly selectedStreamUrl?:string; readonly selectedFormatId?:string }
+export interface SourceConfig extends Source { readonly sourceOrigin?:SourceOrigin; readonly crawlPattern:string; readonly enabled:boolean; readonly imported?:boolean; readonly groupId?:string|null; readonly pinned?:boolean; readonly pinnedAt?:string|null; readonly createdAt:string; readonly updatedAt:string; readonly archivedAt?:string; readonly diskBytes?:number; readonly retentionDays?:number; readonly adapter?:string; readonly pageConcurrency?:number; readonly rateLimit?:number; readonly proxy?:string; readonly timeout?:number; readonly retries?:number; readonly importMode?:'auto'|'direct'|'browser'; readonly browserProfile?:string; readonly videoQuality?:string; readonly selectedEpisodes?:string[]; readonly selectedStreamUrl?:string; readonly selectedFormatId?:string }
 export interface MediaToolsStatus {
   ytDlp: { available: boolean; version: string }
   ffmpeg?: { available: boolean }
@@ -70,7 +72,7 @@ export interface VideoProbeResult {
   collectionTitle?: string
   episodes?: VideoEpisodeOption[]
 }
-export interface ContentPage { readonly edited?:boolean; readonly revision?:number; readonly historyCount?:number; readonly explicitParent?:boolean; readonly snapshotFolder?:string; readonly deletedAt?:string; readonly id:string; readonly sourceId:string; readonly parentId:string|null; readonly title:string; readonly slug:string; readonly order:number; readonly pageType:PageType; readonly originalUrl:string; readonly localPath?:string }
+export interface ContentPage { readonly edited?:boolean; readonly revision?:number; readonly historyCount?:number; readonly explicitParent?:boolean; readonly snapshotFolder?:string; readonly deletedAt?:string; readonly hasOriginalHtml?:boolean; readonly preferOriginalHtml?:boolean; readonly id:string; readonly sourceId:string; readonly parentId:string|null; readonly title:string; readonly slug:string; readonly order:number; readonly pageType:PageType; readonly originalUrl:string; readonly localPath?:string }
 export type NoteColor = 'amber' | 'sage' | 'sky' | 'rose';
 export type NoteStyle = 'highlight' | 'underline' | 'wavy';
 export type PlanPriority = 'core' | 'important' | 'optional';

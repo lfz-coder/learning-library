@@ -229,7 +229,7 @@ $$
 ## 8. 批量构建整本知识库与书架整理推荐流程
 
 1. 可选先调用 `create_source_group` 创建书架分组（或通过 `list_source_groups` 获取已有 `groupId`）
-2. `create_source` 创建资料源（如 `id: "llm-notes"`, `kind: "book"`，可选直接传 `group_id` 归入书架、`pinned: true` 置顶常读；后续也可用 `set_source_group` / `set_source_pinned` 调整）
+2. `create_source` 创建资料源（如 `id: "llm-notes"`, `kind: "notes"`，支持 `book / course / paper / docs / article / video / audio / notes / website`，可选直接传 `group_id` 归入书架、`pinned: true` 置顶常读；后续也可用 `set_source_group` / `set_source_pinned` 调整）
 3. `batch_create_chapters` 一次性提交树状或带 `key` / `parent_key` 的有序章节列表
 4. `update_reading_state` 写入章节导读笔记、加权学习计划（核心×3 / 重要×2 / 了解×1）、书签与待复习标记
 5. `create_annotation` 添加关键概念高亮、标签或挖空复习卡片
@@ -1001,6 +1001,8 @@ def _tool_update_source(rt: McpRuntime, args: dict[str, Any]) -> dict[str, Any]:
     ):
         if arg_key in args and args[arg_key] is not None:
             merged[cfg_key] = args[arg_key]
+    from .models import resolve_preserved_source_origin
+    merged["sourceOrigin"] = resolve_preserved_source_origin(existing, existing.get("sourceOrigin"))
     source = SourceConfig.from_dict(merged)
     rt.imports.save_source(source, edit=True)
     if has_group:
@@ -2109,7 +2111,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "name": {"type": "string", "description": "资料源名称"},
                 "homepage": {"type": "string", "description": "可选在线地址（http/https），纯本地知识库可留空"},
                 "description": {"type": "string", "description": "资料源简介"},
-                "kind": {"type": "string", "description": "类型，如 book / website / paper / notes，默认 book"},
+                "kind": {"type": "string", "description": "内容类型，推荐值：book / course / paper / docs / article / video / audio / notes / website，默认 book"},
                 "group_id": {"type": ["string", "null"], "description": "可选：归入的书架分组 ID（留空或不传表示未分组）"},
                 "pinned": {"type": "boolean", "description": "可选：是否设为置顶常读，默认 false"},
             },
@@ -2128,7 +2130,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "name": {"type": "string"},
                 "homepage": {"type": "string"},
                 "description": {"type": "string"},
-                "kind": {"type": "string"},
+                "kind": {"type": "string", "description": "内容类型，推荐值：book / course / paper / docs / article / video / audio / notes / website"},
                 "enabled": {"type": "boolean"},
                 "group_id": {"type": ["string", "null"], "description": "可选：更新所属书架分组 ID；传 null 或空字符串移回未分组，不传则保持原值"},
                 "pinned": {"type": "boolean", "description": "可选：更新置顶常读状态；不传则保持原值"},
@@ -2831,7 +2833,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "source_id": {"type": "string"},
                 "name": {"type": "string"},
                 "description": {"type": "string"},
-                "kind": {"type": "string"},
+                "kind": {"type": "string", "description": "内容类型，推荐值：book / course / paper / docs / article / video / audio / notes / website，默认 website"},
                 "import_mode": {"type": "string", "enum": ["auto", "direct", "browser"]},
                 "crawl_pattern": {"type": "string"},
                 "video_quality": {"type": "string", "description": "可选：视频画质偏好（如 80/1080P、64/720P、32/480P 或 auto）"},

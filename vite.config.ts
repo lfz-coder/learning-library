@@ -1,116 +1,22 @@
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue';
+import drawioRequired from './scripts/drawio-required.json' with { type: 'json' };
+
+const projectRoot = fileURLToPath(new URL('.', import.meta.url))
 const privateData = ['**/server/data/**', '**/browser-profiles/**']
-
-const MEDIA_MIME: Record<string, string> = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
-  '.drawio': 'application/xml; charset=utf-8',
-  '.pdf': 'application/pdf',
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-  '.mp3': 'audio/mpeg',
-  '.m4a': 'audio/mp4',
-  '.ogg': 'audio/ogg',
-  '.vtt': 'text/vtt',
-  '.wav': 'audio/wav',
-};
-
-function parseByteRange(rangeHeader: string | undefined, fileSize: number): { start: number; end: number } | 'unsatisfiable' | null {
-  if (!rangeHeader) return null;
-  const raw = rangeHeader.trim();
-  if (!raw.toLowerCase().startsWith('bytes=')) return null;
-  const spec = raw.slice(6).trim();
-  if (!spec || spec.includes(',')) return null;
-  const dashIdx = spec.indexOf('-');
-  if (dashIdx === -1) return null;
-  const startStr = spec.slice(0, dashIdx).trim();
-  const endStr = spec.slice(dashIdx + 1).trim();
-  if (fileSize <= 0) return 'unsatisfiable';
-  if (!startStr) {
-    if (!/^\d+$/.test(endStr)) return null;
-    const suffix = Number(endStr);
-    if (suffix <= 0) return 'unsatisfiable';
-    return { start: Math.max(0, fileSize - suffix), end: fileSize - 1 };
-  }
-  if (!/^\d+$/.test(startStr)) return null;
-  const start = Number(startStr);
-  if (start >= fileSize) return 'unsatisfiable';
-  if (!endStr) return { start, end: fileSize - 1 };
-  if (!/^\d+$/.test(endStr)) return null;
-  const end = Number(endStr);
-  if (end < start) return 'unsatisfiable';
-  return { start, end: Math.min(end, fileSize - 1) };
-}
-
-function serveDynamicMediaPlugin(): Plugin {
-  return {
-    name: 'serve-dynamic-content-media',
-    configureServer(server) {
-      const mediaRoot = path.resolve(server.config.publicDir, 'content', '_media');
-      server.middlewares.use((req, res, next) => {
-        if ((req.method !== 'GET' && req.method !== 'HEAD') || !req.url) return next();
-        const urlPath = decodeURIComponent(req.url.split('?', 1)[0]);
-        if (!urlPath.startsWith('/content/_media/')) return next();
-        const rel = urlPath.slice('/content/_media/'.length);
-        if (!rel || rel.includes('..') || rel.includes('\\')) return next();
-        const filePath = path.resolve(mediaRoot, rel);
-        if (!filePath.startsWith(mediaRoot + path.sep)) return next();
-        try {
-          const stat = fs.statSync(filePath);
-          if (!stat.isFile()) return next();
-          const ext = path.extname(filePath).toLowerCase();
-          const contentType = MEDIA_MIME[ext] || 'application/octet-stream';
-          const rangeHeader = Array.isArray(req.headers.range) ? req.headers.range[0] : req.headers.range;
-          const parsedRange = parseByteRange(rangeHeader, stat.size);
-
-          res.setHeader('Accept-Ranges', 'bytes');
-          res.setHeader('Cache-Control', 'no-cache');
-
-          if (parsedRange === 'unsatisfiable') {
-            res.statusCode = 416;
-            res.setHeader('Content-Range', `bytes */${stat.size}`);
-            res.setHeader('Content-Length', '0');
-            res.end();
-            return;
-          }
-
-          if (parsedRange) {
-            const { start, end } = parsedRange;
-            res.statusCode = 206;
-            res.setHeader('Content-Type', contentType);
-            res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
-            res.setHeader('Content-Length', String(end - start + 1));
-            if (req.method === 'HEAD') {
-              res.end();
-              return;
-            }
-            fs.createReadStream(filePath, { start, end }).pipe(res);
-            return;
-          }
-
-          res.statusCode = 200;
-          res.setHeader('Content-Type', contentType);
-          res.setHeader('Content-Length', String(stat.size));
-          if (req.method === 'HEAD') {
-            res.end();
-            return;
-          }
-          fs.createReadStream(filePath).pipe(res);
-          return;
-        } catch {
-          return next();
-        }
-      });
-    },
-  };
-}
+const watchIgnored = [
+  ...privateData,
+  '**/public/content/**',
+  '**/android/**',
+  '**/dist/**',
+  '**/dist-portable/**',
+  '**/dist-sidecar/**',
+  '**/src-tauri/target/**',
+  '**/.tools/**',
+]
 
 const VENDOR_MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -136,8 +42,14 @@ const VENDOR_MIME: Record<string, string> = {
 };
 
 function vendorDrawioPlugin(): Plugin {
-  const drawioRoot = path.resolve(process.cwd(), '.tools', 'drawio-webapp');
-  let outDir = path.resolve(process.cwd(), 'dist');
+  const drawioRoot = path.resolve(projectRoot, '.tools', 'drawio-webapp');
+  let outDir = path.resolve(projectRoot, 'dist');
+
+  const ready = () => drawioRequired
+    .every(file => {
+      const stat = fs.statSync(path.join(drawioRoot, file), { throwIfNoEntry: false })
+      return stat?.isFile() && stat.size > 0
+    })
 
   return {
     name: 'vendor-drawio-offline',
@@ -149,10 +61,10 @@ function vendorDrawioPlugin(): Plugin {
         if ((req.method !== 'GET' && req.method !== 'HEAD') || !req.url) return next();
         const urlPath = decodeURIComponent(req.url.split('?', 1)[0]);
         if (urlPath !== '/vendor/drawio' && !urlPath.startsWith('/vendor/drawio/')) return next();
-        if (!fs.existsSync(drawioRoot)) {
+        if (['/vendor/drawio', '/vendor/drawio/', '/vendor/drawio/index.html'].includes(urlPath) && !ready()) {
           res.statusCode = 503;
           res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-          res.end('Offline draw.io assets not prepared. Run: npm run prepare:drawio');
+          res.end('离线图表编辑器资源尚未就绪，请稍后重试。');
           return;
         }
         let rel = urlPath === '/vendor/drawio' ? 'index.html' : urlPath.slice('/vendor/drawio/'.length);
@@ -167,7 +79,7 @@ function vendorDrawioPlugin(): Plugin {
           res.statusCode = 200;
           res.setHeader('Content-Type', VENDOR_MIME[ext] || 'application/octet-stream');
           res.setHeader('Content-Length', String(stat.size));
-          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('Cache-Control', ext === '.html' ? 'no-cache' : 'public, max-age=3600');
           if (req.method === 'HEAD') {
             res.end();
             return;
@@ -180,7 +92,7 @@ function vendorDrawioPlugin(): Plugin {
       });
     },
     writeBundle() {
-      if (!fs.existsSync(path.join(drawioRoot, 'index.html'))) {
+      if (!ready()) {
         this.error('Offline draw.io webapp missing at .tools/drawio-webapp. Run `npm run prepare:drawio` first.');
         return;
       }
@@ -192,8 +104,35 @@ function vendorDrawioPlugin(): Plugin {
   };
 }
 
+function copyStaticAssetsPlugin(): Plugin {
+  const staticAssetsRoot = path.resolve(projectRoot, 'public', 'assets');
+  let outDir = path.resolve(projectRoot, 'dist');
+  let copyPublicDir = true;
+
+  return {
+    name: 'copy-static-public-assets',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+      copyPublicDir = config.build.copyPublicDir !== false;
+    },
+    writeBundle() {
+      // When copyPublicDir is false (Android / Desktop builds that exclude public/content/),
+      // still bundle lightweight offline UI assets (plush material textures & sound samples).
+      if (copyPublicDir || !fs.existsSync(staticAssetsRoot)) return;
+      const targetDir = path.join(outDir, 'assets');
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.cpSync(staticAssetsRoot, targetDir, { recursive: true });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [vue(), serveDynamicMediaPlugin(), vendorDrawioPlugin()],
+  root: projectRoot,
+  plugins: [vue(), vendorDrawioPlugin(), copyStaticAssetsPlugin()],
+  optimizeDeps: {
+    entries: ['index.html'],
+    include: ['mermaid'],
+  },
   build: {
     copyPublicDir: process.env.LEARNING_ANDROID_BUILD !== "1" && process.env.LEARNING_DESKTOP_BUILD !== "1",
     rolldownOptions: {
@@ -216,9 +155,78 @@ export default defineConfig({
   },
   server: {
     port: 5178,
-    proxy: { '/api': 'http://127.0.0.1:8787' },
+    proxy: {
+      '/api': process.env.LEARNING_API_ORIGIN || 'http://127.0.0.1:8787',
+      '/content/': {
+        target: process.env.LEARNING_API_ORIGIN || 'http://127.0.0.1:8787',
+        configure(proxy) {
+          proxy.on('error', (_err, req, res) => {
+            // Frontend-only offline dev fallback: serve existing static files from public/content/
+            // while still enforcing source/versions blocking and active-doc sandbox headers.
+            if (!('writeHead' in res) || res.headersSent) return
+            const rawUrl = (req.url || '').split('?', 1)[0]
+            let rel = ''
+            try {
+              rel = decodeURIComponent(rawUrl.replace(/^\/content\//, ''))
+            } catch {
+              res.writeHead(400)
+              res.end('Bad Request')
+              return
+            }
+            const parts = rel.split('/').filter(Boolean)
+            const blockedSubdir =
+              parts.length >= 2 && (parts[1].toLowerCase() === 'source' || parts[1].toLowerCase() === 'versions')
+            if (
+              !parts.length ||
+              parts.some(part => part === '.' || part === '..') ||
+              rel.includes('\\') ||
+              rel.includes('\0') ||
+              blockedSubdir
+            ) {
+              res.writeHead(404)
+              res.end('Not Found')
+              return
+            }
+            const contentRoot = path.resolve(projectRoot, 'public', 'content')
+            const filePath = path.resolve(contentRoot, ...parts)
+            if (!filePath.startsWith(contentRoot + path.sep)) {
+              res.writeHead(404)
+              res.end('Not Found')
+              return
+            }
+            try {
+              const stat = fs.statSync(filePath)
+              if (!stat.isFile()) {
+                res.writeHead(404)
+                res.end('Not Found')
+                return
+              }
+              const ext = path.extname(filePath).toLowerCase()
+              const headers: Record<string, string> = {
+                'Content-Type': VENDOR_MIME[ext] || 'application/octet-stream',
+                'Content-Length': String(stat.size),
+                'Cache-Control': 'no-cache',
+              }
+              if (ext === '.html' || ext === '.htm' || ext === '.svg') {
+                headers['X-Content-Type-Options'] = 'nosniff'
+                headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+              }
+              res.writeHead(200, headers)
+              if (req.method === 'HEAD') {
+                res.end()
+                return
+              }
+              fs.createReadStream(filePath).pipe(res)
+            } catch {
+              res.writeHead(404)
+              res.end('Not Found')
+            }
+          })
+        },
+      },
+    },
     // Vite replaces its default deny list when a project supplies one.
     fs: { deny: ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**', ...privateData] },
-    watch: { ignored: privateData },
+    watch: { ignored: watchIgnored },
   },
 })

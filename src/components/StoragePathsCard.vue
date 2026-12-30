@@ -34,6 +34,7 @@ import {
 import { playUiSound } from '../lib/uiSound'
 import AppIcon from './AppIcon.vue'
 import AppUpdateCard from './AppUpdateCard.vue'
+import AutoBackupCard from './AutoBackupCard.vue'
 import LanTransferCard from './LanTransferCard.vue'
 
 const props = withDefaults(
@@ -488,6 +489,9 @@ async function handleResetToBrowser() {
     </div>
 
     <p v-if="loadError && !storageInfo" role="alert" class="task-error">{{ loadError }}</p>
+
+    <!-- 0. Auto-Backup & Time Machine (Primary protection card) -->
+    <AutoBackupCard v-if="showStorageBlock" @restored="emit('restored')" />
 
     <!-- 1A. Mobile Compact Storage Summary + Collapsible Paths -->
     <div v-if="localMode && showStorageBlock" class="storage-card storage-compact-card">

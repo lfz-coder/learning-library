@@ -46,12 +46,20 @@ def _chapter_request(method, tail, data, store, chapters):
         return 200, chapters.purge(source_id, tail[2])
     if len(tail) == 4 and tail[3] == "history" and method == "GET":
         return 200, chapters.list_history(source_id, tail[2])
+    if len(tail) == 4 and tail[3] == "history" and method == "DELETE":
+        return 200, chapters.clear_history(source_id, tail[2])
     if len(tail) == 5 and tail[3] == "history" and method == "GET":
         try:
             history_id = int(tail[4])
         except ValueError as exc:
             raise ValueError("无效的历史版本 ID") from exc
         return 200, chapters.get_history_entry(source_id, tail[2], history_id)
+    if len(tail) == 5 and tail[3] == "history" and method == "DELETE":
+        try:
+            history_id = int(tail[4])
+        except ValueError as exc:
+            raise ValueError("无效的历史版本 ID") from exc
+        return 200, chapters.delete_history_entry(source_id, tail[2], history_id)
     if len(tail) == 6 and tail[3] == "history" and tail[5] == "restore" and method == "POST":
         try:
             history_id = int(tail[4])
@@ -121,6 +129,14 @@ def _source_request(method, tail, handler, store, imports, trash_cleaner=None):
         return 200, {"id": tail[0]}
     if (method == "POST" and not tail) or (method == "PUT" and len(tail) == 1):
         raw_source = handler.read_json()["source"]
+        if isinstance(raw_source, dict):
+            from .models import resolve_preserved_source_origin
+            raw_source = dict(raw_source)
+            if tail:
+                existing_source = store.get_source(tail[0])
+                raw_source["sourceOrigin"] = resolve_preserved_source_origin(existing_source)
+            else:
+                raw_source["sourceOrigin"] = ""
         source = SourceConfig.from_dict(raw_source)
         if tail and tail[0] != source.id:
             raise LookupError("资料源不存在")
@@ -158,7 +174,7 @@ def _trash_request(method, tail, handler, store, chapters, imports):
         return 200, empty_trash(store, chapters, imports, source_id=(source_id or "").strip() or None)
 
 
-def manage(handler, method, store, chapters, imports, trash_cleaner=None):
+def manage(handler, method, store, chapters, imports, trash_cleaner=None, on_mutation=None):
     """Never hold the import lock while waiting for a client to send or receive a body."""
     parts = [unquote(p) for p in urlsplit(handler.path).path.strip("/").split("/")]
     domain, tail = parts[:2], parts[2:]
@@ -183,5 +199,19 @@ def manage(handler, method, store, chapters, imports, trash_cleaner=None):
         response = 404, {"error": str(exc)}
     if response is None:
         return False
+    status_code, payload = response
+    if on_mutation is not None and method in ("POST", "PUT", "DELETE") and 200 <= status_code < 300:
+        mutation_reason: str | None = f"{method} /{'/'.join(domain)}"
+        if domain == ["api", "library"] and len(tail) >= 4 and tail[1] == "chapters" and tail[3] == "history" and method == "DELETE":
+            if len(tail) == 5:
+                mutation_reason = "delete_chapter_history"
+            elif len(tail) == 4:
+                deleted_count = int(payload.get("deletedCount") or 0) if isinstance(payload, dict) else 0
+                mutation_reason = "clear_chapter_history" if deleted_count > 0 else None
+        if mutation_reason:
+            try:
+                on_mutation(mutation_reason)
+            except Exception:
+                pass
     handler.send_json(*response)
     return True

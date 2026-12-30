@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import shutil
 import threading
 import uuid
 from contextlib import contextmanager
@@ -17,7 +18,13 @@ from .fetching import browser_profile
 from .import_control import BrowserSessionError
 from .import_history import ImportHistory
 from .import_scheduler import ImportJob, ImportScheduler
-from .models import ACTIVE_IMPORT_STATUSES, FILE_SOURCE_KIND, ImportProgress, SourceConfig
+from .models import (
+    ACTIVE_IMPORT_STATUSES,
+    ImportProgress,
+    SourceConfig,
+    is_upload_source,
+    resolve_preserved_source_origin,
+)
 from .snapshots import published_attempt
 from .task_store import TaskStore, utc_now
 
@@ -27,13 +34,15 @@ class ImportConflict(RuntimeError):
 
 
 class ImportQueue:
-    def __init__(self, store: TaskStore, root: Path, *, workers: int = 2, manual_login: bool = False):
+    def __init__(self, store: TaskStore, root: Path, *, workers: int = 2, manual_login: bool = False, on_mutation=None):
         self.store = store
         self.root = root
         self.manual_login = manual_login
+        self.on_mutation = on_mutation
         self.lock = threading.RLock()
         self._work = ImportScheduler(self.lock, workers)
         self._active: dict[str, ImportJob] = {}
+        self._external_active: set[str] = set()
         self._previews: dict[str, set[threading.Event]] = {}
         self._history = ImportHistory()
         self._workers: list[threading.Thread] = []
@@ -115,7 +124,13 @@ class ImportQueue:
         """Persist and expose a task owned by another importer (file conversion)."""
         with self.lock:
             self._save(task)
-            return self._history[task.task_id]
+            snapshot = self._history[task.task_id]
+        if task.status == "succeeded" and self.on_mutation is not None:
+            try:
+                self.on_mutation("import_succeeded")
+            except Exception:
+                pass
+        return snapshot
 
     def metrics(self) -> dict:
         with self.lock:
@@ -123,9 +138,19 @@ class ImportQueue:
             queued = sum(job.task.status == "queued" for job in self._active.values())
             return {"queueDepth": queued, "tasks": len(self._history)}
 
+    def acquire_source(self, source_id: str) -> None:
+        with self.lock:
+            if source_id in self._active or source_id in self._external_active:
+                raise ImportConflict("该资料源正在导入或替换中，请等待完成后再试")
+            self._external_active.add(source_id)
+
+    def release_source(self, source_id: str) -> None:
+        with self.lock:
+            self._external_active.discard(source_id)
+
     def active(self, source_id: str) -> bool:
         with self.lock:
-            return source_id in self._active
+            return source_id in self._active or source_id in self._external_active
 
     def _cancel_previews(self, source_id: str) -> None:
         for event in self._previews.get(source_id, ()):
@@ -133,7 +158,7 @@ class ImportQueue:
 
     def archive_source(self, source_id: str) -> None:
         with self.lock:
-            if source_id in self._active:
+            if self.active(source_id):
                 raise ImportConflict("请先取消或等待当前导入完成")
             self.store.set_archived(source_id, True)
             self._cancel_previews(source_id)
@@ -149,7 +174,7 @@ class ImportQueue:
         profile_dir = managed_profile_dir(self.store.path.parent, source_id)
 
         with self.lock:
-            if source_id in self._active:
+            if self.active(source_id):
                 raise ImportConflict("该资料源正在导入，无法彻底删除")
             self._cancel_previews(source_id)
             task_ids = self.store.purge_source_records(source_id)
@@ -176,8 +201,14 @@ class ImportQueue:
             active = self._active.get(source.id)
             if active:
                 running = active.source
-                edited = replace(running, name=source.name, kind=source.kind, description=source.description,
-                                 enabled=source.enabled)
+                edited = replace(
+                    running,
+                    name=source.name,
+                    kind=source.kind,
+                    description=source.description,
+                    enabled=source.enabled,
+                    sourceOrigin=resolve_preserved_source_origin(running.as_dict()),
+                )
                 if source != edited:
                     raise ImportConflict("导入过程中仅可修改资料源名称、类型和简介，请在任务结束后调整抓取设置")
             self.store.save_source(source)
@@ -186,7 +217,7 @@ class ImportQueue:
     @contextmanager
     def preview(self, source_id: str, event: threading.Event | None = None):
         with self.lock:
-            if source_id in self._active:
+            if self.active(source_id):
                 raise ImportConflict("正在导入，请在导入任务中查看进度")
             event = event or threading.Event()
             pending = self._previews.setdefault(source_id, set())
@@ -203,10 +234,20 @@ class ImportQueue:
     def _recover(self, task: ImportProgress) -> None:
         if task.status == "cancelling":
             task.status, task.message = "cancelled", "已取消"
-        elif isinstance(task.source, dict) and task.source.get("kind") == FILE_SOURCE_KIND:
+        elif isinstance(task.source, dict) and is_upload_source(task.source):
             # An upload is staged on disk, not archived, so a restart cannot resume it.
             task.status, task.message = "failed", "服务重启，请重新上传文件"
             task.error = "服务重启后无法继续文件转换"
+            # Never remove an existing source (even with 0 chapters) when an in-place replacement was interrupted.
+            if not task.is_replace:
+                try:
+                    removed = self.store.delete_empty_file_source(task.source_id, root=self.root)
+                    if removed:
+                        folder = self.root / task.source_id
+                        if folder.exists() and not (folder / "manifest.json").is_file():
+                            shutil.rmtree(folder, ignore_errors=True)
+                except Exception:
+                    pass
         else:
             try:
                 source = SourceConfig.from_dict(task.source)
@@ -266,9 +307,9 @@ class ImportQueue:
         task = self.store.get(task_id)
         if task is None:
             raise LookupError("任务不存在")
-        if task.source_id in self._active:
+        if self.active(task.source_id):
             raise ImportConflict("此资料源已有导入任务")
-        if isinstance(task.source, dict) and task.source.get("kind") == FILE_SOURCE_KIND:
+        if isinstance(task.source, dict) and is_upload_source(task.source):
             raise ImportConflict("文件导入任务请重新上传文件")
         if task.status not in {"needs_reimport", "failed", "cancelled"}:
             raise ImportConflict("只有失败或已取消的任务可以重试")
@@ -301,6 +342,8 @@ class ImportQueue:
                         return existing
                     if new_source.id in self._active:
                         return self._history[self._active[new_source.id].task.task_id]
+                    if new_source.id in self._external_active:
+                        raise ImportConflict("此资料源正在进行本地文件导入或替换")
                     source = self._source(new_source)
                     task = ImportProgress(task_id, source.id)
                     message = "等待导入队列"
@@ -414,6 +457,11 @@ class ImportQueue:
             del self._active[source.id]
         if succeeded:
             self.store._notify_search("rebuild_source", source.id)
+            if self.on_mutation is not None:
+                try:
+                    self.on_mutation("import_succeeded")
+                except Exception:
+                    pass
 
     def run_next(self) -> None:
         job = self._work.take()

@@ -15,7 +15,7 @@ from .runtime_tools import resolve_pandoc
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
-SOURCES = ["docx", "pdf", "epub", "md", "markdown", "html", "htm", "drawio"]
+SOURCES = ["docx", "pdf", "epub", "md", "markdown", "txt", "html", "htm", "drawio", "zip"]
 INGEST_TARGETS = ["html", "md"]
 DOWNLOAD_TARGETS = ["pdf", "docx", "epub", "txt", "html", "md"]
 # Source export converts from staged Markdown; md/zip keep their own routes.
@@ -46,9 +46,11 @@ NAMES = {
     "epub": "EPUB",
     "md": "Markdown",
     "markdown": "Markdown",
+    "txt": "TXT",
     "html": "HTML",
     "htm": "HTML",
     "drawio": "draw.io",
+    "zip": "离线资料包 (ZIP)",
 }
 # Ingest targets that keep their original source without format conversion.
 BYPASS_INGEST = {
@@ -57,6 +59,7 @@ BYPASS_INGEST = {
     "md": ["md"],
     "markdown": ["md"],
     "drawio": ["html"],
+    "zip": ["html"],
 }
 
 _SOURCE_TARGETS: dict[str, list[str]] = {
@@ -65,9 +68,11 @@ _SOURCE_TARGETS: dict[str, list[str]] = {
     "epub": ["html", "md", "pdf", "docx", "epub", "txt"],
     "md": ["html", "pdf", "docx", "epub", "txt"],
     "markdown": ["html", "pdf", "docx", "epub", "txt"],
+    "txt": ["html", "md", "pdf", "docx", "epub"],
     "html": ["md", "pdf", "docx", "epub", "txt"],
     "htm": ["md", "pdf", "docx", "epub", "txt"],
     "drawio": ["html"],
+    "zip": ["html"],
 }
 
 _CACHE_LOCK = threading.RLock()
@@ -133,14 +138,14 @@ def _target_available(target: str, engines: dict[str, bool]) -> bool:
 
 
 def _source_supported(ext: str, engines: dict[str, bool]) -> bool:
-    if ext in ("md", "markdown", "html", "htm", "drawio"):
+    if ext in ("md", "markdown", "txt", "html", "htm", "drawio", "zip"):
         return True
     if ext == "docx":
         return True  # python-docx + stdlib OOXML fallback
     if ext == "epub":
         return True  # ebooklib + stdlib zipfile XHTML fallback
     if ext == "pdf":
-        return bool(engines.get("pymupdf"))
+        return bool(engines.get("pymupdf") and engines.get("pymupdf4llm"))
     return False
 
 

@@ -158,6 +158,56 @@ export const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    version: 2,
+    name: 'chapter_edit_history',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS chapter_edit_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_id TEXT NOT NULL,
+        page_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'manual',
+        revision INTEGER NOT NULL DEFAULT 1,
+        char_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_chapter_history_lookup ON chapter_edit_history(source_id, page_id, id DESC)`,
+    ],
+  },
+  {
+    version: 3,
+    name: 'media_metadata_table',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS media (
+        id TEXT PRIMARY KEY,
+        filename TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        local_path TEXT NOT NULL,
+        size INTEGER NOT NULL DEFAULT 0,
+        checksum TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      )`,
+    ],
+  },
+  {
+    version: 4,
+    name: 'review_schedules_source_id',
+    statements: [
+      `ALTER TABLE review_schedules ADD COLUMN source_id TEXT NOT NULL DEFAULT ''`,
+      `UPDATE review_schedules
+       SET source_id = substr(item_id, 1, instr(item_id, ':') - 1)
+       WHERE item_type = 'chapter' AND source_id = '' AND instr(item_id, ':') > 1`,
+      `UPDATE review_schedules
+       SET source_id = COALESCE((SELECT source_id FROM notes WHERE notes.id = review_schedules.item_id), '')
+       WHERE item_type = 'cloze' AND source_id = ''`,
+      `UPDATE review_schedules
+       SET source_id = COALESCE((SELECT source_id FROM vocabulary WHERE vocabulary.id = review_schedules.item_id), '')
+       WHERE item_type = 'vocab' AND source_id = ''`,
+      `CREATE INDEX IF NOT EXISTS idx_review_schedules_source ON review_schedules(source_id)`,
+    ],
+  },
 ]
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version
@@ -209,6 +259,15 @@ export async function runMigrations(
     if (appliedSet.has(migration.version)) continue
     await db.transaction(async (tx = db) => {
       for (const stmt of migration.statements) {
+        const addColMatch = stmt.match(/^\s*ALTER\s+TABLE\s+([a-zA-Z0-9_]+)\s+ADD\s+COLUMN\s+([a-zA-Z0-9_]+)\b/i)
+        if (addColMatch) {
+          const tableName = addColMatch[1]
+          const colName = addColMatch[2].toLowerCase()
+          const cols = await tx.query<{ name: string }>(`PRAGMA table_info(${tableName})`)
+          if (cols.some(c => String(c.name || '').toLowerCase() === colName)) {
+            continue
+          }
+        }
         await tx.execute(stmt)
       }
       await tx.run(

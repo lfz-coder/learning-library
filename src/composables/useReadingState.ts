@@ -58,6 +58,23 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
     return result
   })
 
+  const progressByPageId = computed<Record<string, number>>(() => {
+    const src = activeSourceId?.value
+    const result: Record<string, number> = {}
+    if (!src) return result
+    const prefix = src + '/'
+    for (const [k, item] of Object.entries(states.value)) {
+      if (!k.startsWith(prefix) || !item) continue
+      const pid = k.slice(prefix.length)
+      const pct =
+        Array.isArray(item.plan) && item.plan.length > 0
+          ? computePlanProgress(item.plan).progress
+          : Math.max(0, Math.min(100, Math.round(Number(item.progress ?? 0))))
+      if (pct > 0) result[pid] = pct
+    }
+    return result
+  })
+
   function cacheEntry(sourceId: string, pageId: string, change: Partial<Fields>) {
     const id = keyFor(sourceId, pageId)
     const old = states.value[id] ?? states.value[pageId]
@@ -216,17 +233,43 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
           planSummary: item.planSummary,
         })
       }
-      // Clear stale local bookmark/review flags for pages that no longer exist in backend states
+      // Clear stale local states for pages that no longer exist in backend states
       const prefix = sourceId + '/'
       for (const [k, existing] of Object.entries(states.value)) {
         if (!k.startsWith(prefix) || before.get(k) !== revisions.get(k)) continue
         const pid = k.slice(prefix.length)
-        if (!remotePageIds.has(pid) && !drafts[k] && (existing.bookmarked || existing.review_flag)) {
-          cacheEntry(sourceId, pid, { bookmarked: false, review_flag: false })
+        const hasStale =
+          Boolean(existing.bookmarked) ||
+          Boolean(existing.review_flag) ||
+          Number(existing.progress ?? 0) > 0 ||
+          Boolean(existing.note) ||
+          (Array.isArray(existing.plan) && existing.plan.length > 0)
+        if (!remotePageIds.has(pid) && !drafts[k] && hasStale) {
+          cacheEntry(sourceId, pid, {
+            note: '',
+            progress: 0,
+            bookmarked: false,
+            review_flag: false,
+            plan: [],
+          })
         }
       }
     } catch {
       /* Offline fallback keeps cached states. */
+    }
+  }
+
+  function resetLocalCache() {
+    states.value = {}
+    drafts = {}
+    errors.value = {}
+    for (const handle of retryTimers.values()) window.clearTimeout(handle)
+    retryTimers.clear()
+    try {
+      localStorage.removeItem('learning-library:page-states')
+      localStorage.removeItem(draftKey)
+    } catch {
+      /* Ignore storage errors. */
     }
   }
 
@@ -257,5 +300,5 @@ export function useReadingState(selected: Ref<ContentPage | null>, activeSourceI
     retryTimers.clear()
   })
 
-  return { state, states, bookmarkedIds, reviewIds, error, saving, update, retry, loadSourceStates }
+  return { state, states, bookmarkedIds, reviewIds, progressByPageId, error, saving, update, retry, loadSourceStates, resetLocalCache }
 }

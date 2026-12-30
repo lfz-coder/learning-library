@@ -14,6 +14,14 @@ from typing import Any, Callable, Mapping
 
 from .browser_page import BrowserPage
 from .import_control import BrowserSessionError, cancellable
+from .net_guard import (
+    MAX_REDIRECTS,
+    REDIRECT_STATUSES,
+    UnsafeUrlError,
+    validate_proxy_url,
+    validate_redirect_target,
+    validate_url,
+)
 from .page_content import PageAccessError, PageResponseError, validate_resource
 from .runtime_tools import local_chromium_cache_dir, resolve_bundled_chromium
 
@@ -188,7 +196,7 @@ class BrowserSession:
         self.skip_event = skip_event
         self.on_status = on_status
         self.headless = not interactive if headless is None else headless
-        self.proxy = proxy
+        self.proxy = validate_proxy_url(proxy) if proxy else ""
         self.interactive = interactive
         self._loop = None
         self._playwright = None
@@ -196,6 +204,7 @@ class BrowserSession:
         self._reader: BrowserPage | None = None
         self._cache = None
         self._owns_profile = False
+        self._blocked_navigation_error: UnsafeUrlError | None = None
 
     @classmethod
     def dependency_error(cls) -> str | None:
@@ -286,9 +295,29 @@ class BrowserSession:
         self._context = await self._playwright.chromium.launch_persistent_context(
             str(self.profile), **launch_kwargs,
         )
+        await self._install_ssrf_route(self._context)
         page = self._context.pages[0] if self._context.pages else await self._context.new_page()
         page.set_default_timeout(self.timeout * 1000)
         self._reader = BrowserPage(page)
+
+    async def _install_ssrf_route(self, context) -> None:
+        """Intercept all main navigations, redirects, and subresources to block SSRF targets."""
+        async def _ssrf_route(route) -> None:
+            req_url = route.request.url
+            if req_url.startswith(("data:", "blob:", "about:", "chrome:", "chrome-error:")):
+                await route.continue_()
+                return
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(None, validate_url, req_url)
+            except UnsafeUrlError as exc:
+                if route.request.is_navigation_request():
+                    self._blocked_navigation_error = exc
+                await route.abort("blockedbyclient")
+                return
+            await route.continue_()
+
+        await context.route("**/*", _ssrf_route)
 
     def _ensure_started(self):
         self._check_cancelled()
@@ -321,13 +350,29 @@ class BrowserSession:
 
     def fetch_html(self, url: str, *, selector: str | None = None, catalog: bool = False,
                    article_only: bool = False, background_hosts: frozenset[str] = frozenset()) -> bytes:
+        validate_url(url)
         self._ensure_started()
+        self._blocked_navigation_error = None
         operation = self._reader.read(url, selector=selector, catalog=catalog, article_only=article_only,
                                       timeout=self.timeout, background_hosts=background_hosts,
                                       login_timeout=self.LOGIN_TIMEOUT, interactive=self.interactive,
                                       on_status=self.on_status, confirm_event=self.confirm_event,
                                       skip_event=self.skip_event)
-        return self._run(operation, url)
+        try:
+            data = self._run(operation, url)
+        except PageAccessError:
+            if self._blocked_navigation_error is not None:
+                err = self._blocked_navigation_error
+                self._blocked_navigation_error = None
+                raise err
+            raise
+        if self._blocked_navigation_error is not None:
+            err = self._blocked_navigation_error
+            self._blocked_navigation_error = None
+            raise err
+        if self.page_url.startswith(("http://", "https://")):
+            validate_url(self.page_url)
+        return data
 
     @property
     def page_url(self) -> str:
@@ -356,56 +401,95 @@ class BrowserSession:
             pass
 
     def open_url(self, url: str) -> None:
+        validate_url(url)
         self._ensure_started()
         self._run(self._open_for_login(url), url)
 
     @staticmethod
-    async def _image_body(request):
+    async def _image_body(request, *, max_bytes: int | None = None):
         response = await request.response()
         if response and response.ok and response.headers.get("content-type", "").startswith("image/"):
-            return await response.body() or None
+            if max_bytes is not None:
+                cl = response.headers.get("content-length")
+                if cl and cl.strip().isdigit() and int(cl.strip()) > max_bytes:
+                    raise PageAccessError(f"资源体积超过上限（{max_bytes // (1024 * 1024)}MB）：{request.url}")
+            body = await response.body()
+            if max_bytes is not None and body and len(body) > max_bytes:
+                raise PageAccessError(f"资源体积超过上限（{max_bytes // (1024 * 1024)}MB）：{request.url}")
+            return body or None
 
-    async def _image(self, request):
+    async def _image(self, request, *, max_bytes: int | None = None):
         try:
-            return await asyncio.wait_for(self._image_body(request), self.timeout)
+            return await asyncio.wait_for(self._image_body(request, max_bytes=max_bytes), self.timeout)
         except (PlaywrightError, asyncio.TimeoutError):
             # Chromium may evict the response before extraction. Fall back to the context client.
             return None
 
-    def loaded_image(self, url: str) -> bytes | None:
+    def loaded_image(self, url: str, *, max_bytes: int | None = None) -> bytes | None:
         request = self._reader.network.images.pop(url, None) if self._reader else None
         if request:
-            return self._run(self._image(request), url)
+            return self._run(self._image(request, max_bytes=max_bytes), url)
         return None
 
-    async def _resource(self, url):
-        response = await self._context.request.get(url, timeout=self.timeout * 1000,
-                                                    headers={"Referer": self.page_url.split("#")[0]})
-        try:
-            if not response.ok:
-                raise PageResponseError(response.status, url)
-            return validate_resource(await response.body(), response.headers.get("content-type", ""), url)
-        finally:
-            await response.dispose()
+    async def _resource(self, url: str, *, max_bytes: int | None = None):
+        loop = asyncio.get_running_loop()
+        current_url, _ = await loop.run_in_executor(None, validate_url, url)
+        referer = self.page_url.split("#")[0]
+        headers = {"Referer": referer} if referer else {}
+        for _hop in range(MAX_REDIRECTS + 1):
+            response = await self._context.request.get(
+                current_url,
+                timeout=self.timeout * 1000,
+                headers=headers,
+                max_redirects=0,
+            )
+            try:
+                if response.status in REDIRECT_STATUSES:
+                    location = response.headers.get("location") or ""
+                    if location:
+                        current_url, _ = await loop.run_in_executor(
+                            None, validate_redirect_target, current_url, location
+                        )
+                        continue
+                if not response.ok:
+                    raise PageResponseError(response.status, current_url)
+                if max_bytes is not None:
+                    cl = response.headers.get("content-length")
+                    if cl and cl.strip().isdigit() and int(cl.strip()) > max_bytes:
+                        raise PageAccessError(
+                            f"资源体积超过上限（{max_bytes // (1024 * 1024)}MB）：{current_url}"
+                        )
+                raw = await response.body()
+                if max_bytes is not None and len(raw) > max_bytes:
+                    raise PageAccessError(
+                        f"资源体积超过上限（{max_bytes // (1024 * 1024)}MB）：{current_url}"
+                    )
+                return validate_resource(raw, response.headers.get("content-type", ""), current_url)
+            finally:
+                await response.dispose()
+        raise PageAccessError(f"重定向次数过多：{url}")
 
-    def fetch_resource(self, url: str) -> bytes:
+    def fetch_resource(self, url: str, *, max_bytes: int | None = None) -> bytes:
+        validate_url(url)
         self._ensure_started()
-        return self._run(self._resource(url), url)
+        return self._run(self._resource(url, max_bytes=max_bytes), url)
 
-    async def _read_resource(self, url: str):
+    async def _read_resource(self, url: str, *, max_bytes: int | None = None):
         request = self._reader.network.images.pop(url, None)
         if request:
-            data = await self._image(request)
+            data = await self._image(request, max_bytes=max_bytes)
             if data:
                 return data
         try:
-            return await self._resource(url)
+            return await self._resource(url, max_bytes=max_bytes)
+        except UnsafeUrlError:
+            raise
         except PlaywrightError as exc:
             if self._reader.page.is_closed():
                 raise BrowserSessionError("导入浏览器已关闭，请重试导入") from exc
             raise PageAccessError(f"浏览器请求失败 {url}：{exc}") from exc
 
-    async def _resources(self, urls, width):
+    async def _resources(self, urls, width, *, max_bytes: int | None = None):
         """Refill each free slot without waiting for the slowest image in a batch."""
         pending = {}
         remaining = iter(urls)
@@ -415,7 +499,7 @@ class BrowserSession:
                     url = next(remaining, None)
                     if url is None:
                         break
-                    pending[asyncio.create_task(self._read_resource(url))] = url
+                    pending[asyncio.create_task(self._read_resource(url, max_bytes=max_bytes))] = url
                 if not pending:
                     return
                 done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
@@ -423,7 +507,7 @@ class BrowserSession:
                     url = pending.pop(task)
                     try:
                         result = task.result()
-                    except PageAccessError as exc:
+                    except (PageAccessError, UnsafeUrlError) as exc:
                         result = exc
                     yield url, result
         finally:
@@ -431,9 +515,9 @@ class BrowserSession:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
 
-    def iter_resources(self, urls: list[str], width: int):
+    def iter_resources(self, urls: list[str], width: int, *, max_bytes: int | None = None):
         self._ensure_started()
-        stream = self._resources(urls, width)
+        stream = self._resources(urls, width, max_bytes=max_bytes)
         try:
             while True:
                 try:

@@ -22,17 +22,25 @@ import { useStoragePaths } from './useStoragePaths'
 
 export type DropPhase = 'closed' | 'dragging' | 'choose' | 'converting' | 'error'
 
+export const MAX_DROP_FILE_BYTES = 50 * 1024 * 1024
+export const DEFAULT_TASK_WAIT_TIMEOUT_MS = 180_000
+
 export interface UploadFailure extends Error {
   failedFiles?: File[]
+  succeededTasks?: ImportTask[]
+  errors?: string[]
 }
 
 export interface FileDropConvertDeps {
   tasks: Ref<ImportTask[]>
   uploadFiles: (files: File[], target: 'html' | 'md') => Promise<ImportTask[]>
   onIngested: (tasks: ImportTask[]) => Promise<void> | void
+  taskTimeoutMs?: number
 }
 
-const sleep = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms))
+export interface DropFilesOptions {
+  hasDirectory?: boolean
+}
 
 export function useFileDropConvert(deps: FileDropConvertDeps) {
   const { showToast } = useToast()
@@ -47,15 +55,61 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
   const dragCount = ref(0)
   const dragExt = ref('')
   const cardEl = shallowRef<HTMLElement | null>(null)
+  const lastTargetRef = ref<ConvertFormatId | null>(null)
+  const pendingFilesCount = ref(0)
 
   let runToken = 0
   let activeJobId = ''
   let pendingFiles: File[] = []
-  let lastTarget: ConvertFormatId | null = null
   let sliceRequest = 0
+  const activeCleanups = new Set<() => void>()
+
+  function setPendingFiles(next: File[]) {
+    pendingFiles = next
+    pendingFilesCount.value = next.length
+  }
+
+  function abortActiveWaiters() {
+    for (const fn of Array.from(activeCleanups)) {
+      try {
+        fn()
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    activeCleanups.clear()
+  }
+
+  function cancellableSleep(ms: number, token: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (token !== runToken) {
+        reject(new Error('已取消'))
+        return
+      }
+      let settled = false
+      const cleanup = () => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(timer)
+        activeCleanups.delete(cleanup)
+        reject(new Error('已取消'))
+      }
+      const timer = window.setTimeout(() => {
+        if (settled) return
+        settled = true
+        activeCleanups.delete(cleanup)
+        if (token !== runToken) reject(new Error('已取消'))
+        else resolve()
+      }, ms)
+      activeCleanups.add(cleanup)
+    })
+  }
 
   const open = computed(() => phase.value !== 'closed')
   const busy = computed(() => phase.value === 'converting')
+  const canRetry = computed(
+    () => phase.value === 'error' && lastTargetRef.value !== null && pendingFilesCount.value > 0,
+  )
   const hovered = computed(() => (hoverId.value ? slices.value.find(s => s.id === hoverId.value) ?? null : null))
 
   const countLabel = computed(() => {
@@ -89,22 +143,24 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
 
   function resetRun() {
     runToken++
+    abortActiveWaiters()
     activeJobId = ''
     progress.value = 0
     errorText.value = ''
   }
 
   function close() {
-    if (phase.value === 'converting') {
-      runToken++
-      if (activeJobId) void cancelConvertJob(activeJobId)
+    runToken++
+    abortActiveWaiters()
+    if (activeJobId) {
+      void cancelConvertJob(activeJobId)
       activeJobId = ''
     }
     phase.value = 'closed'
     hoverId.value = null
     activeId.value = null
-    pendingFiles = []
-    lastTarget = null
+    setPendingFiles([])
+    lastTargetRef.value = null
     progress.value = 0
     errorText.value = ''
   }
@@ -112,6 +168,7 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
   function cancel() {
     if (phase.value !== 'converting') return
     runToken++
+    abortActiveWaiters()
     if (activeJobId) void cancelConvertJob(activeJobId)
     activeJobId = ''
     activeId.value = null
@@ -142,24 +199,48 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
     }
   }
 
-  async function resolveSlicesForFiles(files: File[]) {
+  async function resolveSlicesForFiles(files: File[]): Promise<boolean> {
     const request = ++sliceRequest
-    const exts = Array.from(new Set(files.map(file => extFromFilename(file.name)).filter(Boolean))).slice(0, 4)
+    const exts = Array.from(new Set(files.map(file => extFromFilename(file.name)).filter(Boolean)))
     if (!exts.length) {
-      slices.value = buildImportSlices(null)
-      return
+      slices.value = buildImportSlices([])
+      fail('无法识别文件格式，请拖入带有效扩展名的文档文件')
+      return false
     }
     try {
       const infos = await Promise.all(exts.map(ext => fetchFormats(ext)))
-      if (request !== sliceRequest || phase.value !== 'choose') return
+      if (request !== sliceRequest || phase.value === 'closed') return false
       slices.value = intersectSlices(infos.map(info => buildImportSlices(info.targets ?? [])))
       if (!slices.value.some(slice => slice.enabled)) {
         fail(`暂不支持 ${exts.map(displayExt).join(' / ')} 文件`)
+        return false
       }
+      return true
     } catch {
-      if (request !== sliceRequest) return
+      if (request !== sliceRequest) return false
       slices.value = buildImportSlices(null)
+      return true
     }
+  }
+
+  function validateDroppedFiles(files: File[], options?: DropFilesOptions): string | null {
+    if (options?.hasDirectory) {
+      return '暂不支持直接拖入文件夹，请选择具体文档文件'
+    }
+    for (const file of files) {
+      const ext = extFromFilename(file.name)
+      if (!ext) {
+        if (file.size === 0 || file.size === 4096) {
+          return `「${file.name || '未命名项'}」可能是文件夹或缺少扩展名，请拖入具体文档文件`
+        }
+        return `文件「${file.name}」缺少扩展名，无法识别格式`
+      }
+      if (file.size > MAX_DROP_FILE_BYTES) {
+        const limitMb = Math.round(MAX_DROP_FILE_BYTES / (1024 * 1024))
+        return `文件「${file.name}」超过 ${limitMb}MB 上限`
+      }
+    }
+    return null
   }
 
   function hitTestFormat(px: number, py: number): ConvertFormatId | null {
@@ -182,7 +263,8 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
     resetRun()
     dragCount.value = info.count
     dragExt.value = info.ext
-    pendingFiles = []
+    setPendingFiles([])
+    lastTargetRef.value = null
     hoverId.value = null
     activeId.value = null
     slices.value = buildImportSlices(null)
@@ -199,37 +281,83 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
     if (phase.value === 'dragging') close()
   }
 
-  function dropFiles(files: File[], px: number, py: number) {
+  function dropFiles(files: File[], px: number, py: number, options?: DropFilesOptions) {
     if (busy.value) return
-    if (!files.length) {
+    if (!files.length && !options?.hasDirectory) {
       close()
       return
     }
     if (phase.value !== 'dragging') {
       beginDrag({ count: files.length, ext: extFromFilename(files[0]?.name ?? '') })
     }
-    pendingFiles = files
-    dragCount.value = files.length
-    dragExt.value = extFromFilename(files[0]?.name ?? '')
     const hit = hitTestFormat(px, py)
     hoverId.value = null
-    if (hit) {
-      void start(hit)
+    dragCount.value = files.length
+    dragExt.value = extFromFilename(files[0]?.name ?? '')
+
+    const preValidationError = validateDroppedFiles(files, options)
+    if (preValidationError) {
+      setPendingFiles([])
+      lastTargetRef.value = null
+      slices.value = buildImportSlices([])
+      fail(preValidationError)
       return
     }
+
+    setPendingFiles(files)
+    lastTargetRef.value = null
     phase.value = 'choose'
-    void resolveSlicesForFiles(files)
+    const dropToken = runToken
+    void resolveSlicesForFiles(files).then(ok => {
+      if (!ok || dropToken !== runToken || phase.value !== 'choose') return
+      if (!hit) return
+      const targetSlice = slices.value.find(s => s.id === hit)
+      if (targetSlice?.enabled) {
+        void start(hit)
+      } else {
+        const label = FORMAT_CARD_META[hit]?.title || hit.toUpperCase()
+        showToast(`当前文件不支持目标格式 ${label}，请重新选择可用格式`, 'error')
+      }
+    })
   }
 
   function waitForTasks(ids: string[], token: number) {
-    return new Promise<void>((resolve, reject) => {
+    const timeoutMs = deps.taskTimeoutMs ?? DEFAULT_TASK_WAIT_TIMEOUT_MS
+    return new Promise<{ succeeded: ImportTask[]; failed: ImportTask[] }>((resolve, reject) => {
+      let settled = false
+      let timer: number | undefined
+      const cleanup = () => {
+        stop()
+        if (timer !== undefined) {
+          window.clearTimeout(timer)
+          timer = undefined
+        }
+        activeCleanups.delete(abortWait)
+      }
+      const abortWait = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new Error('已取消'))
+      }
       const stop = watch(
         () => deps.tasks.value,
         () => check(),
       )
+      activeCleanups.add(abortWait)
+      if (timeoutMs > 0) {
+        timer = window.setTimeout(() => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(new Error('导入等待超时，请在「资料管理 → 任务」中查看后台进度或重试'))
+        }, timeoutMs)
+      }
       function check() {
+        if (settled) return
         if (token !== runToken) {
-          stop()
+          settled = true
+          cleanup()
           reject(new Error('已取消'))
           return
         }
@@ -239,12 +367,15 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
         if (found.length) {
           progress.value = found.reduce((sum, task) => sum + (task.progress || 0), 0) / found.length
         }
-        if (found.length === ids.length && found.every(task => task.status === 'succeeded')) {
-          stop()
-          resolve()
-        } else if (found.some(task => ['failed', 'cancelled', 'needs_reimport'].includes(task.status))) {
-          stop()
-          reject(new Error(found.find(task => task.error)?.error || '导入失败'))
+        const terminal = found.filter(task =>
+          ['succeeded', 'failed', 'cancelled', 'needs_reimport'].includes(task.status),
+        )
+        if (terminal.length === ids.length) {
+          settled = true
+          cleanup()
+          const succeeded = terminal.filter(task => task.status === 'succeeded')
+          const failed = terminal.filter(task => task.status !== 'succeeded')
+          resolve({ succeeded, failed })
         }
       }
       check()
@@ -262,7 +393,7 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
       if (job.status === 'failed' || job.status === 'cancelled') {
         throw new Error(job.error || job.message || '转换失败')
       }
-      await sleep(1000)
+      await cancellableSleep(1000, token)
     }
   }
 
@@ -282,22 +413,59 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
     resetRun()
     const token = runToken
     activeId.value = id
-    lastTarget = id
+    lastTargetRef.value = id
     progress.value = 8
     phase.value = 'converting'
     try {
       if (slice.mode === 'ingest' && isIngestTarget(slice.id)) {
-        let tasks: ImportTask[]
+        let submittedTasks: ImportTask[] = []
+        let uploadFailedFiles: File[] = []
+        let uploadErrors: string[] = []
         try {
-          tasks = await deps.uploadFiles(files, slice.id)
+          submittedTasks = await deps.uploadFiles(files, slice.id)
         } catch (cause) {
-          const failed = (cause as UploadFailure)?.failedFiles
-          if (failed?.length) pendingFiles = failed
-          throw cause
+          const failure = cause as UploadFailure
+          submittedTasks = failure.succeededTasks ?? []
+          uploadFailedFiles = failure.failedFiles ?? files
+          uploadErrors = failure.errors ?? [failure instanceof Error ? failure.message : '上传文件失败']
+          if (!submittedTasks.length) {
+            if (uploadFailedFiles.length) setPendingFiles(uploadFailedFiles)
+            throw cause
+          }
         }
-        await waitForTasks(tasks.map(task => task.id), token)
-        await deps.onIngested(tasks)
-        showToast(`已入库 ${tasks.length} 个文件`, 'success')
+        const uploadFailedSet = new Set(uploadFailedFiles)
+        const uploadedFiles = files.filter(file => !uploadFailedSet.has(file))
+        const taskToFile = new Map<string, File>()
+        submittedTasks.forEach((task, idx) => {
+          const mapped = uploadedFiles[idx]
+          if (mapped) taskToFile.set(task.id, mapped)
+        })
+        const { succeeded, failed } = await waitForTasks(
+          submittedTasks.map(task => task.id),
+          token,
+        )
+        if (succeeded.length) {
+          await deps.onIngested(succeeded)
+        }
+        const totalFailed = uploadFailedFiles.length + failed.length
+        if (totalFailed > 0) {
+          const failedTaskFiles = failed
+            .map(task => taskToFile.get(task.id))
+            .filter((file): file is File => !!file)
+          const retryFiles = [...uploadFailedFiles, ...failedTaskFiles]
+          if (retryFiles.length) {
+            setPendingFiles(retryFiles)
+          }
+          const firstReason =
+            failed.find(t => t.error)?.error ||
+            uploadErrors[0] ||
+            '部分文件导入失败'
+          if (succeeded.length > 0) {
+            throw new Error(`成功 ${succeeded.length} 个、失败 ${totalFailed} 个（${firstReason}）`)
+          }
+          throw new Error(firstReason)
+        }
+        showToast(`已入库 ${succeeded.length} 个文件`, 'success')
       } else {
         const job = await startFileConvert(files, slice.id)
         const done = await pollJob(job.id, token)
@@ -312,8 +480,8 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
   }
 
   function retry() {
-    if (phase.value !== 'error' || !lastTarget) return
-    void start(lastTarget)
+    if (!canRetry.value || !lastTargetRef.value) return
+    void start(lastTargetRef.value)
   }
 
   function onKeydown(event: KeyboardEvent) {
@@ -343,6 +511,7 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
   })
 
   onBeforeUnmount(() => {
+    close()
     window.removeEventListener('keydown', onKeydown)
     document.removeEventListener('pointerdown', onPointerDown, true)
   })
@@ -357,6 +526,7 @@ export function useFileDropConvert(deps: FileDropConvertDeps) {
     cardEl,
     open,
     busy,
+    canRetry,
     hovered,
     countLabel,
     subtitle,

@@ -247,6 +247,7 @@ class SearchIndex:
         self.root = root
         self._build_lock = threading.Lock()
         self._building = False
+        self._rebuild_pending = False
         self._build_thread: threading.Thread | None = None
         self.ensure_schema()
 
@@ -300,23 +301,31 @@ class SearchIndex:
     def ensure_ready_background(self) -> bool:
         """Start a non-blocking daemon rebuild if index version is missing or outdated.
 
-        Returns True if a background build was started, False if already ready or building.
+        Returns True if a background build was started or queued, False if already ready.
         """
         if self.is_ready():
             return False
         with self._build_lock:
-            if self.is_ready() or self._building:
+            if self.is_ready():
                 return False
+            if self._building:
+                self._rebuild_pending = True
+                return True
             self._building = True
+            self._rebuild_pending = False
 
             def _worker() -> None:
-                try:
-                    self.rebuild_all()
-                except Exception:
-                    logger.exception("Background search index rebuild failed")
-                finally:
+                while True:
+                    try:
+                        self.rebuild_all()
+                    except Exception:
+                        logger.exception("Background search index rebuild failed")
                     with self._build_lock:
+                        if self._rebuild_pending:
+                            self._rebuild_pending = False
+                            continue
                         self._building = False
+                        break
 
             t = threading.Thread(target=_worker, name="search-index-builder", daemon=True)
             self._build_thread = t

@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.environ.update(
         LEARNING_DATA_DIR=str(root / "db"),
         LEARNING_CONTENT_DIR=str(root / "content"),
+        LEARNING_CACHE_DIR=str(root / "cache"),
         LEARNING_DICT_AUDIO_OFFLINE="1",
     )
     from scripts.setup_ecdict import build_sqlite_from_csv
@@ -38,8 +39,9 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     build_sqlite_from_csv(sample_dict_csv, root / "db" / "ecdict.db")
     from server import fetching
-    from server.import_server import Handler, IMPORTS, SEARCH, STORE
+    from server.import_server import AUTO_BACKUP, Handler, IMPORTS, SEARCH, STORE
     from server.models import ImportProgress
+    AUTO_BACKUP._default_backup_dir = (root / "backups").resolve()
     fetching.BrowserSession = partial(fetching.BrowserSession, headless=True)
     verified = threading.Event()
     preview_started = threading.Event()

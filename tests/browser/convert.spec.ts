@@ -34,9 +34,9 @@ const PAGE = {
 
 const CAPABILITIES = {
   enabled: true,
-  sources: ['docx', 'pdf', 'epub', 'hwpx', 'md', 'markdown', 'html', 'htm'],
+  sources: ['docx', 'pdf', 'epub', 'md', 'markdown', 'html', 'htm'],
   ingestTargets: ['html', 'md'],
-  downloadTargets: ['pdf', 'docx', 'epub', 'hwpx', 'txt', 'html', 'md'],
+  downloadTargets: ['pdf', 'docx', 'epub', 'txt', 'html', 'md'],
 }
 
 // A PDF source cannot convert to PDF, so that card must come back disabled.
@@ -45,7 +45,6 @@ const PDF_TARGETS = [
   { id: 'md', label: 'MD', mode: 'ingest' },
   { id: 'docx', label: 'DOCX', mode: 'download' },
   { id: 'epub', label: 'EPUB', mode: 'download' },
-  { id: 'hwpx', label: 'HWPX', mode: 'download' },
   { id: 'txt', label: 'TXT', mode: 'download' },
 ]
 
@@ -148,11 +147,25 @@ async function stubApi(page: Page, state: StubState) {
       return route.fulfill({ json: { pages: sourceId === 'd2l-zh' ? [PAGE] : [], trash: [] } })
     }
     if (path === '/api/convert/file') {
-      const body = JSON.parse(request.postData() || '{}')
-      state.convertPosts.push({ target: body.target, files: (body.files || []).map((f: { filename: string }) => f.filename) })
+      const ct = request.headers()['content-type'] || ''
+      let target = ''
+      let files: string[] = []
+      if (ct.includes('multipart/form-data')) {
+        const raw = request.postData() || ''
+        const targetMatch = /name="target"\r?\n\r?\n([^\r\n]+)/.exec(raw)
+        target = targetMatch ? targetMatch[1].trim() : ''
+        for (const m of raw.matchAll(/filename="([^"]+)"/g)) {
+          files.push(m[1])
+        }
+      } else {
+        const body = JSON.parse(request.postData() || '{}')
+        target = body.target
+        files = (body.files || []).map((f: { filename: string }) => f.filename)
+      }
+      state.convertPosts.push({ target, files })
       state.jobPolls = 0
       return route.fulfill({ status: 202, json: {
-        id: 'job-1', kind: 'files', status: 'queued', progress: 0, message: '排队中', target: body.target, count: 1,
+        id: 'job-1', kind: 'files', status: 'queued', progress: 0, message: '排队中', target, count: files.length || 1,
       } })
     }
     if (path === '/api/export/convert') {
@@ -168,7 +181,7 @@ async function stubApi(page: Page, state: StubState) {
         status: 200,
         headers: {
           'content-type': 'application/octet-stream',
-          'content-disposition': 'attachment; filename="sample.hwpx"',
+          'content-disposition': 'attachment; filename="sample.docx"',
         },
         body: Buffer.from('fake-binary'),
       })
@@ -183,10 +196,10 @@ async function stubApi(page: Page, state: StubState) {
         status: done ? 'succeeded' : 'running',
         progress: done ? 100 : state.jobPolls * 30,
         message: done ? '完成' : '转换中',
-        target: 'hwpx',
+        target: 'docx',
         count: 1,
         result: done
-          ? { filename: 'sample.hwpx', size: 11, contentType: 'application/octet-stream', downloadUrl: '/api/convert/job-1/download' }
+          ? { filename: 'sample.docx', size: 11, contentType: 'application/octet-stream', downloadUrl: '/api/convert/job-1/download' }
           : undefined,
       } })
     }
@@ -284,19 +297,19 @@ test('dragging a file opens the centered paper drop card, follows capabilities, 
   // Capabilities drive enablement and the ingest badge
   await expect(card.locator('[data-drop-format="pdf"]')).toHaveAttribute('aria-disabled', 'true')
   await expect(card.locator('[data-drop-format="html"]')).toHaveAttribute('aria-disabled', 'false')
-  await expect(card.locator('[data-drop-format="hwpx"]')).toHaveAttribute('aria-disabled', 'false')
+  await expect(card.locator('[data-drop-format="docx"]')).toHaveAttribute('aria-disabled', 'false')
 
   // Hovering a format card while dragging previews the target and releasing starts conversion
-  const hwpxBox = await card.locator('[data-drop-format="hwpx"]').boundingBox()
-  expect(hwpxBox).not.toBeNull()
-  await dragMove(page, hwpxBox!.x + hwpxBox!.width / 2, hwpxBox!.y + hwpxBox!.height / 2)
-  await expect(card).toContainText('松开即可转换为 HWPX')
+  const docxBox = await card.locator('[data-drop-format="docx"]').boundingBox()
+  expect(docxBox).not.toBeNull()
+  await dragMove(page, docxBox!.x + docxBox!.width / 2, docxBox!.y + docxBox!.height / 2)
+  await expect(card).toContainText('松开即可转换为 DOCX')
 
-  await dragDrop(page, hwpxBox!.x + hwpxBox!.width / 2, hwpxBox!.y + hwpxBox!.height / 2)
+  await dragDrop(page, docxBox!.x + docxBox!.width / 2, docxBox!.y + docxBox!.height / 2)
   await expect.poll(() => state.convertPosts.length).toBe(1)
-  expect(state.convertPosts[0]).toEqual({ target: 'hwpx', files: ['sample.pdf'] })
+  expect(state.convertPosts[0]).toEqual({ target: 'docx', files: ['sample.pdf'] })
   await expect(card.locator('[role="progressbar"]')).toBeVisible()
-  await expect(page.locator('.toast-item')).toContainText('已转换 sample.hwpx', { timeout: 15_000 })
+  await expect(page.locator('.toast-item')).toContainText('已转换 sample.docx', { timeout: 15_000 })
   await expect(card).toBeHidden()
 
   // Dropping onto the window without hitting a card enters choose phase and clicking HTML ingests
@@ -362,7 +375,7 @@ test('top-bar export popover anchors below header with zero overlap, switches sc
   await expect.poll(() => state.exportPosts.length).toBe(1)
   expect(state.exportPosts[0]).toMatchObject({ sourceId: 'd2l-zh', pageId: 'p1', format: 'pdf', visual: true })
   await expect(panel.locator('[role="progressbar"]')).toBeVisible()
-  await expect(page.locator('.toast-item', { hasText: '已导出 sample.hwpx' })).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('.toast-item', { hasText: '已导出 sample.docx' })).toBeVisible({ timeout: 15_000 })
   await expect(panel).toBeHidden()
 
   // Escape closes cleanly

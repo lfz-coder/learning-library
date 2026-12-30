@@ -14,6 +14,7 @@ from .browser_session import BrowserSession
 from .direct_session import DirectRequestError, DirectSession
 from .import_control import BrowserSessionError, ImportInterrupted
 from .models import SourceConfig
+from .net_guard import UnsafeUrlError, validate_url
 from .page_content import (
     AccessDeniedError, EmptyContentError, PageAccessError, PageDocument, PageResponseError, requires_browser,
 )
@@ -241,7 +242,7 @@ class PageFetcher:
         self.check_cancelled()
         try:
             status, document = stealth.fetch(url)
-        except ImportInterrupted:
+        except (ImportInterrupted, UnsafeUrlError):
             raise
         except Exception as exc:
             # Missing browser binaries or a crashed driver: stop trying this run.
@@ -259,7 +260,16 @@ class PageFetcher:
     def _backoff(self, attempt: int):
         self._wait(0.3 * attempt)
 
-    def _request(self, url: str, *, html: bool, adapter=None, catalog=False) -> PageDocument:
+    def _request(
+        self,
+        url: str,
+        *,
+        html: bool,
+        adapter=None,
+        catalog=False,
+        referer: str | None = None,
+        max_bytes: int | None = None,
+    ) -> PageDocument:
         attempt = 0
         while True:
             self.check_cancelled()
@@ -270,7 +280,7 @@ class PageFetcher:
                 self._throttle()
                 if not self.browser:
                     try:
-                        document = self.direct.request(url, html=html)
+                        document = self.direct.request(url, html=html, referer=referer, max_bytes=max_bytes)
                     except PageAccessError as exc:
                         document = self._stealth_request(url, exc) if html else None
                         if document is None:
@@ -285,7 +295,9 @@ class PageFetcher:
                         background_hosts=adapter.background_hosts,
                     )
                     return PageDocument(data, self.browser.page_url, article_only=scoped)
-                return PageDocument(self.browser.fetch_resource(url), url)
+                return PageDocument(self.browser.fetch_resource(url, max_bytes=max_bytes), url)
+            except UnsafeUrlError:
+                raise
             except (DirectRequestError, PageAccessError) as exc:
                 error = self._retry_error(url, exc, attempt)
                 if error is not None:
@@ -294,6 +306,7 @@ class PageFetcher:
                 self._backoff(attempt)
 
     def page(self, adapter, url: str, *, catalog=False) -> PageDocument:
+        validate_url(url)
         if not adapter.allows_page(self.source.homepage, url):
             raise ValueError("仅支持资料源范围内的 HTTP/HTTPS 页面")
         document = self._request(url, html=True, adapter=adapter, catalog=catalog)
@@ -303,15 +316,16 @@ class PageFetcher:
             raise PageAccessError("跳转后的内容与原文不匹配，请确认原文访问权限")
         return document
 
-    def resource(self, url: str) -> bytes:
+    def resource(self, url: str, *, referer: str | None = None, max_bytes: int | None = None) -> bytes:
         self.check_cancelled()
+        validate_url(url)
         if self.browser:
-            cached = self.browser.loaded_image(url)
+            cached = self.browser.loaded_image(url, max_bytes=max_bytes)
             if cached:
                 return cached
-        return self._request(url, html=False).html
+        return self._request(url, html=False, referer=referer, max_bytes=max_bytes).html
 
-    def resources(self, urls: list[str]):
+    def resources(self, urls: list[str], *, referer: str | None = None, max_bytes: int | None = None):
         # Page navigation stays serial. Only independent resource reads overlap.
         # An explicit request interval applies to every uncached resource.
         if not urls:
@@ -320,9 +334,11 @@ class PageFetcher:
         if not self.browser or self.source.rateLimit or width == 1:
             for url in urls:
                 try:
-                    result = self.resource(url)
+                    result = self.resource(url, referer=referer, max_bytes=max_bytes)
                 except ImportInterrupted:
                     raise
+                except UnsafeUrlError as exc:
+                    result = exc
                 except PageResponseError as exc:
                     # The transport already handled authentication and retries.
                     result = exc
@@ -338,10 +354,16 @@ class PageFetcher:
         attempt = 0
         while urls:
             retry = []
-            with closing(self.browser.iter_resources(urls, width)) as resources:
+            with closing(self.browser.iter_resources(urls, width, max_bytes=max_bytes)) as resources:
                 for url, result in resources:
                     self.check_cancelled()
+                    if isinstance(result, UnsafeUrlError):
+                        yield url, result
+                        continue
                     if isinstance(result, PageAccessError):
+                        if "资源体积超过上限" in str(result):
+                            yield url, result
+                            continue
                         result = self._retry_error(url, result, attempt)
                         if result is None:
                             retry.append(url)

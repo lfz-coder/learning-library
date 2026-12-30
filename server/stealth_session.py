@@ -14,13 +14,14 @@ import inspect
 import os
 import threading
 
+from .net_guard import validate_proxy_url, validate_url
 from .page_content import PageDocument
 
 
 class StealthSession:
     def __init__(self, timeout: float, proxy: str = ""):
         self.timeout = timeout
-        self.proxy = proxy
+        self.proxy = validate_proxy_url(proxy) if proxy else ""
         self._lock = threading.Lock()
         self.broken = False  # set after an environment failure so we stop retrying
 
@@ -51,16 +52,19 @@ class StealthSession:
         return {key: value for key, value in wanted.items() if key in params}
 
     def fetch(self, url: str) -> tuple[int, PageDocument]:
-        """Return ``(status, document)``. Raises on environment or navigation failure."""
+        """Return ``(status, document)``. Raises on environment, SSRF, or navigation failure."""
+        clean_url, _ = validate_url(url)
         from scrapling.fetchers import StealthyFetcher  # imported lazily: optional dependency
 
         with self._lock:  # one headless browser at a time keeps memory and CPU predictable
-            page = StealthyFetcher.fetch(url, **self._options(StealthyFetcher.fetch))
+            page = StealthyFetcher.fetch(clean_url, **self._options(StealthyFetcher.fetch))
         status = int(getattr(page, "status", 200) or 200)
         body = getattr(page, "body", None)
         if isinstance(body, str):
             body = body.encode("utf-8")
         if not body:
             body = str(getattr(page, "html_content", "") or "").encode("utf-8")
-        final_url = str(getattr(page, "url", "") or url)
+        final_url = str(getattr(page, "url", "") or clean_url)
+        if final_url.startswith(("http://", "https://")):
+            validate_url(final_url)
         return status, PageDocument(body, final_url, None)

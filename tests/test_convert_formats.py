@@ -17,7 +17,7 @@ class ConvertFormatsTests(unittest.TestCase):
         payload = convert_formats.formats_payload()
         self.assertEqual(payload, {
             "enabled": True,
-            "sources": ["docx", "pdf", "epub", "md", "markdown", "html", "htm", "drawio"],
+            "sources": ["docx", "pdf", "epub", "md", "markdown", "txt", "html", "htm", "drawio", "zip"],
             "ingestTargets": ["html", "md"],
             "downloadTargets": ["pdf", "docx", "epub", "txt", "html", "md"],
         })
@@ -103,7 +103,7 @@ class ConvertFormatsTests(unittest.TestCase):
         self.assertNotIn("html", convert_formats.conversion_targets_for("html"))
 
     def test_unknown_extension_never_raises(self):
-        self.assertEqual(convert_formats.capabilities("txt"), {"ext": "txt", "enabled": True, "targets": []})
+        self.assertEqual(convert_formats.capabilities("rtf"), {"ext": "rtf", "enabled": True, "targets": []})
         self.assertEqual(convert_formats.capabilities("hwpx"), {"ext": "hwpx", "enabled": True, "targets": []})
         self.assertEqual(convert_formats.capabilities(None), {"ext": "", "enabled": True, "targets": []})
 

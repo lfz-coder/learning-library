@@ -5,6 +5,7 @@ import type { ContentPage, ImportTask, NoteColor, NoteStyle, SelectionNote } fro
 import type { AnchorStatus, Passage } from './lib/selectionAnchor'
 import {
   captureReaderAnchor,
+  computeScrollRatio,
   getScrollMetrics,
   resolveAnchorScrollTop,
   setScrollTop,
@@ -18,12 +19,20 @@ import { formatBlockquote } from './lib/selectionMarkdown'
 import { useChapterOrder } from './composables/useChapterOrder'
 import { buildTreeRows, chapterIndex, type TocItem } from './lib/chapterTree'
 import { api } from './lib/request'
-import { importLocalFile, isLocalBackend, readLocalContentText, SUPPORTED_LOCAL_IMPORT_ACCEPT } from './lib/backend'
+import {
+  importLocalFile,
+  isLocalBackend,
+  readLocalContentText,
+  SUPPORTED_LOCAL_IMPORT_ACCEPT,
+  SUPPORTED_LOCAL_REUPLOAD_ACCEPT,
+  SUPPORTED_LOCAL_REUPLOAD_EXTENSIONS,
+} from './lib/backend'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App as CapacitorApp } from '@capacitor/app'
 import { StatusBar, Style as StatusBarStyle } from '@capacitor/status-bar'
 import { clearDiagnostics as clearDiagnosticsApi } from './lib/importApi'
 import { catalogUpdate } from './lib/importStatus'
+import { isUploadSource } from './lib/sourceKinds'
 import { chapterUrl, fetchCatalog } from './lib/catalog'
 import { buildDrawioFigureHtml, buildDrawioMarkdownSnippet, fetchDrawioText, type SavedDiagramResult } from './lib/drawioApi'
 import { enqueueSilentDrawioRender } from './lib/drawioSilentRender'
@@ -32,7 +41,7 @@ import DrawioEditorModal from './components/DrawioEditorModal.vue'
 import { purgeChapter as purgeChapterApi } from './lib/sourceStorage'
 import { downloadExport, exportChapterUrl, exportSourceUrl } from './lib/exportDownload'
 import { fetchFormats, importChapterFile, type ImportedChapterResult } from './lib/convertApi'
-import { acceptFromSources, defaultUploadTarget, emptyCapabilities, extFromMime, type ConvertCapabilities } from './lib/convertFormats'
+import { acceptFromSources, defaultUploadTarget, emptyCapabilities, extFromMime, formatSourceHint, type ConvertCapabilities } from './lib/convertFormats'
 import { useExportPopover } from './composables/useExportPopover'
 import { useFileDropConvert } from './composables/useFileDropConvert'
 import { useImportMonitor } from './composables/useImportMonitor'
@@ -41,6 +50,7 @@ import { useSources } from './composables/useSources'
 import { useSelectionNotes, type NoteSaveOptions } from './composables/useSelectionNotes'
 import { useReadingState } from './composables/useReadingState'
 import { useTheme, DARK_THEME_MODES, THEME_BG_COLORS, type ThemeMode } from './composables/useTheme'
+import { THEME_MANIFEST } from './lib/themeManifest'
 import { useBottomSheetDrag } from './composables/useBottomSheetDrag'
 import { playUiSound } from './lib/uiSound'
 import { useConfirm } from './composables/useConfirm'
@@ -73,11 +83,13 @@ import ToastStack from './components/ToastStack.vue'
 import AppIcon from './components/AppIcon.vue'
 import AppActionMenu, { type ActionMenuItem } from './components/AppActionMenu.vue'
 import OutlineList, { type OutlineItem } from './components/OutlineList.vue'
+import HomeShelfView from './components/HomeShelfView.vue'
 
 const ChapterEditor = defineAsyncComponent(() => import('./components/ChapterEditor.vue'))
 const PageNoteEditor = defineAsyncComponent(() => import('./components/PageNoteEditor.vue'))
 
-const { theme, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, soundEnabled, resetAppearance } = useTheme()
+const { theme, materialFamily, textSize, measure, fontFamily, codeFont, lineHeight, codeWrap, objectAnnotate, dictionary, soundEnabled, soundVolume, startupView, resetAppearance } = useTheme()
+const viewMode = ref<'home' | 'reader'>(startupView.value)
 const { confirm } = useConfirm()
 const { showToast } = useToast()
 const { showExportSuccessToast } = useStoragePaths()
@@ -179,18 +191,20 @@ const {
   refreshSources,
 } = useSources()
 
-const { pages, trash: chapterTrash, reading, filtered, selected, localHtml, query, loading, error } = library
+const { pages, trash: chapterTrash, reading, filtered, selected, localHtml, query, loading, catalogError, snapshotError } = library
 const pageNotes = computed(() => noteStore.forPage(selected.value))
 const sourceNotes = computed(() => noteStore.forSource(activeId.value))
 const {
   state: pageState,
   bookmarkedIds,
   reviewIds,
+  progressByPageId,
   error: stateError,
   saving: stateSaving,
   update: updateState,
   retry: retryState,
   loadSourceStates,
+  resetLocalCache: resetReadingStateCache,
 } = useReadingState(selected, activeId)
 
 type CatalogFilter = 'all' | 'bookmarked' | 'review'
@@ -329,6 +343,90 @@ function updateMobileHeaderOnScroll(currentY: number) {
 function onWindowScroll() {
   if (!isMobile()) return
   updateMobileHeaderOnScroll(window.scrollY || document.documentElement.scrollTop || 0)
+  scheduleScrollProgressSync()
+}
+
+const readingScrollProgress = ref(0)
+let scrollProgressRaf = 0
+
+function syncReadingScrollProgress() {
+  scrollProgressRaf = 0
+  if (authoring.value || !selected.value || reading.value || loading.value) {
+    readingScrollProgress.value = 0
+    return
+  }
+  const ratio = computeScrollRatio(centerStage.value)
+  readingScrollProgress.value = Math.round(ratio * 1000) / 10
+}
+
+function scheduleScrollProgressSync() {
+  if (scrollProgressRaf) return
+  scrollProgressRaf = window.requestAnimationFrame(syncReadingScrollProgress)
+}
+
+function handleQuickSetProgress(value: number) {
+  if (!selected.value) return
+  updateState({ progress: value })
+  playUiSound(value >= 100 ? 'chime' : 'snap')
+  showToast(`学习进度已更新为 ${value}%`, 'info')
+}
+
+function openCompanionPlan() {
+  rightOpen.value = true
+  companionTab.value = 'note'
+}
+
+async function handleMarkDone() {
+  if (!selected.value) return
+  const currentPlan = Array.isArray(pageState.value?.plan) ? pageState.value.plan : []
+  if (currentPlan.length > 0) {
+    const undoneCount = currentPlan.filter(item => !item.done).length
+    if (undoneCount > 0) {
+      const ok = await confirm({
+        title: '将全部学习计划标记为完成？',
+        message: `当前章节还有 ${undoneCount} / ${currentPlan.length} 项学习计划未完成。确认后将全部标记为已完成，本章进度达成 100%。`,
+        confirmText: '全部标记完成',
+      })
+      if (!ok) return
+      const nowIso = new Date().toISOString()
+      const nextPlan = currentPlan.map(item => ({
+        ...item,
+        done: true,
+        completedAt: item.completedAt || nowIso,
+      }))
+      updateState({ plan: nextPlan })
+      playUiSound('chime')
+      showToast(`已完成全部 ${currentPlan.length} 项学习计划（100%）`, 'success')
+      return
+    }
+    const ok = await confirm({
+      title: '取消「已完成学习」标记？',
+      message: `当前章节的全部 ${currentPlan.length} 项学习计划均已完成。是否将所有计划项重置为未完成？`,
+      confirmText: '重置为未完成',
+      danger: true,
+    })
+    if (!ok) return
+    const nextPlan = currentPlan.map(item => ({
+      ...item,
+      done: false,
+      completedAt: null,
+    }))
+    updateState({ plan: nextPlan })
+    playUiSound('tap')
+    showToast('已重置本章学习计划进度', 'info')
+    return
+  }
+
+  const currentProgress = pageState.value?.progress ?? 0
+  if (currentProgress >= 100) {
+    updateState({ progress: 0 })
+    playUiSound('tap')
+    showToast('已取消完成学习标记', 'info')
+    return
+  }
+  updateState({ progress: 100 })
+  playUiSound('chime')
+  showToast('已标记为完成学习', 'success')
 }
 
 const {
@@ -471,36 +569,27 @@ const THEME_PALETTE_ITEMS: Array<{
   accent: string
   border: string
   keywords: string[]
-}> = [
-  { value: 'koma-paper', label: '治愈轻漫', tagline: '暖奶油纸本风', bg: '#faf5ec', accent: '#8fa98e', border: '#3a322c', keywords: ['koma', 'comic', '漫画', '治愈', '轻漫', '纸本', '奶油'] },
-  { value: 'koma-sky', label: '清透轻漫', tagline: '晴空都市轻漫风', bg: '#eef4fc', accent: '#7aa7e0', border: '#526a93', keywords: ['koma', 'comic', '漫画', '清透', '都市', '晴空', '雾蓝'] },
-  { value: 'koma-grid', label: '漫格杂志', tagline: '现代漫格杂志风', bg: '#f6f5f1', accent: '#f4a27e', border: '#26262a', keywords: ['koma', 'comic', '漫画', '漫格', '杂志', '珊瑚'] },
-  { value: 'koma-night', label: '轻漫午夜', tagline: '护眼暖墨暗色', bg: '#1c1917', accent: '#92b491', border: '#6b6057', keywords: ['koma', 'comic', '漫画', '午夜轻漫', '轻漫午夜', '暗色', '夜间', 'dark'] },
-  { value: 'plush-cream', label: '云朵奶绒', tagline: '蓬松暖绒亮色', bg: '#fbf6f0', accent: '#c97b5d', border: '#d4c1b3', keywords: ['plush', '毛绒', '软糯', '云朵', '奶绒', '暖色'] },
-  { value: 'plush-cocoa', label: '可可绒毯', tagline: '暖褐绒面暗色', bg: '#221b18', accent: '#e09e7d', border: '#5a4941', keywords: ['plush', '毛绒', '软糯', '可可', '绒毯', '暗色', '夜间', 'dark'] },
-  { value: 'cartoon-peach', label: '蜜桃涂鸦', tagline: '马卡龙绘本亮色', bg: '#fff8f3', accent: '#e56b6f', border: '#d47b78', keywords: ['cartoon', '卡通', '明快', '蜜桃', '涂鸦', '绘本'] },
-  { value: 'cartoon-starlight', label: '星夜绘本', tagline: '星空插画暗色', bg: '#1b1e34', accent: '#f4b860', border: '#6873b0', keywords: ['cartoon', '卡通', '明快', '星夜', '绘本', '暗色', '夜间', 'dark'] },
-  { value: 'glass-glacier', label: '冰川晶透', tagline: '清透镜面亮色', bg: '#eef5fc', accent: '#2563eb', border: '#8cb4e8', keywords: ['glass', '透明', '玻璃', '冰川', '晶透', '亮色'] },
-  { value: 'glass-obsidian', label: '黑曜晶透', tagline: '曜石流光暗色', bg: '#0f141e', accent: '#60a5fa', border: '#384c6b', keywords: ['glass', '透明', '玻璃', '黑曜', '晶透', '暗色', '夜间', 'dark'] },
-  { value: 'frosted-mist', label: '晨雾磨砂', tagline: '轻雾毛玻璃亮色', bg: '#eef2f6', accent: '#3d6b99', border: '#b8c6d6', keywords: ['frosted', '磨砂', '毛玻璃', '晨雾', '亮色'] },
-  { value: 'frosted-dusk', label: '暮雾磨砂', tagline: '夜雾毛玻璃暗色', bg: '#181c24', accent: '#8cb4e8', border: '#465268', keywords: ['frosted', '磨砂', '毛玻璃', '暮雾', '暗色', '夜间', 'dark'] },
-  { value: 'light', label: '浅色', tagline: '纯净素白', bg: '#ffffff', accent: '#2a6049', border: '#dde2de', keywords: ['light', '浅色', '白', '日间'] },
-  { value: 'eink', label: '墨水屏', tagline: '纸感灰白', bg: '#f4f4f1', accent: '#323230', border: '#d4d4ce', keywords: ['eink', '墨水屏', 'kindle', '灰白'] },
-  { value: 'paper', label: '护眼', tagline: '宣纸米白', bg: '#faf8f3', accent: '#2f5d46', border: '#dfd9cc', keywords: ['paper', '护眼', '宣纸', '米白'] },
-  { value: 'mist', label: '雾蓝', tagline: '清爽灰蓝', bg: '#eef3f7', accent: '#2c5b84', border: '#cfdbe6', keywords: ['mist', '雾蓝', '蓝'] },
-  { value: 'sage', label: '青瓷', tagline: '竹影淡绿', bg: '#eef4ee', accent: '#235c46', border: '#cddccf', keywords: ['sage', '青瓷', '绿'] },
-  { value: 'rose', label: '樱笺', tagline: '暖粉宣纸', bg: '#faf2f3', accent: '#8f4354', border: '#e4d2d6', keywords: ['rose', '樱笺', '粉'] },
-  { value: 'sepia', label: '羊皮', tagline: '复古书页', bg: '#f4ead8', accent: '#8a4b2a', border: '#dfcfb4', keywords: ['sepia', '羊皮', '复古', '暖黄'] },
-  { value: 'forest', label: '松烟', tagline: '墨绿夜色', bg: '#121f1a', accent: '#68b995', border: '#243830', keywords: ['forest', '松烟', '暗色', '夜间', 'dark'] },
-  { value: 'dark', label: '深色', tagline: '墨林深绿', bg: '#161b18', accent: '#6eb792', border: '#2d3a33', keywords: ['dark', '深色', '暗色', '夜间', '黑'] },
-  { value: 'mocha', label: '暮褐', tagline: '暖咖复古', bg: '#1d1815', accent: '#d49862', border: '#342b25', keywords: ['mocha', '暮褐', '暗色', '咖啡', 'dark'] },
-  { value: 'midnight', label: '午夜', tagline: '深海靛蓝', bg: '#121822', accent: '#7aa7f7', border: '#273449', keywords: ['midnight', '午夜', '暗色', '蓝', 'dark'] },
-  { value: 'dusk', label: '暗紫', tagline: '静谧紫灰', bg: '#181622', accent: '#b39ddb', border: '#2e2a40', keywords: ['dusk', '暗紫', '暗色', '紫', 'dark'] },
-]
+}> = THEME_MANIFEST.map(desc => ({
+  value: desc.id,
+  label: desc.label,
+  tagline: desc.tagline,
+  bg: desc.bg,
+  accent: desc.accent,
+  border: desc.border,
+  keywords: desc.keywords,
+}))
 
 const paletteCommands = computed<PaletteCommand[]>(() => {
-  const canEditChapter = !!selected.value && !loading.value && !reading.value && !error.value
+  const canEditChapter = !!selected.value && !loading.value && !reading.value && !catalogError.value
   const actions: PaletteCommand[] = [
+    {
+      id: 'go-home',
+      label: viewMode.value === 'home' ? '进入当前阅读页' : '返回书房首页',
+      description: viewMode.value === 'home' ? '回到上次打开的阅读工作台' : '切换回书房总览，按书架与类型挑选资料',
+      icon: viewMode.value === 'home' ? 'book-open' : 'home',
+      keywords: ['home', 'shelf', 'bookshelf', '书房', '首页', '书架'],
+      category: 'action',
+    },
     {
       id: 'new-chapter',
       label: '新建章节',
@@ -812,6 +901,8 @@ async function onChapterSaved(id: string) {
   } else {
     await library.load(activeId.value, id)
   }
+  await nextTick()
+  readerRef.value?.setHtmlViewMode('annotated')
   playUiSound('chime')
 }
 
@@ -964,6 +1055,12 @@ async function onHistoryRestored(payload: { pageId: string; title: string; revis
   editorInitialAnchor.value = null
   exportPopover.invalidateFrameworks(activeId.value)
   await library.reloadCurrent(activeId.value, payload.pageId)
+  await nextTick()
+  readerRef.value?.setHtmlViewMode('annotated')
+}
+
+function onHistoryChanged(payload: { pageId: string; historyCount: number }) {
+  library.updatePageHistoryCount(payload.pageId, payload.historyCount)
 }
 
 async function handleReorderChapter(payload: { pageId: string; parentId: string | null; siblingIds: string[] }) {
@@ -1127,6 +1224,21 @@ async function choosePage(page: ContentPage) {
   if (changed) playUiSound('page')
 }
 
+async function goHome() {
+  if (viewMode.value === 'home') return
+  if (authoring.value && !(await guardDirty())) return
+  flushReadingPosition()
+  authoring.value = null
+  editorDirty.value = false
+  editorInitialAnchor.value = null
+  noteExpanded.value = false
+  viewMode.value = 'home'
+}
+
+function continueReadingFromHome() {
+  viewMode.value = 'reader'
+}
+
 async function switchSource(id: string, preferredPageId?: string): Promise<boolean> {
   if (id === activeId.value) {
     managerRef.value?.close()
@@ -1152,10 +1264,12 @@ async function switchSource(id: string, preferredPageId?: string): Promise<boole
       editorDirty.value = false
       editorInitialAnchor.value = null
     }
+    viewMode.value = 'reader'
     return true
   }
   if (!(await guardDirty())) return false
   flushReadingPosition()
+  viewMode.value = 'reader'
   authoring.value = null
   editorInitialAnchor.value = null
   noteExpanded.value = false
@@ -1175,6 +1289,10 @@ function handlePaletteRunCommand(commandId: string) {
       break
     case 'edit-chapter':
       openEditChapter()
+      break
+    case 'go-home':
+      if (viewMode.value === 'home') continueReadingFromHome()
+      else void goHome()
       break
     case 'toggle-focus':
       focusReading.value = !focusReading.value
@@ -1244,7 +1362,18 @@ async function handlePaletteHit(payload: { hit: SearchHit; query: string }) {
       if (videoTs !== null) {
         dispatchVideoSeek(videoTs, 0)
       } else {
-        readerRef.value?.highlightSearchTerm(hitQuery, hit.snippet)
+        readerRef.value?.setHtmlViewMode('annotated')
+        if (readerRef.value?.getSnapshotEl()) {
+          readerRef.value.highlightSearchTerm(hitQuery, hit.snippet)
+        } else {
+          pendingJumpSearch.value = {
+            sourceId: hit.sourceId,
+            pageId: hit.pageId,
+            query: hitQuery,
+            snippet: hit.snippet,
+            videoTimestamp: null,
+          }
+        }
       }
       return
     }
@@ -1342,7 +1471,17 @@ async function handleReviewJumpVocab(payload: {
     !authoring.value &&
     !reading.value
   if (sameChapter) {
-    readerRef.value?.highlightSearchTerm(payload.word, payload.contextSnippet)
+    readerRef.value?.setHtmlViewMode('annotated')
+    if (readerRef.value?.getSnapshotEl()) {
+      readerRef.value.highlightSearchTerm(payload.word, payload.contextSnippet)
+    } else {
+      pendingJumpSearch.value = {
+        sourceId: payload.sourceId,
+        pageId: payload.pageId,
+        query: payload.word,
+        snippet: payload.contextSnippet,
+      }
+    }
     return
   }
   pendingJumpSearch.value = {
@@ -1417,6 +1556,18 @@ function handleSnapshotReady(pageId: string, snapshotEl: HTMLElement) {
           handleOpenNote(found, true, false)
         }, 80)
       }
+    } else if (pendingJumpNote.value && pendingJumpNote.value.note.pageId === pageId) {
+      const { note: target, edit } = pendingJumpNote.value
+      pendingJumpNote.value = null
+      window.setTimeout(() => {
+        const ok = readerRef.value?.scrollToNote(target)
+        if (ok === false) {
+          showToast('原句已变更，可点击「重新划选」重新定位', 'info')
+        }
+        if (edit || target.content.trim()) {
+          handleOpenNote(target, false, edit)
+        }
+      }, 60)
     }
     return
   }
@@ -1442,6 +1593,7 @@ function handleSnapshotReady(pageId: string, snapshotEl: HTMLElement) {
     if (editorReturn.anchor.scrollRatio > 0.01) {
       saveReadingPosition(activeId.value, pageId, editorReturn.anchor)
     }
+    scheduleScrollProgressSync()
     return
   }
 
@@ -1454,11 +1606,13 @@ function handleSnapshotReady(pageId: string, snapshotEl: HTMLElement) {
       () => resolveAnchorScrollTop(snapshotEl, centerStage.value, savedPos, 20),
       1500,
     )
+    scheduleScrollProgressSync()
     return
   }
 
   // Default: start at top of new chapter
   setScrollTop(centerStage.value, 0)
+  scheduleScrollProgressSync()
 }
 
 async function exportCurrentChapter(framework?: string, forceBrowser?: boolean) {
@@ -1511,18 +1665,21 @@ const convertEnabled = computed(() => !!convertCapabilities.value?.enabled)
 const showExportEntry = computed(() => !!activeId.value || convertEnabled.value)
 const convertSources = computed(() => convertCapabilities.value?.sources ?? [])
 const uploadInput = ref<HTMLInputElement>()
+const reuploadInput = ref<HTMLInputElement>()
 const uploadAccept = computed(() => acceptFromSources(convertSources.value))
+const reuploadAccept = computed(() => (localMode ? SUPPORTED_LOCAL_REUPLOAD_ACCEPT : uploadAccept.value))
 const chapterImportInput = ref<HTMLInputElement>()
 const importingChapters = ref(false)
 const chapterImportStatus = ref('')
+const DEFAULT_DESKTOP_CHAPTER_SOURCES = ['docx', 'pdf', 'epub', 'md', 'markdown', 'txt', 'html', 'htm', 'drawio']
+const desktopChapterSources = computed(() => {
+  const filtered = convertSources.value.filter(ext => ext !== 'zip')
+  return filtered.length ? filtered : DEFAULT_DESKTOP_CHAPTER_SOURCES
+})
 const chapterImportAccept = computed(() =>
   localMode
-    ? '.md,.markdown,.txt,.epub,.docx,.pdf,.drawio,.mp4,.webm,.m4v'
-    : acceptFromSources(
-        convertSources.value.length
-          ? convertSources.value
-          : ['docx', 'pdf', 'epub', 'hwpx', 'md', 'markdown', 'html', 'htm', 'drawio'],
-      ),
+    ? SUPPORTED_LOCAL_REUPLOAD_ACCEPT
+    : acceptFromSources(desktopChapterSources.value),
 )
 
 const chapterAddMenuItems = computed<ActionMenuItem[]>(() => [
@@ -1538,8 +1695,8 @@ const chapterAddMenuItems = computed<ActionMenuItem[]>(() => [
     id: 'import-local-chapter',
     label: importingChapters.value ? (chapterImportStatus.value || '正在导入文档…') : '导入本地文档/视频为章节',
     description: localMode
-      ? '支持 MD / TXT / EPUB / DOCX / PDF / draw.io / MP4 / WEBM，可多选'
-      : '支持 PDF / DOCX / EPUB / MD / HTML / draw.io 等，可多选',
+      ? `支持 ${formatSourceHint([...SUPPORTED_LOCAL_REUPLOAD_EXTENSIONS])}，可多选`
+      : `支持 ${formatSourceHint(desktopChapterSources.value)}，可多选`,
     icon: 'upload',
     disabled: importingChapters.value,
     onSelect: () => { void triggerChapterImport() },
@@ -1583,8 +1740,12 @@ async function onChapterFilesPicked(event: Event) {
         await library.load(targetSourceId, imported[0].pageId)
         centerStage.value?.scrollTo({ top: 0, behavior: 'auto' })
       }
+      const chapterWarnings = imported.flatMap(item => item.warnings ?? []).filter(Boolean)
       if (errors.length) {
         showToast(`已导入 ${imported.length} 篇章节，${errors.length} 篇失败（${errors[0]}）`, 'error')
+      } else if (chapterWarnings.length) {
+        showToast(`已导入 ${imported.length} 篇章节（${chapterWarnings[0]}）`, 'info')
+        playUiSound('chime')
       } else {
         showToast(`已导入 ${imported.length} 篇章节`, 'success')
         playUiSound('chime')
@@ -1600,7 +1761,15 @@ async function onChapterFilesPicked(event: Event) {
 
 async function onUploaded(sourceId: string) {
   await refreshSources()
-  if (sourceId) activeId.value = sourceId
+  if (sourceId) {
+    const sameActive = activeId.value === sourceId
+    activeId.value = sourceId
+    const latest = tasks.value.find(t => t.sourceId === sourceId)
+    if (sameActive && latest?.status === 'succeeded') {
+      exportPopover.invalidateFrameworks(sourceId)
+      await library.load(sourceId, selected.value?.id)
+    }
+  }
   showToast('已上传文件，正在生成章节…', 'success')
   playUiSound('chime')
 }
@@ -1614,7 +1783,44 @@ async function onUploadPicked(event: Event) {
     const created = await uploadFiles(files, defaultUploadTarget)
     if (created[0]?.sourceId) await onUploaded(created[0].sourceId)
   } catch (e) {
+    const partial = (e as { succeededTasks?: ImportTask[] } | null)?.succeededTasks
+    if (partial?.length) {
+      await refreshSources().catch(() => {})
+      if (partial[0]?.sourceId) activeId.value = partial[0].sourceId
+    }
     showToast(e instanceof Error ? e.message : '上传文件失败', 'error')
+  }
+}
+
+async function onReuploadPicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const targetId = activeId.value
+  if (!file || !targetId) return
+  try {
+    if (localMode) {
+      const summary = await importLocalFile(file, { replaceSourceId: targetId })
+      await refreshSources()
+      await library.load(targetId, summary.firstPageId ?? selected.value?.id)
+      showToast(`已原地更新「${summary.sourceName}」（原笔记与进度已保留）`, 'success')
+      playUiSound('chime')
+      return
+    }
+    const created = await uploadFiles([file], defaultUploadTarget, { replaceSourceId: targetId })
+    if (created[0]?.sourceId) {
+      await refreshSources()
+      if (created[0].status === 'succeeded') {
+        exportPopover.invalidateFrameworks(targetId)
+        await library.load(targetId, selected.value?.id)
+        showToast('已完成原地更新，原笔记与阅读进度已保留', 'success')
+      } else {
+        showToast('已提交原地更新，正在保留笔记与进度并刷新章节…', 'info')
+      }
+      playUiSound('chime')
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '重新上传文件失败', 'error')
   }
 }
 
@@ -1692,7 +1898,16 @@ function onDrop(event: DragEvent) {
     return
   }
   event.preventDefault()
-  fileDrop.dropFiles(Array.from(event.dataTransfer?.files ?? []), event.clientX, event.clientY)
+  const items = Array.from(event.dataTransfer?.items ?? [])
+  const hasDirectory = items.some(item => {
+    const withEntry = item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }
+    try {
+      return Boolean(withEntry.webkitGetAsEntry?.()?.isDirectory)
+    } catch {
+      return false
+    }
+  })
+  fileDrop.dropFiles(Array.from(event.dataTransfer?.files ?? []), event.clientX, event.clientY, { hasDirectory })
 }
 
 function onGlobalShortcut(event: KeyboardEvent) {
@@ -1764,6 +1979,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   flushReadingPosition()
   cancelScrollStabilize?.()
+  if (scrollProgressRaf) {
+    window.cancelAnimationFrame(scrollProgressRaf)
+    scrollProgressRaf = 0
+  }
   detachDropListeners()
   window.removeEventListener('keydown', onGlobalShortcut)
   window.removeEventListener('beforeunload', onPageHideOrUnload)
@@ -1772,6 +1991,7 @@ onBeforeUnmount(() => {
 })
 
 async function onBackupRestored() {
+  resetReadingStateCache()
   reloadOrder()
   exportPopover.invalidateFrameworks()
   await refreshSources()
@@ -1809,7 +2029,12 @@ function handleOpenNote(note: SelectionNote, scrollToArticle = false, forceEdit 
     companionTab.value = 'annotations'
   }
   if (scrollToArticle) {
+    readerRef.value?.setHtmlViewMode('annotated')
     void nextTick(() => {
+      if (!readerRef.value?.getSnapshotEl()) {
+        pendingJumpNote.value = { note, edit: forceEdit }
+        return
+      }
       const ok = readerRef.value?.scrollToNote(note)
       if (ok === false) {
         showToast('原句已变更，可点击「重新划选」重新定位', 'info')
@@ -1859,7 +2084,12 @@ async function handleSelectCompanionNote(note: SelectionNote, forceEdit = false)
 }
 
 function handleLocateNote(note: SelectionNote) {
+  readerRef.value?.setHtmlViewMode('annotated')
   void nextTick(() => {
+    if (!readerRef.value?.getSnapshotEl()) {
+      pendingJumpNote.value = { note, edit: false }
+      return
+    }
     const ok = readerRef.value?.scrollToNote(note)
     if (ok === false) {
       showToast('原句已变更，可点击「重新划选」重新定位', 'info')
@@ -2008,7 +2238,10 @@ async function removeSelection(id: string) {
 function jumpHeading(id: string) {
   activeHeadingId.value = id
   if (isMobile()) rightOpen.value = false
-  readerRef.value?.scrollToHeading(id)
+  readerRef.value?.setHtmlViewMode('annotated')
+  void nextTick(() => {
+    readerRef.value?.scrollToHeading(id)
+  })
 }
 
 function jumpEditorOutline(item: OutlineItem) {
@@ -2040,6 +2273,7 @@ function onCenterScroll() {
     return
   }
   scheduleReadingPositionSave()
+  scheduleScrollProgressSync()
   if (!tocItems.value.length) return
   let current = tocItems.value[0].id
   for (const item of tocItems.value) {
@@ -2187,6 +2421,7 @@ watch(activeId, id => {
 watch(selected, page => {
   mobileHeaderHidden.value = false
   lastMobileScrollY = 0
+  readingScrollProgress.value = 0
   annotationDraft.value = null
   annotationKindPinned.value = false
   if (annotationScope.value === 'page') {
@@ -2201,6 +2436,18 @@ watch(selected, page => {
   anchorStatuses.value = {}
   reanchoringNote.value = null
   void noteStore.loadRemote(page)
+})
+watch([selected, pendingJumpSearch, pendingJumpNoteId, pendingJumpNote, authoring], ([page, pSearch, pNoteId, pNote, isAuthoring]) => {
+  if (!page || isAuthoring) return
+  const needsAnnotated =
+    (pSearch && pSearch.sourceId === activeId.value && pSearch.pageId === page.id && pSearch.videoTimestamp == null) ||
+    (pNoteId && pNoteId.sourceId === activeId.value && pNoteId.pageId === page.id) ||
+    (pNote && pNote.note.pageId === page.id)
+  if (needsAnnotated) {
+    void nextTick(() => {
+      readerRef.value?.setHtmlViewMode('annotated')
+    })
+  }
 })
 watch([reading, localHtml, pageNotes, authoring], ([isReading, , , isAuthoring]) => {
   if (isReading || isAuthoring) return
@@ -2234,17 +2481,32 @@ watch([reading, localHtml, pageNotes, authoring], ([isReading, , , isAuthoring])
 })
 watch(tasks, (next, previous) => {
   const previousById = new Map(previous.map(task => [task.id, task]))
+  let shouldRefreshRolledBackSources = false
   for (const task of next) {
-    if (task.status === 'waiting_login' && previousById.get(task.id)?.status !== 'waiting_login') {
+    const prevStatus = previousById.get(task.id)?.status
+    if (task.status === 'waiting_login' && prevStatus !== 'waiting_login') {
       const name = configuredSources.value.find(s => s.id === task.sourceId)?.name
       showToast((name ? name + ' · ' : '') + task.message, 'info')
     }
+    if (task.status === 'failed' && prevStatus !== 'failed') {
+      const matchedSource = configuredSources.value.find(s => s.id === task.sourceId)
+      if (isUploadSource(matchedSource, { localMode: isLocalBackend() }) || task.sourceId === activeId.value) {
+        shouldRefreshRolledBackSources = true
+      }
+    }
+  }
+  if (shouldRefreshRolledBackSources) {
+    void refreshSources().catch(() => {})
   }
   const currentActive = currentTask.value
   if (!currentActive) return
   const prevActive = previousById.get(currentActive.id)
   const update = catalogUpdate(currentActive, prevActive)
-  if (update === 'reload' && (prevActive || (!loading.value && !selected.value))) {
+  const isNewSucceededForActive =
+    !prevActive &&
+    currentActive.status === 'succeeded' &&
+    currentActive.sourceId === activeId.value
+  if (update === 'reload' && (prevActive || isNewSucceededForActive || (!loading.value && !selected.value))) {
     exportPopover.invalidateFrameworks(activeId.value)
     void library.load(activeId.value, selected.value?.id)
   } else if (update === 'refresh' && !activeSource.value?.imported) {
@@ -2257,6 +2519,7 @@ watch(tasks, (next, previous) => {
   <div
     class="reading-app"
     :data-theme="theme"
+    :data-material="materialFamily"
     :data-size="textSize"
     :data-measure="measure"
     :data-font="fontFamily"
@@ -2278,9 +2541,12 @@ watch(tasks, (next, previous) => {
       v-model:object-annotate="objectAnnotate"
       v-model:dictionary="dictionary"
       v-model:sound-enabled="soundEnabled"
+      v-model:sound-volume="soundVolume"
+      v-model:startup-view="startupView"
+      :view-mode="viewMode"
       :source-name="activeSource?.name || ''"
       :chapter-title="selected?.title || ''"
-      :can-edit="!!selected && !loading && !reading && !error"
+      :can-edit="!!selected && !loading && !reading && !catalogError"
       :editing="!!authoring"
       :left-open="leftOpen"
       :right-open="rightOpen"
@@ -2288,6 +2554,8 @@ watch(tasks, (next, previous) => {
       :show-export="showExportEntry"
       :export-controller="exportPopover"
       :mobile-hidden="mobileHeaderHidden"
+      @go-home="goHome"
+      @continue-reading="continueReadingFromHome"
       @toggle-left="leftOpen = !leftOpen"
       @toggle-right="rightOpen = !rightOpen"
       @open-palette="paletteOpen = true"
@@ -2298,7 +2566,23 @@ watch(tasks, (next, previous) => {
       @settings-open-change="settingsSheetOpen = $event"
     />
 
-    <div class="workbench" :class="{ 'left-open': leftOpen, 'right-open': rightOpen }">
+    <HomeShelfView
+      v-if="viewMode === 'home'"
+      :sources="configuredSources"
+      :groups="sourceGroups"
+      :active-source="activeSource"
+      :current-chapter-title="selected?.title || ''"
+      :current-progress="pageState?.progress ?? 0"
+      :review-due-count="reviewDueCount"
+      :is-busy="isBusy"
+      @open-source="switchSource"
+      @continue-reading="continueReadingFromHome"
+      @open-review="openReviewCenter('today')"
+      @open-manager="openManager('sources')"
+      @toggle-pin="togglePinSource"
+    />
+
+    <div v-else class="workbench" :class="{ 'left-open': leftOpen, 'right-open': rightOpen }">
       <div
         class="drawer-backdrop"
         :class="{ active: leftOpen || rightOpen }"
@@ -2438,10 +2722,11 @@ watch(tasks, (next, previous) => {
               :filter-mode="catalogFilter"
               :bookmarked-ids="bookmarkedIds"
               :review-ids="reviewIds"
+              :progress-map="progressByPageId"
               :pages="catalogPages"
               :selected="selected"
               :loading="loading"
-              :error="error"
+              :error="catalogError"
               @select="choosePage"
               @add-child="openCreateChapter"
               @edit="openEditChapter"
@@ -2515,7 +2800,7 @@ watch(tasks, (next, previous) => {
                 <AppIcon name="upload" :size="16" />
                 <span>{{ importingZip ? '正在解析导入…' : '导入本地文档 / 视频 / 知识包' }}</span>
               </button>
-              <p class="mobile-welcome-hint">支持 .md / .txt / .epub / .docx / .pdf / .drawio / .mp4 / .webm 与离线知识包 (.zip)。</p>
+              <p class="mobile-welcome-hint">支持 .md / .txt / .html / .epub / .docx / .pdf / .drawio / .mp4 / .webm / .m4v 与离线知识包 (.zip)。</p>
             </section>
           </div>
           <div v-else :key="'read-' + activeId + '/' + selected?.id">
@@ -2529,9 +2814,12 @@ watch(tasks, (next, previous) => {
               :page="selected"
               :pages="pages"
               :html="localHtml"
+              :snapshot-error="snapshotError"
               :loading="loading"
               :reading="reading"
               :progress="pageState?.progress || 0"
+              :scroll-progress="readingScrollProgress"
+              :plan="pageState?.plan"
               :bookmarked="!!pageState?.bookmarked"
               :review-flag="!!pageState?.review_flag"
               :notes="pageNotes"
@@ -2564,11 +2852,14 @@ watch(tasks, (next, previous) => {
               @toggle-bookmark="toggleBookmark"
               @toggle-review="toggleReviewFlag"
               @open-history="openChapterHistory"
-              @mark-done="updateState({ progress: 100 }); playUiSound('chime'); showToast('已标记为完成学习', 'success')"
+              @mark-done="handleMarkDone"
+              @set-progress="handleQuickSetProgress"
+              @open-plan="openCompanionPlan"
               @new-chapter="openCreateChapter()"
+              @retry-snapshot="library.retrySnapshot()"
               @import-chapter="triggerChapterImport()"
               @start-import="activeId && runImport(activeId)"
-              @reupload="uploadInput?.click()"
+              @reupload="reuploadInput?.click()"
               @retry-import="retryTask"
               @cancel-import="cancelImport(activeId)"
               @confirm-login="confirmImportLogin($event)"
@@ -2669,6 +2960,7 @@ watch(tasks, (next, previous) => {
       :source-id="activeId"
       :page="selected"
       @restored="onHistoryRestored"
+      @history-changed="onHistoryChanged"
     />
 
     <ReviewCenterDialog
@@ -2734,6 +3026,18 @@ watch(tasks, (next, previous) => {
       aria-hidden="true"
       tabindex="-1"
       @change="onUploadPicked"
+    />
+
+    <input
+      v-if="convertEnabled || localMode"
+      ref="reuploadInput"
+      type="file"
+      :accept="reuploadAccept"
+      style="display: none"
+      aria-label="重新上传文件替换当前资料源"
+      aria-hidden="true"
+      tabindex="-1"
+      @change="onReuploadPicked"
     />
 
     <input

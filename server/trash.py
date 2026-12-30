@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,12 @@ from .import_queue import ImportConflict
 logger = logging.getLogger(__name__)
 
 TRASH_RETENTION_DAYS = max(1, int(os.environ.get("LEARNING_TRASH_RETENTION_DAYS", "30")))
+_SAFE_ID_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+_WIN_RESERVED_ID_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 
 
 def get_retention_days() -> int:
@@ -31,10 +38,13 @@ def validate_safe_id(value: str, label: str = "ID") -> str:
         not isinstance(value, str)
         or not value
         or value in (".", "..", "_media")
-        or "/" in value
-        or "\\" in value
-        or "\x00" in value
+        or _SAFE_ID_FORBIDDEN_RE.search(value)
+        or not value.rstrip(" .")
+        or len(value.encode("utf-8")) > 200
     ):
+        raise ValueError(f"无效的{label}")
+    base = value.rstrip(" .").split(".", 1)[0].upper()
+    if base in _WIN_RESERVED_ID_NAMES:
         raise ValueError(f"无效的{label}")
     return value
 

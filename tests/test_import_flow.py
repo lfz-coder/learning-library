@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import threading
 import time
@@ -47,6 +48,9 @@ class Pages(SimpleHTTPRequestHandler):
 
 class ImportFlowTests(unittest.TestCase):
     def setUp(self):
+        env_patch = patch.dict(os.environ, {"LEARNING_ALLOW_PRIVATE_FETCH": "1"})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -250,7 +254,9 @@ class ImportFlowTests(unittest.TestCase):
         self.addCleanup(cdn.shutdown)
         host = f"127.0.0.1:{cdn.server_port}"
         (self.site / "a.html").write_text(f'<main><img src="http://{host}/figure.svg"></main>')
-        old = self.crawl("cdn")["pages"][0]
+        restricted = GenericHtmlAdapter()
+        restricted.allow_cross_origin_images = False
+        old = Crawler(self.source, self.output, ImportProgress("cdn-restricted", source_id="book"), threading.Event(), self.store).run(restricted)["pages"][0]
         target = self.output / "book" / old["local_path"]
         self.assertIn(host, target.read_text())
         adapter = GenericHtmlAdapter()

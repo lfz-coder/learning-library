@@ -1,0 +1,963 @@
+/* ============================================================================
+   Material Skin: FROSTED (磨砂毛玻璃 · Apple 雾面亚克力 · 晨雾磨砂 / 暮雾磨砂)
+   Pure CSS, zero Canvas, zero JS listeners — driven by `<html data-material="frosted">`.
+   - Distinct from Clear Glass: calm high-diffusion milky matte acrylic (NO glossy diagonal glare!)
+   - Ultra-fine pure-CSS frosted micro-grain texture + soft double-layer matte border
+   - Soft diffused ambient shadows + 60fps-safe blur restricted to primary shell & overlays
+   - Synced article rich-text frames while keeping prose, code, math, images & diagrams 100% sharp
+   ============================================================================ */
+
+/* Theme picker preview tile — silky matte frosted acrylic with double rim */
+.koma-theme-preview.is-style-frosted {
+  position: relative;
+  border-radius: 13px;
+  border-width: 1px;
+  border-color: rgba(148, 166, 186, 0.46);
+  background-color: #e8eef4;
+  background-image:
+    radial-gradient(rgba(30, 45, 64, 0.045) 0.6px, transparent 0.6px),
+    radial-gradient(rgba(255, 255, 255, 0.55) 0.6px, transparent 0.6px),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(214, 224, 236, 0.24) 100%);
+  background-size: 4px 4px, 4px 4px, 100% 100%;
+  background-position: 0 0, 2px 2px, 0 0;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.72),
+    0 5px 14px rgba(30, 44, 62, 0.08);
+}
+
+.koma-theme-card.is-style-frosted.is-dark .koma-theme-preview.is-style-frosted {
+  border-color: rgba(148, 168, 196, 0.24);
+  background-color: #252c38;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.04) 0.6px, transparent 0.6px),
+    radial-gradient(rgba(0, 0, 0, 0.14) 0.6px, transparent 0.6px),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(12, 16, 24, 0.20) 100%);
+  background-size: 4px 4px, 4px 4px, 100% 100%;
+  background-position: 0 0, 2px 2px, 0 0;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.10),
+    0 6px 16px rgba(0, 0, 0, 0.36);
+}
+
+/* ============================================================================
+   Material Tokens — Frosted Light (晨雾磨砂) & Frosted Dark (暮雾磨砂)
+   ============================================================================ */
+
+:root[data-material="frosted"] {
+  --radius-card: 16px;
+  --radius-control: 12px;
+  --radius-sheet: 22px;
+  --frosted-ease: cubic-bezier(0.25, 0.8, 0.25, 1);
+
+  /* Light defaults (frosted-mist · 晨雾磨砂) */
+  --frosted-mist-backdrop:
+    linear-gradient(155deg, rgba(212, 224, 236, 0.52) 0%, rgba(238, 242, 246, 0.32) 48%, rgba(226, 224, 236, 0.46) 100%);
+  --frosted-grain:
+    radial-gradient(rgba(31, 43, 56, 0.032) 0.65px, transparent 0.65px),
+    radial-gradient(rgba(255, 255, 255, 0.44) 0.65px, transparent 0.65px);
+  --frosted-grain-size: 4px 4px, 4px 4px;
+  --frosted-grain-pos: 0 0, 2px 2px;
+
+  --frosted-matte-wash: linear-gradient(180deg, rgba(255, 255, 255, 0.26) 0%, rgba(224, 232, 242, 0.14) 100%);
+  --frosted-matte-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(234, 240, 248, 0.22) 100%);
+
+  --frosted-pane-fill: rgba(246, 248, 251, 0.90);
+  --frosted-shell-fill: rgba(242, 246, 250, 0.82);
+  --frosted-panel-fill: rgba(245, 248, 252, 0.88);
+  --frosted-card-fill: rgba(247, 250, 253, 0.80);
+  --frosted-control-fill: rgba(248, 250, 253, 0.84);
+  --frosted-hover-fill: rgba(255, 255, 255, 0.92);
+  --frosted-active-fill: rgba(61, 107, 153, 0.13);
+  --frosted-pocket-fill: rgba(230, 236, 243, 0.82);
+
+  /* Clean single-layer matte hairline border */
+  --frosted-edge-outer: rgba(132, 150, 170, 0.18);
+  --frosted-edge-inner: rgba(255, 255, 255, 0.48);
+  --frosted-edge-accent: rgba(61, 107, 153, 0.44);
+  --frosted-code-mat: #f5f7fa;
+  --frosted-row-alt: rgba(218, 227, 238, 0.30);
+  --frosted-row-hover: rgba(61, 107, 153, 0.09);
+
+  /* Calm diffused ambient shadows — zero double-border inner rings */
+  --frosted-shadow-lg:
+    0 16px 36px rgba(24, 38, 56, 0.10),
+    0 3px 10px rgba(24, 38, 56, 0.05);
+
+  --frosted-shadow-md:
+    0 6px 18px rgba(24, 38, 56, 0.07),
+    0 1.5px 5px rgba(24, 38, 56, 0.04);
+
+  --frosted-shadow-sm:
+    0 2px 8px rgba(24, 38, 56, 0.05);
+
+  --frosted-shadow-hover:
+    0 10px 24px rgba(24, 38, 56, 0.11),
+    0 2px 8px rgba(61, 107, 153, 0.08);
+
+  --frosted-shadow-press:
+    inset 0 2px 5px rgba(24, 38, 56, 0.11),
+    0 1px 2px rgba(24, 38, 56, 0.04);
+
+  --frosted-shadow-btn:
+    0 5px 14px rgba(61, 107, 153, 0.24),
+    0 1.5px 4px rgba(24, 38, 56, 0.10);
+
+  --frosted-pocket-shadow:
+    inset 0 1.5px 4px rgba(24, 38, 56, 0.07);
+
+  --frosted-focus-ring: 0 0 0 3px rgba(61, 107, 153, 0.20);
+
+  --frosted-blur-shell: blur(16px) saturate(112%);
+  --frosted-blur-panel: blur(18px) saturate(115%);
+}
+
+:root[data-theme="frosted-dusk"] {
+  --frosted-mist-backdrop:
+    linear-gradient(155deg, rgba(44, 54, 74, 0.42) 0%, rgba(24, 28, 36, 0.26) 48%, rgba(52, 46, 68, 0.36) 100%);
+  --frosted-grain:
+    radial-gradient(rgba(255, 255, 255, 0.032) 0.65px, transparent 0.65px),
+    radial-gradient(rgba(0, 0, 0, 0.14) 0.65px, transparent 0.65px);
+
+  --frosted-matte-wash: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(10, 13, 20, 0.16) 100%);
+  --frosted-matte-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(140, 180, 232, 0.04) 100%);
+
+  --frosted-pane-fill: rgba(24, 28, 36, 0.90);
+  --frosted-shell-fill: rgba(31, 37, 48, 0.84);
+  --frosted-panel-fill: rgba(34, 41, 54, 0.90);
+  --frosted-card-fill: rgba(38, 45, 59, 0.82);
+  --frosted-control-fill: rgba(42, 50, 65, 0.84);
+  --frosted-hover-fill: rgba(52, 62, 80, 0.90);
+  --frosted-active-fill: rgba(140, 180, 232, 0.16);
+  --frosted-pocket-fill: rgba(24, 29, 38, 0.84);
+
+  --frosted-edge-outer: rgba(164, 182, 208, 0.12);
+  --frosted-edge-inner: rgba(255, 255, 255, 0.07);
+  --frosted-edge-accent: rgba(140, 180, 232, 0.44);
+  --frosted-code-mat: #1e232d;
+  --frosted-row-alt: rgba(182, 198, 222, 0.04);
+  --frosted-row-hover: rgba(140, 180, 232, 0.10);
+
+  --frosted-shadow-lg:
+    0 18px 40px rgba(0, 0, 0, 0.46),
+    0 3px 10px rgba(0, 0, 0, 0.28);
+
+  --frosted-shadow-md:
+    0 8px 20px rgba(0, 0, 0, 0.34),
+    0 2px 6px rgba(0, 0, 0, 0.20);
+
+  --frosted-shadow-sm:
+    0 3px 9px rgba(0, 0, 0, 0.24);
+
+  --frosted-shadow-hover:
+    0 10px 26px rgba(0, 0, 0, 0.44),
+    0 3px 10px rgba(140, 180, 232, 0.14);
+
+  --frosted-shadow-press:
+    inset 0 2px 6px rgba(0, 0, 0, 0.42),
+    0 1px 2px rgba(0, 0, 0, 0.20);
+
+  --frosted-shadow-btn:
+    0 5px 16px rgba(0, 0, 0, 0.34);
+
+  --frosted-pocket-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.30);
+
+  --frosted-focus-ring: 0 0 0 3px rgba(140, 180, 232, 0.22);
+
+  --frosted-blur-shell: blur(16px) saturate(110%);
+  --frosted-blur-panel: blur(18px) saturate(112%);
+}
+
+/* ============================================================================
+   1. Overcast Mist Backdrop & Matte Acrylic Shell
+   ============================================================================ */
+
+:root[data-material="frosted"] .reading-app {
+  background-color: var(--bg);
+  background-image: var(--frosted-mist-backdrop);
+}
+
+:root[data-material="frosted"] .center-stage,
+:root[data-material="frosted"] .reading-main {
+  background-color: var(--frosted-pane-fill);
+  background-image: none;
+}
+
+:root[data-material="frosted"] .snapshot,
+:root[data-material="frosted"] .editable-body {
+  background-image: none;
+}
+
+:root[data-material="frosted"] .app-bar {
+  background-color: var(--frosted-shell-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  -webkit-backdrop-filter: blur(16px) saturate(112%);
+  backdrop-filter: blur(16px) saturate(112%);
+  border-bottom: 1px solid var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .catalog-rail,
+:root[data-material="frosted"] .companion-rail {
+  background-color: var(--frosted-shell-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  -webkit-backdrop-filter: blur(16px) saturate(112%);
+  backdrop-filter: blur(16px) saturate(112%);
+  border-color: var(--frosted-edge-outer);
+}
+
+:root[data-material="frosted"] .mobile-bottom-nav {
+  background-color: var(--frosted-panel-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  -webkit-backdrop-filter: blur(18px) saturate(115%);
+  backdrop-filter: blur(18px) saturate(115%);
+  border: 1px solid var(--frosted-edge-outer);
+  border-radius: 20px 20px 0 0;
+  box-shadow: var(--frosted-shadow-md);
+}
+
+/* ============================================================================
+   2. Modals, Drawers, Popovers & Floating Sheets — Silky Matte Acrylic Panels
+   ============================================================================ */
+
+:root[data-material="frosted"] .settings-panel,
+:root[data-material="frosted"] .export-panel,
+:root[data-material="frosted"] .app-select-menu,
+:root[data-material="frosted"] .app-select-sheet,
+:root[data-material="frosted"] .cmdk-dialog,
+:root[data-material="frosted"] dialog.library-dialog .dialog-shell,
+:root[data-material="frosted"] dialog.review-dialog .dialog-shell,
+:root[data-material="frosted"] dialog.chapter-history-dialog .dialog-shell,
+:root[data-material="frosted"] .floating-sheet-card,
+:root[data-material="frosted"] .sticky-sheet-shell,
+:root[data-material="frosted"] .selection-toolbar,
+:root[data-material="frosted"] .annotation-popover,
+:root[data-material="frosted"] .koma-drawer-content {
+  background-color: var(--frosted-panel-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  -webkit-backdrop-filter: blur(18px) saturate(115%);
+  backdrop-filter: blur(18px) saturate(115%);
+  border: 1px solid var(--frosted-edge-outer);
+  border-radius: 20px;
+  box-shadow: var(--frosted-shadow-lg);
+}
+
+/* ============================================================================
+   3. Cards & Theme Category Accordions — Matte Frosted Acrylic Surfaces
+   ============================================================================ */
+
+:root[data-material="frosted"] .companion-card,
+:root[data-material="frosted"] .annotation-item,
+:root[data-material="frosted"] .note-card,
+:root[data-material="frosted"] .review-card,
+:root[data-material="frosted"] .storage-card,
+:root[data-material="frosted"] .mcp-card,
+:root[data-material="frosted"] .source-card,
+:root[data-material="frosted"] .theme-cat.is-open {
+  background-color: var(--frosted-card-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border: 1px solid var(--frosted-edge-outer);
+  border-radius: 16px;
+  box-shadow: var(--frosted-shadow-md);
+}
+
+:root[data-material="frosted"] .theme-cat:not(.is-open) {
+  background-color: color-mix(in srgb, var(--frosted-card-fill) 88%, var(--surface));
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border: 1px solid var(--frosted-edge-outer);
+  border-radius: 15px;
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+/* Preserve matte frost grain & double border on accordion header states */
+:root[data-material="frosted"] .theme-cat .theme-cat-header {
+  border-radius: 14px;
+  background-color: transparent;
+  background-image: none;
+}
+
+:root[data-material="frosted"] .theme-cat .theme-cat-header:is(
+  :hover,
+  :focus-visible,
+  [aria-expanded="true"]
+):not(:disabled) {
+  background-color: transparent;
+  background-image: var(--frosted-matte-hover);
+  border-color: transparent;
+}
+
+:root[data-material="frosted"] .theme-cat .theme-cat-header:is(
+  :active,
+  [data-touch-pressed]
+):not(:disabled) {
+  background-color: var(--frosted-active-fill);
+  background-image: var(--frosted-matte-wash);
+  border-color: transparent;
+}
+
+/* ============================================================================
+   4. Buttons, Pills, Navigation Items & Theme Cards — Matte Acrylic on ALL States
+   ============================================================================ */
+
+:root[data-material="frosted"] .btn-primary,
+:root[data-material="frosted"] .chapter-pill-btn,
+:root[data-material="frosted"] .rich-drawio-edit-btn {
+  background-color: var(--accent);
+  background-image: var(--frosted-grain), linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(0, 0, 0, 0.06));
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  color: var(--accent-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 72%, var(--ink));
+  border-radius: 12px;
+  box-shadow: var(--frosted-shadow-btn);
+}
+
+:root[data-material="frosted"] :is(.btn-primary, .chapter-pill-btn, .rich-drawio-edit-btn):is(
+  :hover,
+  :active,
+  :focus-visible,
+  [data-touch-pressed]
+):not(:disabled) {
+  background-color: var(--accent-hover, var(--accent));
+  background-image: var(--frosted-grain), linear-gradient(180deg, rgba(255, 255, 255, 0.20), rgba(0, 0, 0, 0.04));
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  color: var(--accent-ink);
+}
+
+:root[data-material="frosted"] .app-bar .top-btn,
+:root[data-material="frosted"] .top-search-pill,
+:root[data-material="frosted"] .rail-footer-btn,
+:root[data-material="frosted"] .chapter-pager button,
+:root[data-material="frosted"] .settings-pill,
+:root[data-material="frosted"] .rail-filter-pill,
+:root[data-material="frosted"] .btn-ghost,
+:root[data-material="frosted"] .btn-icon,
+:root[data-material="frosted"] .settings-sound-preview-btn {
+  border-radius: 12px;
+}
+
+:root[data-material="frosted"] .app-bar .top-btn.active,
+:root[data-material="frosted"] .app-bar .top-btn-accent,
+:root[data-material="frosted"] .top-search-pill,
+:root[data-material="frosted"] .rail-footer-btn,
+:root[data-material="frosted"] .chapter-pager button,
+:root[data-material="frosted"] .pager-card,
+:root[data-material="frosted"] .settings-pill,
+:root[data-material="frosted"] .rail-filter-pill,
+:root[data-material="frosted"] .tree-row.selected,
+:root[data-material="frosted"] .tree-row.active,
+:root[data-material="frosted"] .toc-item.active,
+:root[data-material="frosted"] .companion-tab.active,
+:root[data-material="frosted"] .settings-sound-preview-btn,
+:root[data-material="frosted"] .koma-theme-card,
+:root[data-material="frosted"] .theme-card {
+  background-color: var(--frosted-control-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border: 1px solid var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .tree-row {
+  border: 1px solid transparent;
+}
+
+:root[data-material="frosted"] .tree-row.active,
+:root[data-material="frosted"] .tree-row.selected,
+:root[data-material="frosted"] .toc-item.active,
+:root[data-material="frosted"] .koma-theme-card.active,
+:root[data-material="frosted"] .theme-card.active {
+  background-color: color-mix(in srgb, var(--frosted-active-fill) 86%, var(--frosted-control-fill));
+  background-image: var(--frosted-grain), var(--frosted-matte-hover);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border-color: var(--frosted-edge-accent);
+  box-shadow: var(--frosted-shadow-hover);
+}
+
+:root[data-material="frosted"] .pager-card,
+:root[data-material="frosted"] .koma-theme-card,
+:root[data-material="frosted"] .theme-card {
+  border-radius: 15px;
+}
+
+/* Universal interactive frosted guard — preserve micro-grain & matte sheen */
+:root[data-material="frosted"] :is(
+  .app-bar .top-btn,
+  .app-bar .top-btn-accent,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .btn-ghost,
+  .btn-icon,
+  .settings-sound-preview-btn,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .source-option,
+  .source-dropdown-heading.is-collapsible,
+  .tree-row,
+  .toc-item,
+  .companion-tab,
+  .app-select-trigger,
+  .app-select-option,
+  .app-select-sheet-option,
+  .app-select-sheet-close,
+  .segmented button,
+  .framework-pill,
+  .mobile-bottom-nav button,
+  .rich-drawio-btn,
+  .rich-drawio-tab,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .snapshot .nav-tabs [role="tab"],
+  .snapshot .nav-tabs .tab-sync-btn
+):is(
+  :hover,
+  :active,
+  :focus-visible,
+  .active,
+  .is-active,
+  .selected,
+  [aria-expanded="true"],
+  [aria-selected="true"],
+  [data-touch-pressed]
+):not(:disabled) {
+  background-image: var(--frosted-grain), var(--frosted-matte-hover);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+}
+
+:root[data-material="frosted"] :is(
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .btn-ghost,
+  .btn-icon,
+  .tree-row,
+  .toc-item,
+  .companion-tab,
+  .source-option,
+  .app-select-option,
+  .app-select-sheet-option,
+  .segmented button,
+  .framework-pill
+):hover:not(:disabled):not(.active):not(.selected) {
+  background-color: var(--frosted-hover-fill);
+  border-color: var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .app-bar .top-btn-accent:hover:not(:disabled),
+:root[data-material="frosted"] .rich-drawio-tab.is-active {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+:root[data-material="frosted"] .settings-badge,
+:root[data-material="frosted"] .sound-pack-pill,
+:root[data-material="frosted"] .status-pill,
+:root[data-material="frosted"] .tag-pill,
+:root[data-material="frosted"] .sticky-sheet-badge,
+:root[data-material="frosted"] .rich-drawio-badge {
+  border-radius: 999px;
+  background-color: var(--frosted-control-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border: 1px solid var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+/* ============================================================================
+   5. Inputs, Selects, Segmented Tracks & Switches — Matte Acrylic Wells
+   ============================================================================ */
+
+:root[data-material="frosted"] .search-box,
+:root[data-material="frosted"] .app-select-trigger,
+:root[data-material="frosted"] .segmented,
+:root[data-material="frosted"] .companion-tabs {
+  border-radius: 12px;
+  background-color: var(--frosted-pocket-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border: 1px solid var(--frosted-edge-outer);
+  box-shadow: var(--frosted-pocket-shadow);
+}
+
+:root[data-material="frosted"] .search-box:hover,
+:root[data-material="frosted"] .app-select-trigger:hover:not(:disabled) {
+  border-color: var(--frosted-edge-accent);
+  background-color: var(--frosted-control-fill);
+}
+
+:root[data-material="frosted"] .search-box:focus-within,
+:root[data-material="frosted"] .app-select-trigger:focus-visible {
+  background-color: var(--frosted-control-fill);
+  border-color: var(--accent);
+  box-shadow: var(--frosted-focus-ring);
+}
+
+:root[data-material="frosted"] .segmented button.active {
+  border-radius: 9px;
+  background-color: var(--frosted-hover-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-hover);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border: 1px solid var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .koma-switch.settings-switch {
+  border-radius: 999px;
+  border: 1px solid var(--frosted-edge-outer);
+  box-shadow: var(--frosted-pocket-shadow);
+}
+
+:root[data-material="frosted"] .koma-switch.settings-switch[data-state="checked"],
+:root[data-material="frosted"] .koma-switch.settings-switch[data-state="checked"]:hover:not(:disabled) {
+  background-color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+/* ============================================================================
+   6. Article Rich-Text Container Blocks — Soft Matte Frosted Acrylic Frames
+   ============================================================================ */
+
+/* 6A. Code Blocks */
+:root[data-material="frosted"] .snapshot .code-copy-outer-scaffold {
+  padding: 36px 7px 7px;
+  border-radius: 16px;
+  background-color: var(--frosted-shell-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border: 1px solid var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-md);
+}
+
+:root[data-material="frosted"] .snapshot .code-copy-outer-scaffold[data-lang]::before {
+  left: 16px;
+  top: 12px;
+  color: var(--ink);
+  opacity: 0.80;
+}
+
+:root[data-material="frosted"] .snapshot .code-copy-outer-scaffold pre {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px solid var(--frosted-edge-outer);
+  border-left: 3.5px solid var(--accent);
+  background-color: var(--frosted-code-mat);
+  background-image: none;
+  box-shadow: var(--frosted-pocket-shadow);
+}
+
+:root[data-material="frosted"] .snapshot pre:not(.code-copy-outer-scaffold pre):not(.cell-output pre),
+:root[data-material="frosted"] .editable-body pre {
+  border-radius: 16px;
+  border: 1px solid var(--frosted-edge-outer);
+  border-left: 4px solid var(--accent);
+  background-color: var(--frosted-code-mat);
+  background-image: none;
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .snapshot pre[data-lang]:not(.code-copy-outer-scaffold pre) {
+  padding-top: 42px;
+  background-image:
+    linear-gradient(180deg, transparent 0 34px, var(--frosted-code-mat) 34px 100%),
+    var(--frosted-matte-wash);
+  background-size: 100% 100%, 100% 34px;
+  background-repeat: no-repeat;
+}
+
+:root[data-material="frosted"] .snapshot .code-copy-button {
+  top: 7px;
+  right: 10px;
+  border-radius: 999px;
+  padding: 4px 11px;
+  background-color: var(--frosted-control-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border: 1px solid var(--frosted-edge-outer);
+  color: var(--ink);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .snapshot .cell-output {
+  border-radius: 12px;
+  border: 1px solid var(--frosted-edge-outer);
+  background-color: var(--frosted-code-mat);
+  box-shadow: var(--frosted-pocket-shadow);
+}
+
+/* 6B. Figures, Draw.io & Mermaid Cards — Matte Acrylic Showcase Frame */
+:root[data-material="frosted"] .snapshot figure:not(.rich-drawio),
+:root[data-material="frosted"] .editable-body figure:not(.rich-drawio),
+:root[data-material="frosted"] figure.rich-drawio,
+:root[data-material="frosted"] .snapshot .rich-mermaid,
+:root[data-material="frosted"] .editable-body .rich-mermaid-editor {
+  border-radius: 18px;
+  background-color: var(--frosted-card-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border: 1px solid var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-md);
+}
+
+:root[data-material="frosted"] .snapshot figure:not(.rich-drawio),
+:root[data-material="frosted"] .editable-body figure:not(.rich-drawio) {
+  padding: 15px;
+}
+
+:root[data-material="frosted"] .snapshot figure:not(.rich-drawio) img,
+:root[data-material="frosted"] .editable-body figure:not(.rich-drawio) img {
+  border-radius: 10px;
+}
+
+:root[data-material="frosted"] .rich-drawio-toolbar {
+  background-color: var(--frosted-shell-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border-bottom: 1px solid var(--frosted-edge-outer);
+}
+
+:root[data-material="frosted"] .rich-drawio-actions {
+  border-radius: 11px;
+  background-color: var(--frosted-pocket-fill);
+  box-shadow: var(--frosted-pocket-shadow);
+}
+
+:root[data-material="frosted"] .rich-drawio-btn {
+  border-radius: 9px;
+  background-color: var(--frosted-control-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border-color: var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .rich-drawio-canvas,
+:root[data-material="frosted"] .snapshot .rich-mermaid-canvas,
+:root[data-material="frosted"] .editable-body .rich-mermaid-canvas {
+  background-color: var(--bg-elevated);
+  background-image: none;
+}
+
+:root[data-material="frosted"] .snapshot .rich-mermaid,
+:root[data-material="frosted"] .editable-body .rich-mermaid-editor {
+  padding: 13px;
+}
+
+:root[data-material="frosted"] .snapshot .rich-mermaid-canvas,
+:root[data-material="frosted"] .editable-body .rich-mermaid-canvas {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--frosted-edge-outer);
+}
+
+/* 6C. Tables — Soft Matte Acrylic Frame */
+:root[data-material="frosted"] .snapshot .snapshot-table-scroll,
+:root[data-material="frosted"] .snapshot > table {
+  border-radius: 16px;
+  border: 1px solid var(--frosted-edge-outer);
+  background-color: var(--bg-elevated);
+  background-image: none;
+  box-shadow: var(--frosted-shadow-md);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+:root[data-material="frosted"] .snapshot thead th,
+:root[data-material="frosted"] .snapshot th {
+  background-color: var(--frosted-shell-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border-bottom: 1px solid var(--frosted-edge-outer);
+  color: var(--ink-strong);
+}
+
+:root[data-material="frosted"] .snapshot tbody tr:nth-child(even) {
+  background-color: var(--frosted-row-alt);
+}
+
+:root[data-material="frosted"] .snapshot tbody tr:hover {
+  background-color: var(--frosted-row-hover);
+}
+
+:root[data-material="frosted"] .snapshot .snapshot-table-reset-btn {
+  border-radius: 999px;
+  background-color: var(--frosted-control-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border-color: var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+/* 6D. Blockquotes, Callouts, Details & Framework Tabs */
+:root[data-material="frosted"] .snapshot blockquote,
+:root[data-material="frosted"] .editable-body blockquote,
+:root[data-material="frosted"] .snapshot .callout,
+:root[data-material="frosted"] .snapshot .admonition {
+  padding: 15px 19px;
+  border-radius: 16px;
+  border: 1px solid var(--frosted-edge-outer);
+  border-left: 4px solid var(--accent);
+  background-color: var(--frosted-card-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  box-shadow: var(--frosted-shadow-sm);
+  color: var(--ink);
+}
+
+:root[data-material="frosted"] .snapshot .callout-warning,
+:root[data-material="frosted"] .snapshot .admonition.warning {
+  border-left-color: var(--warn);
+  background-color: color-mix(in srgb, var(--warn-soft) 72%, var(--frosted-card-fill));
+}
+
+:root[data-material="frosted"] .snapshot .callout-important,
+:root[data-material="frosted"] .snapshot .admonition.danger {
+  border-left-color: var(--danger);
+  background-color: color-mix(in srgb, var(--danger-soft) 72%, var(--frosted-card-fill));
+}
+
+:root[data-material="frosted"] .snapshot details.rich-details,
+:root[data-material="frosted"] .editable-body .rich-details {
+  border-radius: 16px;
+  border: 1px solid var(--frosted-edge-outer);
+  background-color: var(--frosted-card-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .snapshot details.rich-details > summary {
+  padding: 12px 16px;
+  background-color: transparent;
+  background-image: none;
+}
+
+:root[data-material="frosted"] .snapshot details.rich-details > summary:is(:hover, :active, :focus-visible, [data-touch-pressed]) {
+  background-color: transparent;
+  background-image: var(--frosted-matte-hover);
+}
+
+:root[data-material="frosted"] .snapshot details.rich-details > .rich-details-body {
+  background-color: var(--bg-elevated);
+  background-image: none;
+  border-top: 1px solid var(--frosted-edge-outer);
+}
+
+:root[data-material="frosted"] .framework-bar,
+:root[data-material="frosted"] .snapshot .panel-tabset:not(.framework-seamless) {
+  border-radius: 16px;
+  border: 1px solid var(--frosted-edge-outer);
+  background-color: var(--frosted-card-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .snapshot .panel-tabset:not(.framework-seamless) .tab-content {
+  background-color: var(--bg-elevated);
+  background-image: none;
+}
+
+/* ============================================================================
+   7. Pure-CSS Calm Frosted Hover & Soft Weighted Press
+   ============================================================================ */
+
+:root[data-material="frosted"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .theme-cat-header,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .companion-card,
+  .annotation-item,
+  .note-card,
+  .tree-row,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+) {
+  transition:
+    transform 180ms var(--frosted-ease),
+    box-shadow 180ms var(--frosted-ease),
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+
+@media (hover: hover) {
+  :root[data-material="frosted"] :where(
+    .btn-primary,
+    .chapter-pill-btn,
+    .chapter-pager button,
+    .pager-card,
+    .koma-theme-card,
+    .theme-card,
+    .source-card,
+    .companion-card,
+    .annotation-item,
+    .note-card,
+    .rail-footer-btn,
+    .settings-sound-preview-btn,
+    .snapshot .code-copy-button,
+    .rich-drawio-btn,
+    .rich-drawio-edit-btn
+  ):hover:not(:disabled):not(:active) {
+    transform: translateY(-1.5px);
+    border-color: var(--frosted-edge-accent);
+    box-shadow: var(--frosted-shadow-hover);
+  }
+}
+
+:root[data-material="frosted"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .theme-cat-header,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .tree-row,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+):is(:active, [data-touch-pressed]):not(:disabled) {
+  transform: translateY(0.5px) scale(0.98);
+  box-shadow: var(--frosted-shadow-press);
+}
+
+/* ============================================================================
+   8. Mobile Responsive & Reduced Motion
+   ============================================================================ */
+
+@media (max-width: 768px) {
+  :root[data-material="frosted"] .koma-drawer-content {
+    border-radius: 22px 22px 0 0;
+  }
+
+  :root[data-material="frosted"] .snapshot .code-copy-outer-scaffold {
+    padding: 34px 5px 5px;
+    border-radius: 14px;
+  }
+
+  :root[data-material="frosted"] .mobile-bottom-nav button {
+    border-radius: 12px;
+  }
+
+  :root[data-material="frosted"] .mobile-bottom-nav button.active {
+    background-color: var(--frosted-active-fill);
+    background-image: var(--frosted-grain), var(--frosted-matte-hover);
+    background-size: var(--frosted-grain-size), 100% 100%;
+    background-position: var(--frosted-grain-pos), 0 0;
+    border: 1px solid var(--frosted-edge-accent);
+    box-shadow: var(--frosted-shadow-sm);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-material="frosted"] * {
+    transition-duration: 0.01ms !important;
+  }
+
+  :root[data-material="frosted"] *:hover,
+  :root[data-material="frosted"] *:active,
+  :root[data-material="frosted"] *[data-touch-pressed] {
+    transform: none !important;
+  }
+}
+
+/* ============================================================================
+   8. Progress Bars, Magnetic Track, Weighted Segments & Quick Stage Pill
+   ============================================================================ */
+
+:root[data-material="frosted"] {
+  --progress-track-bg: var(--frosted-pocket-fill);
+  --progress-track-border: var(--frosted-edge-outer);
+  --progress-track-shadow: var(--frosted-pocket-shadow);
+  --progress-fill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+:root[data-material="frosted"] .progress-track-thumb {
+  background-color: var(--frosted-hover-fill);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .stage-pills {
+  border-radius: 12px;
+  background-color: var(--frosted-pocket-fill);
+  border-color: var(--frosted-edge-outer);
+  box-shadow: var(--frosted-pocket-shadow);
+}
+
+:root[data-material="frosted"] .stage-pills.has-mag-indicator > .mag-active-pill {
+  border-radius: 9px;
+  background-color: var(--frosted-hover-fill);
+  box-shadow: var(--frosted-shadow-sm);
+}
+
+:root[data-material="frosted"] .weighted-seg-popover,
+:root[data-material="frosted"] .progress-pct-popover,
+:root[data-material="frosted"] .reading-stage-pill,
+:root[data-material="frosted"] .reading-stage-popover {
+  background-color: var(--frosted-panel-fill);
+  background-image: var(--frosted-grain), var(--frosted-matte-wash);
+  background-size: var(--frosted-grain-size), 100% 100%;
+  background-position: var(--frosted-grain-pos), 0 0;
+  border-color: var(--frosted-edge-outer);
+  box-shadow: var(--frosted-shadow-sm);
+}

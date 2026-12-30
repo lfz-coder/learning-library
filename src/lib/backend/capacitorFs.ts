@@ -33,6 +33,38 @@ function normalizeRel(relPath: string): string {
   return relPath.replace(/^\/+/, '').replace(/\\/g, '/')
 }
 
+/** Encode each path segment of a raw (unencoded) relative filesystem path exactly once. */
+export function encodeContentRelPath(rawRelPath: string): string {
+  return normalizeRel(rawRelPath)
+    .split('/')
+    .filter(Boolean)
+    .map(seg => encodeURIComponent(seg))
+    .join('/')
+}
+
+/** Safely decode a single URL path segment back to its raw filesystem name without throwing on literal `%`. */
+export function safeDecodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
+}
+
+/** Decode a `/content/...` URL or normalize a raw relative path to its unencoded filesystem relative path. */
+export function decodeContentUrlToRelPath(urlOrRelPath: string): string {
+  const normalized = (urlOrRelPath || '').replace(/\\/g, '/')
+  if (normalized.startsWith('/content/')) {
+    return normalized
+      .slice('/content/'.length)
+      .split('/')
+      .filter(Boolean)
+      .map(safeDecodePathSegment)
+      .join('/')
+  }
+  return normalizeRel(normalized)
+}
+
 export class CapacitorFileStore implements FileStore {
   blocked = false
   readonly publisher: Publisher = {
@@ -226,10 +258,10 @@ export class CapacitorFileStore implements FileStore {
   }
 
   toPublicUrl(relPath: string): string {
-    const clean = normalizeRel(relPath)
+    const encoded = encodeContentRelPath(relPath)
     if (!this.contentRootUri) {
-      return `/content/${clean}`
+      return `/content/${encoded}`
     }
-    return Capacitor.convertFileSrc(`${this.contentRootUri}/${clean}`)
+    return Capacitor.convertFileSrc(`${this.contentRootUri}/${encoded}`)
   }
 }

@@ -1,0 +1,16 @@
+/**
+ * Pluggable Material Skin Layer Registry
+ *
+ * Each theme declares a `materialFamily` in `src/lib/themeManifest.ts`, which mounts
+ * `<html data-material="<family>">` and `.reading-app[data-material="<family>"]`.
+ *
+ * To add or deeply craft a new tactile skin (e.g. glass, frosted, cartoon, knit, wood, metal),
+ * create `src/styles/materials/<family>.css` scoped to `:root[data-material="<family>"]`
+ * and register a single `@import` below — zero changes to Vue components.
+ */
+
+@import './plush.css';
+@import './glass.css';
+@import './frosted.css';
+@import './cartoon.css';
+@import './manga.css';

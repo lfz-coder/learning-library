@@ -26,6 +26,12 @@ from .asset_upload import (
     save_source_asset,
 )
 from .diagram_sanitize import DiagramValidationError
+from .auto_backup import (
+    AutoBackupConflict,
+    AutoBackupError,
+    AutoBackupManager,
+    MAX_SNAPSHOT_UPLOAD_BYTES,
+)
 from .backup import (
     build_backup_payload,
     create_backup_zip,
@@ -37,7 +43,7 @@ from .chapters import ChapterConflict, Chapters
 from .media_gc import clean_orphan_media, scan_orphan_media
 from .models import ACTIVE_IMPORT_STATUSES, SourceConfig
 from .convert_formats import MAX_UPLOAD_BYTES, capabilities, formats_payload
-from .convert_jobs import ConvertJobError, ConvertJobService
+from .convert_jobs import ConvertJobError, ConvertJobService, ConvertPayloadTooLarge
 from .dictionary import DictionaryService
 from .review_service import ReviewService
 from .exporter import (
@@ -54,6 +60,7 @@ from .live_preview import live_preview
 from .import_control import BrowserSessionError
 from .import_queue import ImportConflict, ImportQueue
 from .lan_transfer import LanTransferManager
+from .media_mirror import MediaMirrorError, MediaMirrorSyncer
 from .mcp_auth import (
     McpAuthError,
     authenticate_mcp_request,
@@ -70,6 +77,7 @@ from .mcp_server import (
     handle_mcp_jsonrpc,
     list_tool_descriptors_for_ui,
 )
+from .net_guard import validate_proxy_url
 from .search_index import SearchIndex
 from .integrity_check import run_storage_integrity_check
 from .portable import (
@@ -114,7 +122,7 @@ DATA_LOCK: DataDirLock | None = None
 CHAPTERS = Chapters(STORE, ROOT)
 IMPORT_WORKERS = max(1, min(8, int(os.getenv("IMPORT_WORKERS", "2"))))
 IMPORTS = ImportQueue(STORE, ROOT, workers=IMPORT_WORKERS, manual_login=True)
-FILE_IMPORTS = FileImportService(STORE, ROOT, IMPORTS)
+FILE_IMPORTS = FileImportService(STORE, ROOT, IMPORTS, uploads_dir=LAYOUT.uploads_dir)
 CONVERT_JOBS = ConvertJobService()
 TRASH_CLEANER = TrashCleaner(STORE, CHAPTERS, IMPORTS)
 DICTIONARY = DictionaryService(
@@ -132,6 +140,53 @@ LAN_TRANSFER = LanTransferManager(
     cache_dir=LAYOUT.cache_dir,
     local_prefs_path=LAYOUT.local_prefs_path if (LAYOUT.unified or os.environ.get("LEARNING_CACHE_DIR")) else None,
 )
+_READ_ONLY_ENV = (os.environ.get("LEARNING_READ_ONLY") or "").strip().lower() in ("1", "true", "yes")
+_LOCAL_PREFS_PATH = LAYOUT.local_prefs_path if (LAYOUT.unified or os.environ.get("LEARNING_CACHE_DIR")) else None
+
+AUTO_BACKUP = AutoBackupManager(
+    STORE,
+    LAYOUT,
+    search_index=SEARCH,
+    local_prefs_path=_LOCAL_PREFS_PATH,
+    read_only=_READ_ONLY_ENV,
+)
+MEDIA_MIRROR = MediaMirrorSyncer(
+    STORE,
+    ROOT,
+    layout=LAYOUT,
+    local_prefs_path=_LOCAL_PREFS_PATH,
+    backup_dir_provider=AUTO_BACKUP.resolve_backup_dir,
+    read_only=_READ_ONLY_ENV,
+)
+
+_MEDIA_MIRROR_TRIGGER_REASONS = frozenset({
+    "import_succeeded",
+    "media_upload",
+    "asset_upload",
+    "asset_fetch_url",
+    "media_fetch_url",
+    "chapter_import_file",
+    "diagram_save",
+    "backup_restore",
+    "single_source_zip_import",
+    "lan_import_zip",
+})
+
+
+def _mark_backup_dirty(reason: str) -> None:
+    try:
+        AUTO_BACKUP.mark_dirty(reason)
+    except Exception:
+        pass
+    if reason in _MEDIA_MIRROR_TRIGGER_REASONS:
+        try:
+            MEDIA_MIRROR.trigger_async(reason)
+        except Exception:
+            pass
+
+
+IMPORTS.on_mutation = _mark_backup_dirty
+LAN_TRANSFER.on_mutation = _mark_backup_dirty
 METRICS = {"requests": 0}
 # A 50 MB file is ~67 MB of base64, so the JSON envelope gets a little headroom.
 MAX_JSON_BYTES = int(MAX_UPLOAD_BYTES * 4 / 3) + 1024 * 1024
@@ -139,6 +194,11 @@ MAX_JSON_BYTES = int(MAX_UPLOAD_BYTES * 4 / 3) + 1024 * 1024
 _CONTENT_MIME_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
     ".htm": "text/html; charset=utf-8",
+    ".xhtml": "application/xhtml+xml; charset=utf-8",
+    ".xht": "application/xhtml+xml; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
+    ".mhtml": "multipart/related",
+    ".mht": "multipart/related",
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
@@ -147,6 +207,7 @@ _CONTENT_MIME_TYPES: dict[str, str] = {
     ".txt": "text/plain; charset=utf-8",
     ".md": "text/markdown; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".svgz": "image/svg+xml",
     ".drawio": "application/xml; charset=utf-8",
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -168,6 +229,19 @@ _CONTENT_MIME_TYPES: dict[str, str] = {
     ".woff": "font/woff",
     ".woff2": "font/woff2",
 }
+
+_ACTIVE_CONTENT_DOC_EXTS = frozenset({
+    ".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".svgz", ".mhtml", ".mht",
+})
+
+
+def _is_active_content_doc(path: Path, content_type: str) -> bool:
+    if path.suffix.lower() in _ACTIVE_CONTENT_DOC_EXTS:
+        return True
+    ct_base = (content_type or "").split(";", 1)[0].strip().lower()
+    if ct_base in ("text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml", "multipart/related"):
+        return True
+    return any(token in ct_base for token in ("html", "xml", "svg"))
 
 
 def _guess_content_type(path: Path) -> str:
@@ -512,8 +586,16 @@ class Handler(BaseHTTPRequestHandler):
                                    filename)
             elif method == "GET" and len(parts) == 3 and parts[:2] == ["api", "convert"]:
                 self.send_json(200, CONVERT_JOBS.get(parts[2]))
-            elif method == "POST" and parts == ["api", "convert", "file"]:
-                self.send_json(202, CONVERT_JOBS.submit_files(self.read_json()))
+            elif method == "POST" and parts in (["api", "convert", "file"], ["api", "convert"]):
+                ct = (self.headers.get("content-type") or "").strip()
+                if ct.lower().startswith("multipart/form-data"):
+                    try:
+                        length = int(self.headers.get("content-length", "0") or 0)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Content-Length 无效") from exc
+                    self.send_json(202, CONVERT_JOBS.submit_multipart_files(ct, self.rfile, length))
+                else:
+                    self.send_json(202, CONVERT_JOBS.submit_files(self.read_json()))
             elif method == "POST" and parts == ["api", "export", "convert"]:
                 data = self.read_json()
                 source_id = data.get("sourceId")
@@ -541,7 +623,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, CONVERT_JOBS.cancel(parts[2]))
             else:
                 return False
-        except PayloadTooLarge as exc:
+        except (PayloadTooLarge, ConvertPayloadTooLarge) as exc:
             self.send_json(413, {"error": str(exc)})
         except KeyError as exc:
             self.send_json(404, {"error": str(exc.args[0] if exc.args else exc)})
@@ -584,7 +666,7 @@ class Handler(BaseHTTPRequestHandler):
                 url = str(data.get("url") or "").strip()
                 if not url:
                     raise ValueError("请提供视频链接")
-                proxy = str(data.get("proxy") or "").strip()
+                proxy = validate_proxy_url(str(data.get("proxy") or "").strip())
                 browser_prof = str(data.get("browserProfile") or data.get("browser_profile") or "").strip()
                 cookies: dict[str, str] | None = None
                 if is_bilibili_video_url(url):
@@ -643,7 +725,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(409, {"error": str(exc)})
         except BrowserSessionError as exc:
             self.send_json(503, {"error": str(exc)})
-        except PayloadTooLarge as exc:
+        except (PayloadTooLarge, ConvertPayloadTooLarge) as exc:
             self.send_json(413, {"error": str(exc)})
         return True
 
@@ -658,8 +740,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result = FILE_IMPORTS.import_chapter(source_id, self.read_json(), CHAPTERS)
             invalidate_source_frameworks_cache(source_id)
+            _mark_backup_dirty("chapter_import_file")
             self.send_json(201, result)
-        except PayloadTooLarge as exc:
+        except (PayloadTooLarge, ConvertPayloadTooLarge) as exc:
             self.send_json(413, {"error": str(exc)})
         except LookupError as exc:
             self.send_json(404, {"error": str(exc)})
@@ -704,6 +787,7 @@ class Handler(BaseHTTPRequestHandler):
                 page_names=page_names if isinstance(page_names, list) else None,
                 page_ids=page_ids if isinstance(page_ids, list) else None,
             )
+            _mark_backup_dirty("diagram_save")
             self.send_json(201, result)
         except LookupError as exc:
             self.send_json(404, {"error": str(exc)})
@@ -749,6 +833,7 @@ class Handler(BaseHTTPRequestHandler):
                 content_type=mime,
                 data=binary,
             )
+            _mark_backup_dirty("asset_upload")
             self.send_json(201, result)
         except LookupError as exc:
             self.send_json(404, {"error": str(exc)})
@@ -770,7 +855,7 @@ class Handler(BaseHTTPRequestHandler):
                 url = str(data.get("url") or "").strip()
                 if not url:
                     raise ValueError("请提供有效网址")
-                proxy = str(data.get("proxy") or "").strip()
+                proxy = validate_proxy_url(str(data.get("proxy") or "").strip())
                 browser_prof = str(data.get("browserProfile") or data.get("browser_profile") or "").strip()
                 allow_sniff = bool(data.get("allowBrowserSniff", True))
                 cookies: dict[str, str] | None = None
@@ -805,9 +890,10 @@ class Handler(BaseHTTPRequestHandler):
                     url,
                     media_dir=ROOT / "_media",
                     referer=str(data.get("referer") or "").strip(),
-                    proxy=str(data.get("proxy") or "").strip(),
+                    proxy=validate_proxy_url(str(data.get("proxy") or "").strip()),
                     allow_browser_sniff=bool(data.get("allowBrowserSniff", True)),
                 )
+                _mark_backup_dirty("media_fetch_url")
                 self.send_json(201, result)
             except PayloadTooLarge as exc:
                 self.send_json(413, {"error": str(exc)})
@@ -836,9 +922,10 @@ class Handler(BaseHTTPRequestHandler):
                     root=ROOT,
                     source_id=source_id,
                     referer=str(data.get("referer") or "").strip(),
-                    proxy=str(data.get("proxy") or "").strip(),
+                    proxy=validate_proxy_url(str(data.get("proxy") or "").strip()),
                     allow_browser_sniff=bool(data.get("allowBrowserSniff", True)),
                 )
+                _mark_backup_dirty("asset_fetch_url")
                 self.send_json(201, result)
             except PayloadTooLarge as exc:
                 self.send_json(413, {"error": str(exc)})
@@ -892,13 +979,17 @@ class Handler(BaseHTTPRequestHandler):
                 item_type = data.get("itemType") or data.get("item_type") or ""
                 item_id = data.get("itemId") or data.get("item_id") or ""
                 rating = data.get("rating") or ""
-                self.send_json(200, review.submit_review(item_type, item_id, rating))
+                res = review.submit_review(item_type, item_id, rating)
+                _mark_backup_dirty("review_submit")
+                self.send_json(200, res)
                 return True
             if path_only == "/api/review/reset" and method == "POST":
                 data = self.read_json()
                 item_type = data.get("itemType") or data.get("item_type") or ""
                 item_id = data.get("itemId") or data.get("item_id") or ""
-                self.send_json(200, review.reset_review(item_type, item_id))
+                res = review.reset_review(item_type, item_id)
+                _mark_backup_dirty("review_reset")
+                self.send_json(200, res)
                 return True
 
             if path_only == "/api/vocabulary/status" and method == "GET":
@@ -942,6 +1033,7 @@ class Handler(BaseHTTPRequestHandler):
                     note=data.get("note"),
                     mastered=data.get("mastered"),
                 )
+                _mark_backup_dirty("vocabulary_save")
                 self.send_json(201 if res["created"] else 200, res)
                 return True
             if path_only.startswith("/api/vocabulary/"):
@@ -950,10 +1042,14 @@ class Handler(BaseHTTPRequestHandler):
                     return False
                 if method == "PUT":
                     data = self.read_json()
-                    self.send_json(200, review.update_vocabulary(vocab_id, data))
+                    res = review.update_vocabulary(vocab_id, data)
+                    _mark_backup_dirty("vocabulary_update")
+                    self.send_json(200, res)
                     return True
                 if method == "DELETE":
-                    self.send_json(200, review.delete_vocabulary(vocab_id=vocab_id))
+                    res = review.delete_vocabulary(vocab_id=vocab_id)
+                    _mark_backup_dirty("vocabulary_delete")
+                    self.send_json(200, res)
                     return True
             return False
         except LookupError as exc:
@@ -995,6 +1091,30 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(401, {"error": "缺少或无效的内部启动令牌"})
             return True
         if self._is_read_only_mode() and method in ("POST", "PUT", "DELETE", "PATCH"):
+            if path in (
+                "/api/auto-backup/media-mirror/run",
+                "/api/auto-backup/media-mirror/cancel",
+                "/api/auto-backup/config",
+            ):
+                self.send_json(403, {
+                    "error": "只读模式下禁止修改自动备份或执行冷媒体同步操作",
+                    "readOnly": True,
+                })
+                return True
+            parts = [p for p in path.strip("/").split("/") if p]
+            if (
+                method == "DELETE"
+                and len(parts) in (6, 7)
+                and parts[0] == "api"
+                and parts[1] == "library"
+                and parts[3] == "chapters"
+                and parts[5] == "history"
+            ):
+                self.send_json(403, {
+                    "error": "只读模式下禁止删除章节历史快照",
+                    "readOnly": True,
+                })
+                return True
             if path not in ("/api/system/prepare-shutdown", "/api/storage/open-path"):
                 self.send_json(423, {
                     "error": "当前处于只读浏览模式，已禁用写入操作",
@@ -1046,6 +1166,15 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             try:
                 BrowserSession.close_all_active()
+            except Exception:
+                pass
+            try:
+                MEDIA_MIRROR.stop(timeout=2.0)
+            except Exception:
+                pass
+            try:
+                AUTO_BACKUP.stop(timeout=2.0)
+                AUTO_BACKUP.flush_if_dirty(reason="shutdown", timeout=4.0)
             except Exception:
                 pass
             checkpoint = STORE.checkpoint("TRUNCATE")
@@ -1129,6 +1258,8 @@ class Handler(BaseHTTPRequestHandler):
                     ROOT,
                     target,
                     file_path if isinstance(file_path, str) else None,
+                    backup_dir=self._auto_backup_manager().resolve_backup_dir(),
+                    media_mirror_dir=self._media_mirror_syncer().resolve_mirror_dir(),
                 )
                 self.send_json(200, result)
                 return True
@@ -1139,7 +1270,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, saved)
                 return True
             return False
-        except PayloadTooLarge as exc:
+        except (PayloadTooLarge, ConvertPayloadTooLarge) as exc:
             self.send_json(413, {"error": str(exc)})
         except PermissionError as exc:
             self.send_json(403, {"error": str(exc)})
@@ -1149,6 +1280,179 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
         except Exception as exc:
             self.send_json(500, {"error": str(exc)})
+        return True
+
+    def _auto_backup_manager(self) -> AutoBackupManager:
+        if AUTO_BACKUP.store is STORE:
+            return AUTO_BACKUP
+        return AutoBackupManager(
+            STORE,
+            LAYOUT if (DATA == LAYOUT.data_root and ROOT == LAYOUT.content_dir) else None,
+            search_index=STORE.search_index if getattr(STORE, "search_index", None) is not None else (
+                SEARCH if SEARCH.store is STORE else None
+            ),
+            read_only=self._is_read_only_mode(),
+        )
+
+    def _media_mirror_syncer(self) -> MediaMirrorSyncer:
+        if MEDIA_MIRROR.store is STORE and MEDIA_MIRROR.content_dir == ROOT.resolve():
+            return MEDIA_MIRROR
+        mgr = self._auto_backup_manager()
+        return MediaMirrorSyncer(
+            STORE,
+            ROOT,
+            layout=LAYOUT if (DATA == LAYOUT.data_root and ROOT == LAYOUT.content_dir) else None,
+            local_prefs_path=getattr(STORE, "local_prefs_path", None),
+            backup_dir_provider=mgr.resolve_backup_dir,
+            read_only=self._is_read_only_mode(),
+        )
+
+    def handle_auto_backup(self, method: str) -> bool:
+        path_only, _, query = self.path.partition("?")
+        if not path_only.startswith("/api/auto-backup"):
+            return False
+        parts = [unquote(p) for p in path_only.strip("/").split("/") if p]
+        params = dict(parse_qsl(query))
+        mgr = self._auto_backup_manager()
+        try:
+            if method == "GET" and parts == ["api", "auto-backup", "media-mirror", "status"]:
+                mirror_status = self._media_mirror_syncer().status()
+                if self._is_read_only_mode():
+                    mirror_status = {**mirror_status, "readOnly": True, "enabled": False}
+                self.send_json(200, mirror_status)
+                return True
+            if method == "POST" and parts == ["api", "auto-backup", "media-mirror", "run"]:
+                syncer = self._media_mirror_syncer()
+                if self._is_read_only_mode() or syncer.read_only:
+                    raise PermissionError("只读模式下禁止执行冷媒体同步操作")
+                raw_len = int(self.headers.get("Content-Length") or "0")
+                data = self.read_json() if raw_len > 0 else {}
+                strict_sha256 = bool(data.get("strict") or data.get("strictSha256") or False)
+                blocking = bool(data.get("blocking", False))
+                trigger = str(data.get("trigger") or "manual").strip() or "manual"
+                if blocking:
+                    res = syncer.run_sync(strict_sha256=strict_sha256, trigger=trigger)
+                else:
+                    res = syncer.start_async(strict_sha256=strict_sha256, trigger=trigger, require_enabled=False)
+                self.send_json(200, res)
+                return True
+            if method == "POST" and parts == ["api", "auto-backup", "media-mirror", "cancel"]:
+                syncer = self._media_mirror_syncer()
+                if self._is_read_only_mode() or syncer.read_only:
+                    raise PermissionError("只读模式下禁止操作冷媒体同步")
+                self.send_json(200, syncer.cancel())
+                return True
+            if method == "GET" and parts == ["api", "auto-backup", "status"]:
+                ab_status = mgr.status()
+                if self._is_read_only_mode():
+                    ab_status = {**ab_status, "readOnly": True, "enabled": False, "mediaMirrorEnabled": False, "health": "disabled"}
+                self.send_json(200, ab_status)
+                return True
+            if method == "PUT" and parts == ["api", "auto-backup", "config"]:
+                if self._is_read_only_mode() or mgr.read_only:
+                    raise PermissionError("只读模式下禁止修改自动备份配置")
+                data = self.read_json()
+                enabled = data.get("enabled") if "enabled" in data else None
+                backup_dir = data.get("backupDir") if "backupDir" in data else None
+                create_if_missing = bool(data.get("createIfMissing", True))
+                media_mirror_enabled = (
+                    data.get("mediaMirrorEnabled") if "mediaMirrorEnabled" in data else None
+                )
+                media_mirror_dir = (
+                    data.get("mediaMirrorDir") if "mediaMirrorDir" in data else None
+                )
+                self.send_json(
+                    200,
+                    mgr.update_config(
+                        enabled=enabled,
+                        backup_dir=backup_dir,
+                        create_if_missing=create_if_missing,
+                        media_mirror_enabled=media_mirror_enabled,
+                        media_mirror_dir=media_mirror_dir,
+                    ),
+                )
+                return True
+            if method == "POST" and parts == ["api", "auto-backup", "run"]:
+                raw_len = int(self.headers.get("Content-Length") or "0")
+                data = self.read_json() if raw_len > 0 else {}
+                trigger = str(data.get("trigger") or "manual").strip() or "manual"
+                raw_tier = str(data.get("tier") or "manual").strip() or "manual"
+                tier = raw_tier if raw_tier in ("manual", "realtime") else "manual"
+                res = mgr.create_snapshot(trigger=trigger, tier=tier, force=True)
+                self.send_json(200, {**res, "status": mgr.status()})
+                return True
+            if method == "GET" and parts == ["api", "auto-backup", "snapshots"]:
+                self.send_json(200, {"items": mgr.list_snapshots()})
+                return True
+            if method == "GET" and len(parts) == 5 and parts[:3] == ["api", "auto-backup", "snapshots"] and parts[4] == "download":
+                snap_id = parts[3]
+                snap_path = mgr.resolve_snapshot_path(snap_id)
+                self.send_file(snap_path, "application/zip", snap_path.name)
+                return True
+            if method == "POST" and parts == ["api", "auto-backup", "restore"]:
+                data = self.read_json()
+                snap_id = str(data.get("snapshotId") or "").strip()
+                if not snap_id:
+                    raise ValueError("请指定要恢复的快照 ID")
+                mode = str(data.get("mode") or "replace").strip().lower()
+                res = mgr.restore_snapshot(snap_id, mode=mode, rebuild_search_sync=False)
+                self.send_json(200, res)
+                return True
+            if method == "POST" and parts == ["api", "auto-backup", "import-restore"]:
+                content_type = (self.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                mode = (params.get("mode") or "merge").strip().lower()
+                fd, tmp_name = tempfile.mkstemp(prefix="ll-snap-import-", suffix=".koma-snap.zip")
+                os.close(fd)
+                tmp_path = Path(tmp_name)
+                try:
+                    if content_type == "application/json":
+                        data = self.read_json(max_bytes=MAX_SNAPSHOT_UPLOAD_BYTES)
+                        if "mode" in data and data["mode"]:
+                            mode = str(data["mode"]).strip().lower()
+                        raw_b64 = data.get("contentBase64")
+                        if not isinstance(raw_b64, str) or not raw_b64.strip():
+                            raise ValueError("请提供快照文件内容")
+                        binary = base64.b64decode(raw_b64.strip())
+                        tmp_path.write_bytes(binary)
+                    else:
+                        try:
+                            length = int(self.headers.get("content-length", "0") or 0)
+                        except (TypeError, ValueError) as exc:
+                            raise ValueError("无效的 Content-Length") from exc
+                        if length <= 0:
+                            raise ValueError("上传的快照文件不能为空")
+                        if length > MAX_SNAPSHOT_UPLOAD_BYTES:
+                            raise PayloadTooLarge(f"快照文件超过 {MAX_SNAPSHOT_UPLOAD_BYTES // (1024 * 1024)}MB 上限")
+                        remaining = length
+                        with tmp_path.open("wb") as out:
+                            while remaining > 0:
+                                chunk = self.rfile.read(min(256 * 1024, remaining))
+                                if not chunk:
+                                    break
+                                out.write(chunk)
+                                remaining -= len(chunk)
+                        if remaining > 0:
+                            raise ValueError("快照上传中断，文件不完整")
+                    res = mgr.import_and_restore_zip(tmp_path, mode=mode, rebuild_search_sync=False)
+                    self.send_json(200, res)
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+                return True
+            return False
+        except (PayloadTooLarge, ConvertPayloadTooLarge) as exc:
+            self.send_json(413, {"error": str(exc)})
+        except PermissionError as exc:
+            self.send_json(403, {"error": str(exc)})
+        except AutoBackupConflict as exc:
+            self.send_json(409, {"error": str(exc)})
+        except LookupError as exc:
+            self.send_json(404, {"error": str(exc)})
+        except (KeyError, TypeError, ValueError, base64.binascii.Error) as exc:
+            self.send_json(400, {"error": str(exc)})
+        except (AutoBackupError, MediaMirrorError) as exc:
+            self.send_json(500, {"error": str(exc)})
+        except Exception as exc:
+            self.send_json(500, {"error": f"自动备份操作失败：{exc}"})
         return True
 
     def handle_lan_transfer(self, method: str) -> bool:
@@ -1230,9 +1534,11 @@ class Handler(BaseHTTPRequestHandler):
                     label=label,
                     srclang=srclang,
                 )
+                _mark_backup_dirty("subtitles_set")
                 self.send_json(200, result)
                 return True
             result = CHAPTERS.clear_chapter_subtitles(source_id, page_id)
+            _mark_backup_dirty("subtitles_clear")
             self.send_json(200, result)
             return True
         except LookupError as exc:
@@ -1258,6 +1564,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.handle_storage("POST"):
             return
+        if self.handle_auto_backup("POST"):
+            return
         if self.handle_lan_transfer("POST"):
             return
         if self.handle_review("POST"):
@@ -1274,7 +1582,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.handle_media_inspect_and_fetch("POST"):
             return
-        if manage(self, "POST", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
+        if manage(self, "POST", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER, on_mutation=_mark_backup_dirty):
             return
         if self.path.partition("?")[0] == "/api/backup/restore":
             self._handle_backup_restore()
@@ -1329,6 +1637,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise IOError("媒体写入不完整")
                     with file_commit(STORE, ROOT, [(staged, relative)]):
                         STORE.save_media({"id": media_id, "filename": data.get("filename", media_id + ext), "content_type": content_type, "local_path": relative, "size": len(binary), "checksum": checksum, "created_at": utc_now()})
+                _mark_backup_dirty("media_upload")
                 self.send_json(201, {"id": media_id, "url": f"/content/_media/{media_id}{ext}", "contentType": content_type})
                 return
             if self.path == "/api/notes":
@@ -1336,6 +1645,7 @@ class Handler(BaseHTTPRequestHandler):
                 with IMPORTS.lock:
                     CHAPTERS.require_visible(note["source_id"],note["page_id"])
                     saved = STORE.save_note(note)
+                _mark_backup_dirty("note_create")
                 self.send_json(201, saved)
                 return
             self.send_json(404, {"error": "Not found"})
@@ -1390,8 +1700,9 @@ class Handler(BaseHTTPRequestHandler):
             active_search = STORE.search_index if getattr(STORE, "search_index", None) is not None else (SEARCH if SEARCH.store is STORE else None)
             if active_search is not None:
                 active_search.rebuild_all()
+            _mark_backup_dirty("backup_restore")
             self.send_json(200, result)
-        except PayloadTooLarge as exc:
+        except (PayloadTooLarge, ConvertPayloadTooLarge) as exc:
             self.send_json(413, {"error": str(exc)})
         except (KeyError, TypeError, ValueError) as exc:
             self.send_json(400, {"error": str(exc)})
@@ -1519,7 +1830,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "Not found"})
             return True
         rel_parts = [part for part in raw_rel.split("/") if part]
-        if not rel_parts or any(part in {".", ".."} for part in rel_parts):
+        if (
+            not rel_parts
+            or any(part in {".", ".."} for part in rel_parts)
+            or (len(rel_parts) >= 2 and rel_parts[1].lower() in {"source", "versions"})
+        ):
             if head_only:
                 self._send_empty(404)
             else:
@@ -1540,6 +1855,13 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_json(404, {"error": "Not found"})
             return True
+        resolved_rel_parts = target.relative_to(root_resolved).parts
+        if len(resolved_rel_parts) >= 2 and resolved_rel_parts[1].lower() in {"source", "versions"}:
+            if head_only:
+                self._send_empty(404)
+            else:
+                self.send_json(404, {"error": "Not found"})
+            return True
 
         try:
             file_size = target.stat().st_size
@@ -1551,6 +1873,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
         content_type = _guess_content_type(target)
+        is_active_doc = _is_active_content_doc(target, content_type)
         range_header = self.headers.get("Range")
         try:
             byte_range = _parse_byte_range(range_header, file_size)
@@ -1570,6 +1893,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.send_header("Content-Length", str(length))
             self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if is_active_doc:
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
             self.end_headers()
             if head_only:
                 return True
@@ -1592,6 +1918,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(file_size))
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if is_active_doc:
+            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
         self.end_headers()
         if head_only:
             return True
@@ -1610,6 +1939,65 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_empty(404)
 
+    def serve_original_html(self, path_only: str) -> bool:
+        """Serve read-only original HTML inside a strict offline-sandbox CSP."""
+        if not path_only.startswith("/api/library/") or not path_only.endswith("/original-html"):
+            return False
+        raw_parts = [p for p in path_only.strip("/").split("/") if p]
+        if len(raw_parts) != 6 or raw_parts[:2] != ["api", "library"] or raw_parts[3] != "chapters" or raw_parts[5] != "original-html":
+            return False
+        # Reject raw traversal segments before and after percent-decoding.
+        for seg in (raw_parts[2], raw_parts[4]):
+            decoded = unquote(seg)
+            if not decoded or "/" in decoded or "\\" in decoded or ".." in decoded or "\x00" in decoded:
+                self.send_json(400, {"error": "非法的资料源或章节路径"})
+                return True
+        source_id = unquote(raw_parts[2])
+        page_id = unquote(raw_parts[4])
+        try:
+            body = CHAPTERS.read_original_html(source_id, page_id)
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+            return True
+        except LookupError as exc:
+            self.send_json(404, {"error": str(exc)})
+            return True
+        except OSError:
+            self.send_json(404, {"error": "原版 HTML 文件不可读取"})
+            return True
+
+        frame_ancestors = (
+            "'self' tauri: http://tauri.localhost https://tauri.localhost http://localhost:5178 http://127.0.0.1:5178"
+            if (os.environ.get("LEARNING_INTERNAL_TOKEN") or "").strip()
+            else "'self'"
+        )
+        csp = (
+            "default-src 'none'; "
+            "style-src 'unsafe-inline' 'self' data:; "
+            "img-src 'self' data: blob:; "
+            "font-src 'self' data:; "
+            "media-src 'self' data: blob:; "
+            "script-src 'unsafe-inline'; "
+            "connect-src 'none'; "
+            "form-action 'none'; "
+            "base-uri 'none'; "
+            "object-src 'none'; "
+            f"frame-ancestors {frame_ancestors}"
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Security-Policy", csp)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        return True
+
     def do_GET(self) -> None:
         METRICS["requests"] += 1
         path_only, _, query = self.path.partition("?")
@@ -1621,6 +2009,8 @@ class Handler(BaseHTTPRequestHandler):
         if clean_path.startswith("/api/chapter-order/") and clean_path.count("/") == 3:
             return self.chapter_order(unquote(clean_path.split("/", 3)[3]), False)
         if self.serve_content(path_only, head_only=False):
+            return
+        if self.serve_original_html(path_only):
             return
         if self.handle_mcp_endpoint("GET"):
             return
@@ -1637,6 +2027,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.handle_convert("GET"):
             return
         if self.handle_storage("GET"):
+            return
+        if self.handle_auto_backup("GET"):
             return
         if self.handle_lan_transfer("GET"):
             return
@@ -1828,7 +2220,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.handle_convert("DELETE"):
             return
-        if manage(self, "DELETE", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
+        if manage(self, "DELETE", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER, on_mutation=_mark_backup_dirty):
             return
         if self.path == "/api/diagnostics" or self.path.startswith("/api/diagnostics?"):
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
@@ -1838,6 +2230,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/api/notes/"):
             STORE.delete_note(unquote(self.path.removeprefix("/api/notes/")))
+            _mark_backup_dirty("note_delete")
             self.send_json(204, {})
             return
         self.send_json(404, {"error": "Not found"})
@@ -1854,6 +2247,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"error": "无效的章节顺序"})
             with STORE.lock, STORE.db() as conn:
                 conn.execute("INSERT OR REPLACE INTO chapter_orders VALUES (?,?)", (source_id, descending))
+            _mark_backup_dirty("chapter_order_update")
         else:
             with STORE.db() as conn:
                 row = conn.execute("SELECT descending FROM chapter_orders WHERE source_id=?", (source_id,)).fetchone()
@@ -1870,11 +2264,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.handle_storage("PUT"):
             return
+        if self.handle_auto_backup("PUT"):
+            return
         if self.handle_review("PUT"):
             return
         if self.handle_import("PUT"):
             return
-        if manage(self, "PUT", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER):
+        if manage(self, "PUT", STORE, CHAPTERS, IMPORTS, TRASH_CLEANER, on_mutation=_mark_backup_dirty):
             return
         if self.path.startswith("/api/notes/"):
             note_id = unquote(self.path.removeprefix("/api/notes/").partition("?")[0])
@@ -1887,6 +2283,7 @@ class Handler(BaseHTTPRequestHandler):
                 with IMPORTS.lock:
                     CHAPTERS.require_visible(existing["source_id"], existing["page_id"])
                     saved = STORE.update_note(note_id, changes)
+                _mark_backup_dirty("note_update")
                 return self.send_json(200, saved)
             except (ChapterConflict, NoteConflict) as exc:
                 return self.send_json(409, {"error": str(exc)})
@@ -1936,6 +2333,7 @@ if __name__ == "__main__":
         TRASH_CLEANER.start_background()
         IMPORTS.start_workers()
         SEARCH.ensure_ready_background()
+        AUTO_BACKUP.start()
 
     _shutdown_once = threading.Event()
 
@@ -1951,6 +2349,15 @@ if __name__ == "__main__":
             IMPORTS.shutdown(timeout=8.0)
         finally:
             BrowserSession.close_all_active()
+            try:
+                MEDIA_MIRROR.stop(timeout=2.0)
+            except Exception:
+                pass
+            try:
+                AUTO_BACKUP.stop(timeout=2.0)
+                AUTO_BACKUP.flush_if_dirty(reason="shutdown", timeout=4.0)
+            except Exception:
+                pass
             try:
                 STORE.checkpoint("TRUNCATE")
             except Exception:

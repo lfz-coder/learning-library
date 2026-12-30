@@ -1,0 +1,972 @@
+/* ============================================================================
+   Material Skin: GLASS (透明玻璃 · Liquid Glass · 冰川晶透 / 黑曜晶透)
+   Pure CSS, zero Canvas, zero JS listeners — driven by `<html data-material="glass">`.
+   - Luminous multi-point ambient aurora backdrop so translucent glass genuinely refracts light
+   - High-clarity translucent fills + 1px sharp top/top-left specular rim + diagonal glass sheen
+   - 60fps-safe backdrop-filter restricted to primary shell & overlay containers
+   - Synced article rich-text frames (code, figures, draw.io, Mermaid, tables, quotes, callouts, details)
+     while keeping prose, code glyphs, math, images & vector diagrams 100% crisp and high-contrast
+   ============================================================================ */
+
+/* Theme picker preview tile — crystal aurora glass with specular reflection */
+.koma-theme-preview.is-style-glass {
+  position: relative;
+  border-radius: 13px;
+  border-width: 1px;
+  border-color: rgba(255, 255, 255, 0.86);
+  background-color: #e6f2ff;
+  background-image:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.14) 44%, transparent 66%, rgba(255, 255, 255, 0.28) 100%),
+    radial-gradient(circle at 18% 20%, rgba(56, 189, 248, 0.34), transparent 58%),
+    radial-gradient(circle at 86% 84%, rgba(244, 114, 182, 0.22), transparent 56%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 1px 0 0 rgba(255, 255, 255, 0.72),
+    inset 0 -1px 0 rgba(96, 165, 250, 0.22),
+    0 6px 16px rgba(30, 64, 135, 0.14);
+}
+
+.koma-theme-card.is-style-glass.is-dark .koma-theme-preview.is-style-glass {
+  border-color: rgba(186, 220, 255, 0.28);
+  background-color: #101828;
+  background-image:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.04) 44%, transparent 66%, rgba(147, 197, 253, 0.12) 100%),
+    radial-gradient(circle at 18% 20%, rgba(56, 139, 253, 0.34), transparent 60%),
+    radial-gradient(circle at 86% 84%, rgba(139, 92, 246, 0.28), transparent 58%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 1px 0 0 rgba(186, 220, 255, 0.18),
+    0 8px 18px rgba(0, 0, 0, 0.48);
+}
+
+/* ============================================================================
+   Material Tokens — Glass Light (冰川晶透) & Glass Dark (黑曜晶透)
+   ============================================================================ */
+
+:root[data-material="glass"] {
+  --radius-card: 18px;
+  --radius-control: 13px;
+  --radius-sheet: 24px;
+  --glass-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Light defaults (glass-glacier · 冰川晶透) */
+  --glass-aurora:
+    radial-gradient(700px circle at 8% 8%, rgba(56, 189, 248, 0.32), transparent 56%),
+    radial-gradient(600px circle at 90% 10%, rgba(244, 114, 182, 0.20), transparent 54%),
+    radial-gradient(660px circle at 86% 88%, rgba(129, 140, 248, 0.24), transparent 56%),
+    radial-gradient(540px circle at 14% 88%, rgba(45, 212, 191, 0.18), transparent 54%);
+  --glass-pane-fill: rgba(252, 254, 255, 0.68);
+  --glass-shell-fill: rgba(255, 255, 255, 0.48);
+  --glass-panel-fill: rgba(255, 255, 255, 0.62);
+  --glass-card-fill: rgba(255, 255, 255, 0.46);
+  --glass-control-fill: rgba(255, 255, 255, 0.58);
+  --glass-hover-fill: rgba(255, 255, 255, 0.76);
+  --glass-active-fill: rgba(37, 99, 235, 0.13);
+  --glass-pocket-fill: rgba(236, 245, 255, 0.56);
+
+  --glass-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.62) 0%,
+    rgba(255, 255, 255, 0.14) 38%,
+    rgba(255, 255, 255, 0.02) 64%,
+    rgba(255, 255, 255, 0.22) 100%
+  );
+  --glass-sheen-hover: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.82) 0%,
+    rgba(255, 255, 255, 0.24) 40%,
+    rgba(255, 255, 255, 0.05) 66%,
+    rgba(191, 219, 254, 0.26) 100%
+  );
+  --glass-sheen-bar: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.58) 0%,
+    rgba(255, 255, 255, 0.12) 100%
+  );
+
+  --glass-edge: rgba(124, 168, 224, 0.24);
+  --glass-edge-outer: rgba(110, 160, 224, 0.20);
+  --glass-edge-accent: rgba(59, 130, 246, 0.48);
+  --glass-code-mat: rgba(252, 254, 255, 0.88);
+  --glass-row-alt: rgba(219, 234, 254, 0.24);
+  --glass-row-hover: rgba(59, 130, 246, 0.10);
+
+  --glass-shadow-lg:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 16px 38px rgba(20, 62, 128, 0.12),
+    0 4px 12px rgba(20, 62, 128, 0.06);
+
+  --glass-shadow-md:
+    inset 0 1px 0 rgba(255, 255, 255, 0.64),
+    0 6px 18px rgba(20, 62, 128, 0.08),
+    0 1px 4px rgba(20, 62, 128, 0.04);
+
+  --glass-shadow-sm:
+    inset 0 1px 0 rgba(255, 255, 255, 0.56),
+    0 2px 8px rgba(20, 62, 128, 0.06);
+
+  --glass-shadow-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 1px 0 0 rgba(255, 255, 255, 0.62),
+    0 10px 26px rgba(30, 82, 168, 0.16),
+    0 3px 10px rgba(37, 99, 235, 0.10);
+
+  --glass-shadow-press:
+    inset 0 2px 6px rgba(20, 62, 128, 0.14),
+    0 1px 4px rgba(20, 62, 128, 0.06);
+
+  --glass-shadow-btn:
+    inset 0 1px 0 rgba(255, 255, 255, 0.48),
+    0 6px 18px rgba(37, 99, 235, 0.28);
+
+  --glass-pocket-shadow:
+    inset 0 1.5px 4px rgba(20, 62, 128, 0.08);
+
+  --glass-focus-ring: 0 0 0 3px rgba(37, 99, 235, 0.20);
+
+  --glass-blur-shell: blur(10px) saturate(165%) brightness(1.03);
+  --glass-blur-panel: blur(12px) saturate(175%) brightness(1.04);
+}
+
+:root[data-theme="glass-obsidian"] {
+  --glass-aurora:
+    radial-gradient(720px circle at 10% 10%, rgba(56, 139, 253, 0.30), transparent 56%),
+    radial-gradient(620px circle at 90% 12%, rgba(139, 92, 246, 0.24), transparent 54%),
+    radial-gradient(660px circle at 84% 88%, rgba(34, 211, 238, 0.18), transparent 56%),
+    radial-gradient(540px circle at 14% 88%, rgba(45, 212, 191, 0.14), transparent 54%);
+  --glass-pane-fill: rgba(13, 19, 31, 0.74);
+  --glass-shell-fill: rgba(18, 27, 44, 0.48);
+  --glass-panel-fill: rgba(20, 30, 48, 0.66);
+  --glass-card-fill: rgba(24, 36, 56, 0.46);
+  --glass-control-fill: rgba(28, 42, 66, 0.56);
+  --glass-hover-fill: rgba(38, 56, 86, 0.68);
+  --glass-active-fill: rgba(96, 165, 250, 0.20);
+  --glass-pocket-fill: rgba(12, 18, 30, 0.56);
+
+  --glass-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(186, 220, 255, 0.05) 38%,
+    rgba(255, 255, 255, 0) 64%,
+    rgba(147, 197, 253, 0.08) 100%
+  );
+  --glass-sheen-hover: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(186, 220, 255, 0.09) 40%,
+    rgba(255, 255, 255, 0.01) 66%,
+    rgba(147, 197, 253, 0.14) 100%
+  );
+  --glass-sheen-bar: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.01) 100%
+  );
+
+  --glass-edge: rgba(196, 224, 255, 0.13);
+  --glass-edge-outer: rgba(96, 165, 250, 0.15);
+  --glass-edge-accent: rgba(96, 165, 250, 0.48);
+  --glass-code-mat: rgba(14, 20, 32, 0.88);
+  --glass-row-alt: rgba(147, 197, 253, 0.05);
+  --glass-row-hover: rgba(96, 165, 250, 0.13);
+
+  --glass-shadow-lg:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 18px 42px rgba(0, 0, 0, 0.50),
+    0 4px 12px rgba(0, 0, 0, 0.30);
+
+  --glass-shadow-md:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 8px 22px rgba(0, 0, 0, 0.34),
+    0 2px 6px rgba(0, 0, 0, 0.22);
+
+  --glass-shadow-sm:
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    0 3px 10px rgba(0, 0, 0, 0.26);
+
+  --glass-shadow-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.30),
+    inset 1px 0 0 rgba(186, 220, 255, 0.18),
+    0 12px 30px rgba(0, 0, 0, 0.48),
+    0 3px 12px rgba(56, 139, 253, 0.22);
+
+  --glass-shadow-press:
+    inset 0 2px 7px rgba(0, 0, 0, 0.46),
+    0 1px 4px rgba(0, 0, 0, 0.26);
+
+  --glass-shadow-btn:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 6px 20px rgba(56, 139, 253, 0.28);
+
+  --glass-pocket-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.34);
+
+  --glass-focus-ring: 0 0 0 3px rgba(96, 165, 250, 0.24);
+
+  --glass-blur-shell: blur(10px) saturate(155%);
+  --glass-blur-panel: blur(12px) saturate(165%);
+}
+
+/* ============================================================================
+   1. Ambient Aurora Canvas & Primary Glass Shell (60fps-safe blur)
+   ============================================================================ */
+
+:root[data-material="glass"] .reading-app {
+  background-color: var(--bg);
+  background-image: var(--glass-aurora);
+  background-attachment: fixed;
+}
+
+:root[data-material="glass"] .center-stage,
+:root[data-material="glass"] .reading-main {
+  background-color: var(--glass-pane-fill);
+  background-image: none;
+}
+
+:root[data-material="glass"] .snapshot,
+:root[data-material="glass"] .editable-body {
+  background-image: none;
+}
+
+:root[data-material="glass"] .app-bar {
+  background-color: var(--glass-shell-fill);
+  background-image: var(--glass-sheen-bar);
+  -webkit-backdrop-filter: blur(10px) saturate(165%) brightness(1.03);
+  backdrop-filter: blur(10px) saturate(165%) brightness(1.03);
+  border-bottom: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .catalog-rail,
+:root[data-material="glass"] .companion-rail {
+  background-color: var(--glass-shell-fill);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(10px) saturate(165%) brightness(1.03);
+  backdrop-filter: blur(10px) saturate(165%) brightness(1.03);
+  border-color: var(--glass-edge);
+}
+
+:root[data-material="glass"] .mobile-bottom-nav {
+  background-color: var(--glass-panel-fill);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(12px) saturate(175%) brightness(1.04);
+  backdrop-filter: blur(12px) saturate(175%) brightness(1.04);
+  border: 1px solid var(--glass-edge);
+  border-radius: 22px 22px 0 0;
+  box-shadow: var(--glass-shadow-md);
+}
+
+/* ============================================================================
+   2. Overlays, Drawers, Popovers & Floating Sheets — Liquid Crystal Panels
+   ============================================================================ */
+
+:root[data-material="glass"] .settings-panel,
+:root[data-material="glass"] .export-panel,
+:root[data-material="glass"] .app-select-menu,
+:root[data-material="glass"] .app-select-sheet,
+:root[data-material="glass"] .cmdk-dialog,
+:root[data-material="glass"] dialog.library-dialog .dialog-shell,
+:root[data-material="glass"] dialog.review-dialog .dialog-shell,
+:root[data-material="glass"] dialog.chapter-history-dialog .dialog-shell,
+:root[data-material="glass"] .floating-sheet-card,
+:root[data-material="glass"] .sticky-sheet-shell,
+:root[data-material="glass"] .selection-toolbar,
+:root[data-material="glass"] .annotation-popover,
+:root[data-material="glass"] .koma-drawer-content {
+  background-color: var(--glass-panel-fill);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(12px) saturate(175%) brightness(1.04);
+  backdrop-filter: blur(12px) saturate(175%) brightness(1.04);
+  border: 1px solid var(--glass-edge);
+  border-radius: 22px;
+  box-shadow: var(--glass-shadow-lg);
+}
+
+/* ============================================================================
+   3. Cards & Theme Category Accordions — Specular Crystal Surfaces (No Nested Blur)
+   ============================================================================ */
+
+:root[data-material="glass"] .companion-card,
+:root[data-material="glass"] .annotation-item,
+:root[data-material="glass"] .note-card,
+:root[data-material="glass"] .review-card,
+:root[data-material="glass"] .storage-card,
+:root[data-material="glass"] .mcp-card,
+:root[data-material="glass"] .source-card,
+:root[data-material="glass"] .theme-cat.is-open {
+  background-color: var(--glass-card-fill);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-edge);
+  border-radius: 18px;
+  box-shadow: var(--glass-shadow-md);
+}
+
+:root[data-material="glass"] .theme-cat:not(.is-open) {
+  background-color: color-mix(in srgb, var(--glass-card-fill) 86%, transparent);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-edge);
+  border-radius: 16px;
+  box-shadow: var(--glass-shadow-sm);
+}
+
+/* Preserve glass translucency & specular sheen on accordion header states */
+:root[data-material="glass"] .theme-cat .theme-cat-header {
+  border-radius: 15px;
+  background-color: transparent;
+  background-image: none;
+}
+
+:root[data-material="glass"] .theme-cat .theme-cat-header:is(
+  :hover,
+  :focus-visible,
+  [aria-expanded="true"]
+):not(:disabled) {
+  background-color: transparent;
+  background-image: var(--glass-sheen-hover);
+  border-color: transparent;
+}
+
+:root[data-material="glass"] .theme-cat .theme-cat-header:is(
+  :active,
+  [data-touch-pressed]
+):not(:disabled) {
+  background-color: var(--glass-active-fill);
+  background-image: var(--glass-sheen);
+  border-color: transparent;
+}
+
+/* ============================================================================
+   4. Buttons, Pills, Navigation Items & Theme Cards — Specular Rim on ALL States
+   ============================================================================ */
+
+:root[data-material="glass"] .btn-primary,
+:root[data-material="glass"] .chapter-pill-btn,
+:root[data-material="glass"] .rich-drawio-edit-btn {
+  background-color: color-mix(in srgb, var(--accent) 88%, transparent);
+  background-image: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.36) 0%,
+    rgba(255, 255, 255, 0.08) 44%,
+    transparent 68%
+  );
+  color: var(--accent-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 60%, rgba(255, 255, 255, 0.65));
+  border-radius: 999px;
+  box-shadow: var(--glass-shadow-btn);
+}
+
+:root[data-material="glass"] :is(.btn-primary, .chapter-pill-btn, .rich-drawio-edit-btn):is(
+  :hover,
+  :active,
+  :focus-visible,
+  [data-touch-pressed]
+):not(:disabled) {
+  background-color: var(--accent-hover, var(--accent));
+  background-image: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.44) 0%,
+    rgba(255, 255, 255, 0.12) 48%,
+    transparent 72%
+  );
+  color: var(--accent-ink);
+}
+
+:root[data-material="glass"] .app-bar .top-btn,
+:root[data-material="glass"] .top-search-pill,
+:root[data-material="glass"] .rail-footer-btn,
+:root[data-material="glass"] .chapter-pager button,
+:root[data-material="glass"] .settings-pill,
+:root[data-material="glass"] .rail-filter-pill,
+:root[data-material="glass"] .btn-ghost,
+:root[data-material="glass"] .btn-icon,
+:root[data-material="glass"] .settings-sound-preview-btn {
+  border-radius: 13px;
+}
+
+:root[data-material="glass"] .app-bar .top-btn.active,
+:root[data-material="glass"] .app-bar .top-btn-accent,
+:root[data-material="glass"] .top-search-pill,
+:root[data-material="glass"] .rail-footer-btn,
+:root[data-material="glass"] .chapter-pager button,
+:root[data-material="glass"] .pager-card,
+:root[data-material="glass"] .settings-pill,
+:root[data-material="glass"] .rail-filter-pill,
+:root[data-material="glass"] .tree-row.selected,
+:root[data-material="glass"] .tree-row.active,
+:root[data-material="glass"] .toc-item.active,
+:root[data-material="glass"] .companion-tab.active,
+:root[data-material="glass"] .settings-sound-preview-btn,
+:root[data-material="glass"] .koma-theme-card,
+:root[data-material="glass"] .theme-card {
+  background-color: var(--glass-control-fill);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .tree-row {
+  border: 1px solid transparent;
+}
+
+:root[data-material="glass"] .tree-row.active,
+:root[data-material="glass"] .tree-row.selected,
+:root[data-material="glass"] .toc-item.active,
+:root[data-material="glass"] .koma-theme-card.active,
+:root[data-material="glass"] .theme-card.active {
+  background-color: var(--glass-active-fill);
+  background-image: var(--glass-sheen-hover);
+  border-color: var(--glass-edge-accent);
+  box-shadow: var(--glass-shadow-hover);
+}
+
+:root[data-material="glass"] .pager-card,
+:root[data-material="glass"] .koma-theme-card,
+:root[data-material="glass"] .theme-card {
+  border-radius: 16px;
+}
+
+/* Universal interactive glass guard — never regress to flat solid fills */
+:root[data-material="glass"] :is(
+  .app-bar .top-btn,
+  .app-bar .top-btn-accent,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .btn-ghost,
+  .btn-icon,
+  .settings-sound-preview-btn,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .source-option,
+  .source-dropdown-heading.is-collapsible,
+  .tree-row,
+  .toc-item,
+  .companion-tab,
+  .app-select-trigger,
+  .app-select-option,
+  .app-select-sheet-option,
+  .app-select-sheet-close,
+  .segmented button,
+  .framework-pill,
+  .mobile-bottom-nav button,
+  .rich-drawio-btn,
+  .rich-drawio-tab,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .snapshot .nav-tabs [role="tab"],
+  .snapshot .nav-tabs .tab-sync-btn
+):is(
+  :hover,
+  :active,
+  :focus-visible,
+  .active,
+  .is-active,
+  .selected,
+  [aria-expanded="true"],
+  [aria-selected="true"],
+  [data-touch-pressed]
+):not(:disabled) {
+  background-image: var(--glass-sheen-hover);
+}
+
+:root[data-material="glass"] :is(
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .btn-ghost,
+  .btn-icon,
+  .tree-row,
+  .toc-item,
+  .companion-tab,
+  .source-option,
+  .app-select-option,
+  .app-select-sheet-option,
+  .segmented button,
+  .framework-pill
+):hover:not(:disabled):not(.active):not(.selected) {
+  background-color: var(--glass-hover-fill);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .app-bar .top-btn-accent:hover:not(:disabled),
+:root[data-material="glass"] .rich-drawio-tab.is-active {
+  background-color: var(--accent);
+  background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.34), transparent 64%);
+  color: var(--accent-ink);
+}
+
+:root[data-material="glass"] .settings-badge,
+:root[data-material="glass"] .sound-pack-pill,
+:root[data-material="glass"] .status-pill,
+:root[data-material="glass"] .tag-pill,
+:root[data-material="glass"] .sticky-sheet-badge,
+:root[data-material="glass"] .rich-drawio-badge {
+  border-radius: 999px;
+  background-color: var(--glass-control-fill);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+/* ============================================================================
+   5. Inputs, Selects, Segmented Tracks & Switches — Crystal Recessed Wells
+   ============================================================================ */
+
+:root[data-material="glass"] .search-box,
+:root[data-material="glass"] .app-select-trigger,
+:root[data-material="glass"] .segmented,
+:root[data-material="glass"] .companion-tabs {
+  border-radius: 13px;
+  background-color: var(--glass-pocket-fill);
+  background-image: var(--glass-sheen-bar);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-pocket-shadow);
+}
+
+:root[data-material="glass"] .search-box:hover,
+:root[data-material="glass"] .app-select-trigger:hover:not(:disabled) {
+  border-color: var(--glass-edge-accent);
+  background-color: var(--glass-control-fill);
+}
+
+:root[data-material="glass"] .search-box:focus-within,
+:root[data-material="glass"] .app-select-trigger:focus-visible {
+  background-color: var(--glass-control-fill);
+  border-color: var(--accent);
+  box-shadow: var(--glass-focus-ring);
+}
+
+:root[data-material="glass"] .segmented button.active {
+  border-radius: 10px;
+  background-color: var(--glass-hover-fill);
+  background-image: var(--glass-sheen-hover);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .koma-switch.settings-switch {
+  border-radius: 999px;
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-pocket-shadow);
+}
+
+:root[data-material="glass"] .koma-switch.settings-switch[data-state="checked"],
+:root[data-material="glass"] .koma-switch.settings-switch[data-state="checked"]:hover:not(:disabled) {
+  background-color: var(--accent);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.28), transparent 68%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 3px 12px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+
+/* ============================================================================
+   6. Article Rich-Text Container Blocks — Liquid Glass Frames, Sharp Content
+   ============================================================================ */
+
+/* 6A. Code Blocks */
+:root[data-material="glass"] .snapshot .code-copy-outer-scaffold {
+  padding: 36px 7px 7px;
+  border-radius: 18px;
+  background-color: var(--glass-card-fill);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow-md);
+}
+
+:root[data-material="glass"] .snapshot .code-copy-outer-scaffold[data-lang]::before {
+  left: 16px;
+  top: 12px;
+  color: var(--ink-strong);
+  opacity: 0.84;
+}
+
+:root[data-material="glass"] .snapshot .code-copy-outer-scaffold pre {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-edge-outer);
+  border-left: 3.5px solid var(--accent);
+  background-color: var(--glass-code-mat);
+  background-image: none;
+  box-shadow: var(--glass-pocket-shadow);
+}
+
+:root[data-material="glass"] .snapshot pre:not(.code-copy-outer-scaffold pre):not(.cell-output pre),
+:root[data-material="glass"] .editable-body pre {
+  border-radius: 18px;
+  border: 1px solid var(--glass-edge);
+  border-left: 4px solid var(--accent);
+  background-color: var(--glass-code-mat);
+  background-image: none;
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .snapshot pre[data-lang]:not(.code-copy-outer-scaffold pre) {
+  padding-top: 42px;
+  background-image:
+    linear-gradient(180deg, transparent 0 34px, var(--glass-code-mat) 34px 100%),
+    var(--glass-sheen-bar);
+  background-size: 100% 100%, 100% 34px;
+  background-repeat: no-repeat;
+}
+
+:root[data-material="glass"] .snapshot .code-copy-button {
+  top: 7px;
+  right: 10px;
+  border-radius: 999px;
+  padding: 4px 11px;
+  background-color: var(--glass-control-fill);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-edge);
+  color: var(--ink);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .snapshot .cell-output {
+  border-radius: 14px;
+  border: 1px solid var(--glass-edge-outer);
+  background-color: var(--glass-code-mat);
+  box-shadow: var(--glass-pocket-shadow);
+}
+
+/* 6B. Figures, Draw.io & Mermaid Cards — Specular Glass Showcase Frame, Crisp Media */
+:root[data-material="glass"] .snapshot figure:not(.rich-drawio),
+:root[data-material="glass"] .editable-body figure:not(.rich-drawio),
+:root[data-material="glass"] figure.rich-drawio,
+:root[data-material="glass"] .snapshot .rich-mermaid,
+:root[data-material="glass"] .editable-body .rich-mermaid-editor {
+  border-radius: 20px;
+  background-color: var(--glass-card-fill);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow-md);
+}
+
+:root[data-material="glass"] .snapshot figure:not(.rich-drawio),
+:root[data-material="glass"] .editable-body figure:not(.rich-drawio) {
+  padding: 15px;
+}
+
+:root[data-material="glass"] .snapshot figure:not(.rich-drawio) img,
+:root[data-material="glass"] .editable-body figure:not(.rich-drawio) img {
+  border-radius: 12px;
+  box-shadow: 0 3px 14px rgba(15, 23, 42, 0.14);
+}
+
+:root[data-material="glass"] .rich-drawio-toolbar {
+  background-color: var(--glass-shell-fill);
+  background-image: var(--glass-sheen-bar);
+  border-bottom: 1px solid var(--glass-edge);
+}
+
+:root[data-material="glass"] .rich-drawio-actions {
+  border-radius: 12px;
+  background-color: var(--glass-pocket-fill);
+  box-shadow: var(--glass-pocket-shadow);
+}
+
+:root[data-material="glass"] .rich-drawio-btn {
+  border-radius: 9px;
+  background-color: var(--glass-control-fill);
+  background-image: var(--glass-sheen);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .rich-drawio-canvas,
+:root[data-material="glass"] .snapshot .rich-mermaid-canvas,
+:root[data-material="glass"] .editable-body .rich-mermaid-canvas {
+  background-color: var(--bg-elevated);
+  background-image: none;
+}
+
+:root[data-material="glass"] .snapshot .rich-mermaid,
+:root[data-material="glass"] .editable-body .rich-mermaid-editor {
+  padding: 13px;
+}
+
+:root[data-material="glass"] .snapshot .rich-mermaid-canvas,
+:root[data-material="glass"] .editable-body .rich-mermaid-canvas {
+  padding: 14px;
+  border-radius: 13px;
+  border: 1px solid var(--glass-edge-outer);
+}
+
+/* 6C. Tables — Crystal Glass Frame & Glossy Header */
+:root[data-material="glass"] .snapshot .snapshot-table-scroll,
+:root[data-material="glass"] .snapshot > table {
+  border-radius: 18px;
+  border: 1px solid var(--glass-edge);
+  background-color: var(--glass-code-mat);
+  background-image: none;
+  box-shadow: var(--glass-shadow-md);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+:root[data-material="glass"] .snapshot thead th,
+:root[data-material="glass"] .snapshot th {
+  background-color: var(--glass-shell-fill);
+  background-image: var(--glass-sheen-bar);
+  border-bottom: 1px solid var(--glass-edge-outer);
+  color: var(--ink-strong);
+}
+
+:root[data-material="glass"] .snapshot tbody tr:nth-child(even) {
+  background-color: var(--glass-row-alt);
+}
+
+:root[data-material="glass"] .snapshot tbody tr:hover {
+  background-color: var(--glass-row-hover);
+}
+
+:root[data-material="glass"] .snapshot .snapshot-table-reset-btn {
+  border-radius: 999px;
+  background-color: var(--glass-control-fill);
+  background-image: var(--glass-sheen);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+/* 6D. Blockquotes, Callouts, Details & Framework Tabs */
+:root[data-material="glass"] .snapshot blockquote,
+:root[data-material="glass"] .editable-body blockquote,
+:root[data-material="glass"] .snapshot .callout,
+:root[data-material="glass"] .snapshot .admonition {
+  padding: 15px 19px;
+  border-radius: 18px;
+  border: 1px solid var(--glass-edge);
+  border-left: 4px solid var(--accent);
+  background-color: var(--glass-card-fill);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--glass-shadow-sm);
+  color: var(--ink);
+}
+
+:root[data-material="glass"] .snapshot .callout-warning,
+:root[data-material="glass"] .snapshot .admonition.warning {
+  border-left-color: var(--warn);
+  background-color: color-mix(in srgb, var(--warn-soft) 72%, var(--glass-card-fill));
+}
+
+:root[data-material="glass"] .snapshot .callout-important,
+:root[data-material="glass"] .snapshot .admonition.danger {
+  border-left-color: var(--danger);
+  background-color: color-mix(in srgb, var(--danger-soft) 72%, var(--glass-card-fill));
+}
+
+:root[data-material="glass"] .snapshot details.rich-details,
+:root[data-material="glass"] .editable-body .rich-details {
+  border-radius: 18px;
+  border: 1px solid var(--glass-edge);
+  background-color: var(--glass-card-fill);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .snapshot details.rich-details > summary {
+  padding: 12px 16px;
+  background-color: transparent;
+  background-image: none;
+}
+
+:root[data-material="glass"] .snapshot details.rich-details > summary:is(:hover, :active, :focus-visible, [data-touch-pressed]) {
+  background-color: transparent;
+  background-image: var(--glass-sheen-hover);
+}
+
+:root[data-material="glass"] .snapshot details.rich-details > .rich-details-body {
+  background-color: var(--glass-code-mat);
+  background-image: none;
+  border-top: 1px solid var(--glass-edge-outer);
+}
+
+:root[data-material="glass"] .framework-bar,
+:root[data-material="glass"] .snapshot .panel-tabset:not(.framework-seamless) {
+  border-radius: 18px;
+  border: 1px solid var(--glass-edge);
+  background-color: var(--glass-card-fill);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .snapshot .panel-tabset:not(.framework-seamless) .tab-content {
+  background-color: var(--glass-code-mat);
+  background-image: none;
+}
+
+/* ============================================================================
+   7. Pure-CSS Specular Float & Crisp Tap Motion
+   ============================================================================ */
+
+:root[data-material="glass"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .theme-cat-header,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .companion-card,
+  .annotation-item,
+  .note-card,
+  .tree-row,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+) {
+  transition:
+    transform 180ms var(--glass-ease),
+    box-shadow 180ms var(--glass-ease),
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+
+@media (hover: hover) {
+  :root[data-material="glass"] :where(
+    .btn-primary,
+    .chapter-pill-btn,
+    .chapter-pager button,
+    .pager-card,
+    .koma-theme-card,
+    .theme-card,
+    .source-card,
+    .companion-card,
+    .annotation-item,
+    .note-card,
+    .rail-footer-btn,
+    .settings-sound-preview-btn,
+    .snapshot .code-copy-button,
+    .rich-drawio-btn,
+    .rich-drawio-edit-btn
+  ):hover:not(:disabled):not(:active) {
+    transform: translateY(-1.5px);
+    border-color: var(--glass-edge-accent);
+    box-shadow: var(--glass-shadow-hover);
+  }
+}
+
+:root[data-material="glass"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .theme-cat-header,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .tree-row,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+):is(:active, [data-touch-pressed]):not(:disabled) {
+  transform: translateY(0.5px) scale(0.978);
+  box-shadow: var(--glass-shadow-press);
+}
+
+/* ============================================================================
+   8. Mobile Responsive & Reduced Motion
+   ============================================================================ */
+
+@media (max-width: 768px) {
+  :root[data-material="glass"] .reading-app {
+    background-attachment: scroll;
+  }
+
+  :root[data-material="glass"] .koma-drawer-content {
+    border-radius: 24px 24px 0 0;
+  }
+
+  :root[data-material="glass"] .snapshot .code-copy-outer-scaffold {
+    padding: 34px 5px 5px;
+    border-radius: 16px;
+  }
+
+  :root[data-material="glass"] .mobile-bottom-nav button {
+    border-radius: 14px;
+  }
+
+  :root[data-material="glass"] .mobile-bottom-nav button.active {
+    background-color: var(--glass-active-fill);
+    background-image: var(--glass-sheen-hover);
+    border: 1px solid var(--glass-edge-accent);
+    box-shadow: var(--glass-shadow-sm);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-material="glass"] * {
+    transition-duration: 0.01ms !important;
+  }
+
+  :root[data-material="glass"] *:hover,
+  :root[data-material="glass"] *:active,
+  :root[data-material="glass"] *[data-touch-pressed] {
+    transform: none !important;
+  }
+}
+
+/* ============================================================================
+   8. Progress Bars, Magnetic Track, Weighted Segments & Quick Stage Pill
+   ============================================================================ */
+
+:root[data-material="glass"] {
+  --progress-track-bg: var(--glass-pocket-fill);
+  --progress-track-border: var(--glass-edge);
+  --progress-track-shadow: var(--glass-pocket-shadow);
+  --progress-fill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48), 0 0 8px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+:root[data-material="glass"] .progress-track-thumb {
+  background-color: var(--glass-hover-fill);
+  background-image: var(--glass-sheen-hover);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .stage-pills {
+  border-radius: 13px;
+  background-color: var(--glass-pocket-fill);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-pocket-shadow);
+}
+
+:root[data-material="glass"] .stage-pills.has-mag-indicator > .mag-active-pill {
+  border-radius: 10px;
+  background-color: var(--glass-hover-fill);
+  background-image: var(--glass-sheen-hover);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+:root[data-material="glass"] .weighted-seg-popover,
+:root[data-material="glass"] .progress-pct-popover,
+:root[data-material="glass"] .reading-stage-pill,
+:root[data-material="glass"] .reading-stage-popover {
+  background-color: var(--glass-panel-fill);
+  background-image: var(--glass-sheen);
+  border-color: var(--glass-edge);
+  box-shadow: var(--glass-shadow-sm);
+}

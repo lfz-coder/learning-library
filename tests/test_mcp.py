@@ -1095,6 +1095,34 @@ flowchart LR
         search_res = self._call_tool(token, "search_library", {"query": "初版内容alpha", "source_id": "hist-book"})
         self.assertEqual(search_res["count"], 1)
 
+    def test_source_kinds_and_upload_origin_preservation_via_mcp(self):
+        from server.models import SourceConfig
+
+        token = self._get_token()
+
+        # Schema documents all 9 canonical source kinds
+        st, body, _ = self._mcp_rpc(token, "tools/list")
+        self.assertEqual(st, 200)
+        tools_by_name = {t["name"]: t for t in body["result"]["tools"]}
+        for tool_name in ("create_source", "update_source", "import_url"):
+            kind_desc = tools_by_name[tool_name]["inputSchema"]["properties"]["kind"].get("description", "")
+            for k in ("book", "course", "paper", "docs", "article", "video", "audio", "notes", "website"):
+                self.assertIn(k, kind_desc, f"{tool_name} kind description missing {k}: {kind_desc}")
+
+        # Creating sources with new kinds succeeds
+        paper = self._call_tool(token, "create_source", {"id": "mcp-paper", "name": "论文测试", "kind": "paper"})
+        self.assertEqual(paper["source"]["kind"], "paper")
+        self.assertEqual(paper["source"].get("sourceOrigin", ""), "")
+
+        notes = self._call_tool(token, "create_source", {"id": "mcp-notes", "name": "笔记测试", "kind": "notes"})
+        self.assertEqual(notes["source"]["kind"], "notes")
+
+        # Updating a legacy kind='file' source promotes sourceOrigin='upload'
+        self.store.save_source(SourceConfig("mcp-legacy-file", "旧上传文档", "", kind="file"))
+        updated = self._call_tool(token, "update_source", {"source_id": "mcp-legacy-file", "kind": "paper"})
+        self.assertEqual(updated["source"]["kind"], "paper")
+        self.assertEqual(updated["source"].get("sourceOrigin"), "upload")
+
 
 if __name__ == "__main__":
     unittest.main()

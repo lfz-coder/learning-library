@@ -1,0 +1,786 @@
+/* ============================================================================
+   Material Skin: CARTOON (明快卡通 · Clean Pop · 蜜桃涂鸦 / 星夜绘本)
+   Pure CSS, zero Canvas, zero JS listeners — driven by `<html data-material="cartoon">`.
+   - Clean 1px hairline borders & calm resting surfaces (zero heavy 2px outlines or double borders)
+   - Playful cartoon personality shines on interaction: bouncy spring hover lift,
+     crisp pop-accent shadow & color pop on hover/focus, snappy press-down rebound
+   - Synced article rich-text frames while keeping prose, code, math, images & diagrams 100% sharp
+   ============================================================================ */
+
+/* Theme picker preview tile — clean playful pop card */
+.koma-theme-preview.is-style-cartoon {
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid rgba(54, 41, 56, 0.18);
+  background-color: #fff6ed;
+  box-shadow: 0 3px 10px rgba(54, 41, 56, 0.08);
+}
+
+.koma-theme-card.is-style-cartoon.is-dark .koma-theme-preview.is-style-cartoon {
+  border: 1px solid rgba(143, 155, 224, 0.24);
+  background-color: #212540;
+  box-shadow: 0 4px 12px rgba(9, 11, 24, 0.36);
+}
+
+/* ============================================================================
+   Material Tokens — Cartoon Light (蜜桃涂鸦) & Cartoon Dark (星夜绘本)
+   ============================================================================ */
+
+:root[data-material="cartoon"] {
+  --radius-card: 16px;
+  --radius-control: 12px;
+  --radius-sheet: 22px;
+  --cartoon-pop-ease: cubic-bezier(0.22, 1.4, 0.36, 1);
+
+  /* Light defaults (cartoon-peach · 蜜桃涂鸦) */
+  --cartoon-ink: #362938;
+  --cartoon-line: rgba(54, 41, 56, 0.12);
+  --cartoon-line-strong: rgba(54, 41, 56, 0.24);
+  --cartoon-line-active: rgba(229, 107, 111, 0.52);
+  --cartoon-shadow-color: rgba(54, 41, 56, 0.16);
+  --cartoon-pop-yellow: #ffd166;
+  --cartoon-pop-yellow-soft: #fff3c7;
+  --cartoon-pop-peach: #ffe6db;
+  --cartoon-pop-mint: #d8f5e8;
+  --cartoon-surface-card: #ffffff;
+  --cartoon-surface-chrome: #fff3ea;
+  --cartoon-surface-well: #fbf0e7;
+  --cartoon-code-mat: #fffaf6;
+  --cartoon-row-alt: rgba(255, 209, 102, 0.12);
+  --cartoon-row-hover: rgba(229, 107, 111, 0.10);
+
+  /* Clean soft resting elevation */
+  --cartoon-rest-lg: 0 12px 32px rgba(54, 41, 56, 0.10), 0 2px 8px rgba(54, 41, 56, 0.05);
+  --cartoon-rest-md: 0 4px 14px rgba(54, 41, 56, 0.06), 0 1px 3px rgba(54, 41, 56, 0.04);
+  --cartoon-rest-sm: 0 1px 3px rgba(54, 41, 56, 0.05);
+
+  /* Playful pop shadows — reserved for hover & active interactions */
+  --cartoon-pop-hover: 0 6px 16px rgba(229, 107, 111, 0.16), 3px 3px 0 rgba(229, 107, 111, 0.32);
+  --cartoon-pop-hover-sm: 0 4px 10px rgba(229, 107, 111, 0.12), 2px 2px 0 rgba(229, 107, 111, 0.26);
+  --cartoon-pop-press: 0 1px 2px rgba(54, 41, 56, 0.08);
+  --cartoon-focus-ring: 0 0 0 3px rgba(229, 107, 111, 0.22);
+}
+
+:root[data-theme="cartoon-starlight"] {
+  --cartoon-ink: #8f9be0;
+  --cartoon-line: rgba(143, 155, 224, 0.14);
+  --cartoon-line-strong: rgba(143, 155, 224, 0.28);
+  --cartoon-line-active: rgba(244, 184, 96, 0.56);
+  --cartoon-shadow-color: rgba(9, 11, 24, 0.55);
+  --cartoon-pop-yellow: #f4b860;
+  --cartoon-pop-yellow-soft: rgba(244, 184, 96, 0.16);
+  --cartoon-pop-peach: rgba(142, 164, 255, 0.15);
+  --cartoon-pop-mint: rgba(116, 209, 167, 0.16);
+  --cartoon-surface-card: #242845;
+  --cartoon-surface-chrome: #1f233c;
+  --cartoon-surface-well: #1a1e35;
+  --cartoon-code-mat: #1b1f36;
+  --cartoon-row-alt: rgba(142, 164, 255, 0.06);
+  --cartoon-row-hover: rgba(244, 184, 96, 0.11);
+
+  --cartoon-rest-lg: 0 16px 38px rgba(6, 8, 18, 0.46), 0 3px 10px rgba(6, 8, 18, 0.28);
+  --cartoon-rest-md: 0 6px 18px rgba(6, 8, 18, 0.30), 0 1px 4px rgba(6, 8, 18, 0.20);
+  --cartoon-rest-sm: 0 2px 6px rgba(6, 8, 18, 0.22);
+
+  --cartoon-pop-hover: 0 8px 20px rgba(6, 8, 18, 0.36), 3px 3px 0 rgba(244, 184, 96, 0.36);
+  --cartoon-pop-hover-sm: 0 4px 12px rgba(6, 8, 18, 0.28), 2px 2px 0 rgba(244, 184, 96, 0.30);
+  --cartoon-pop-press: 0 1px 3px rgba(6, 8, 18, 0.32);
+  --cartoon-focus-ring: 0 0 0 3px rgba(244, 184, 96, 0.24);
+}
+
+/* ============================================================================
+   1. App Shell Chrome — Ultra-Clean Hairline Dividers & Pure Reading Stage
+   ============================================================================ */
+
+:root[data-material="cartoon"] .app-bar {
+  background-color: var(--cartoon-surface-chrome);
+  border-bottom: 1px solid var(--cartoon-line);
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .catalog-rail,
+:root[data-material="cartoon"] .companion-rail {
+  background-color: var(--cartoon-surface-chrome);
+  border-color: var(--cartoon-line);
+  border-width: 1px;
+}
+
+:root[data-material="cartoon"] .reading-main,
+:root[data-material="cartoon"] .center-stage,
+:root[data-material="cartoon"] .snapshot,
+:root[data-material="cartoon"] .editable-body {
+  background-image: none;
+}
+
+:root[data-material="cartoon"] .mobile-bottom-nav {
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line);
+  border-bottom: 0;
+  border-radius: 20px 20px 0 0;
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.08);
+}
+
+/* ============================================================================
+   2. Modals, Drawers, Popovers & Floating Sheets — Clean Pop Surfaces
+   ============================================================================ */
+
+:root[data-material="cartoon"] .settings-panel,
+:root[data-material="cartoon"] .export-panel,
+:root[data-material="cartoon"] .app-select-menu,
+:root[data-material="cartoon"] .app-select-sheet,
+:root[data-material="cartoon"] .cmdk-dialog,
+:root[data-material="cartoon"] dialog.library-dialog .dialog-shell,
+:root[data-material="cartoon"] dialog.review-dialog .dialog-shell,
+:root[data-material="cartoon"] dialog.chapter-history-dialog .dialog-shell,
+:root[data-material="cartoon"] .floating-sheet-card,
+:root[data-material="cartoon"] .sticky-sheet-shell,
+:root[data-material="cartoon"] .selection-toolbar,
+:root[data-material="cartoon"] .annotation-popover,
+:root[data-material="cartoon"] .koma-drawer-content {
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line-strong);
+  border-radius: 20px;
+  box-shadow: var(--cartoon-rest-lg);
+}
+
+/* ============================================================================
+   3. Cards & Theme Category Accordions — Clean Minimal Hairline Cards
+   ============================================================================ */
+
+:root[data-material="cartoon"] .companion-card,
+:root[data-material="cartoon"] .annotation-item,
+:root[data-material="cartoon"] .note-card,
+:root[data-material="cartoon"] .review-card,
+:root[data-material="cartoon"] .storage-card,
+:root[data-material="cartoon"] .mcp-card,
+:root[data-material="cartoon"] .source-card,
+:root[data-material="cartoon"] .theme-cat.is-open {
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line);
+  border-radius: 16px;
+  box-shadow: var(--cartoon-rest-sm);
+}
+
+:root[data-material="cartoon"] .theme-cat:not(.is-open) {
+  background-color: var(--cartoon-surface-chrome);
+  border: 1px solid var(--cartoon-line);
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .theme-cat .theme-cat-header {
+  border-radius: 12px;
+  background-color: transparent;
+  border-color: transparent;
+  transition: background-color 140ms ease, transform 140ms var(--cartoon-pop-ease);
+}
+
+:root[data-material="cartoon"] .theme-cat .theme-cat-header:is(
+  :hover,
+  :focus-visible,
+  [aria-expanded="true"]
+):not(:disabled) {
+  background-color: var(--cartoon-pop-yellow-soft);
+  border-color: transparent;
+}
+
+:root[data-material="cartoon"] .theme-cat .theme-cat-header:is(
+  :active,
+  [data-touch-pressed]
+):not(:disabled) {
+  background-color: var(--cartoon-pop-peach);
+}
+
+/* ============================================================================
+   4. Buttons, Pills, Navigation Items & Theme Cards — Clean Rest, Pop Action
+   ============================================================================ */
+
+:root[data-material="cartoon"] .btn-primary,
+:root[data-material="cartoon"] .chapter-pill-btn,
+:root[data-material="cartoon"] .rich-drawio-edit-btn {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  box-shadow: var(--cartoon-rest-sm);
+  font-weight: 600;
+}
+
+:root[data-material="cartoon"] :is(.btn-primary, .chapter-pill-btn, .rich-drawio-edit-btn):is(
+  :hover,
+  :focus-visible
+):not(:disabled) {
+  background-color: var(--accent-hover, var(--accent));
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+
+:root[data-material="cartoon"] .app-bar .top-btn,
+:root[data-material="cartoon"] .top-search-pill,
+:root[data-material="cartoon"] .rail-footer-btn,
+:root[data-material="cartoon"] .chapter-pager button,
+:root[data-material="cartoon"] .settings-pill,
+:root[data-material="cartoon"] .rail-filter-pill,
+:root[data-material="cartoon"] .btn-ghost,
+:root[data-material="cartoon"] .btn-icon,
+:root[data-material="cartoon"] .settings-sound-preview-btn {
+  border-radius: 12px;
+}
+
+:root[data-material="cartoon"] .app-bar .top-btn.active,
+:root[data-material="cartoon"] .app-bar .top-btn-accent,
+:root[data-material="cartoon"] .top-search-pill,
+:root[data-material="cartoon"] .rail-footer-btn,
+:root[data-material="cartoon"] .chapter-pager button,
+:root[data-material="cartoon"] .pager-card,
+:root[data-material="cartoon"] .settings-pill,
+:root[data-material="cartoon"] .rail-filter-pill,
+:root[data-material="cartoon"] .settings-sound-preview-btn,
+:root[data-material="cartoon"] .koma-theme-card,
+:root[data-material="cartoon"] .theme-card {
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line);
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .tree-row {
+  border-radius: 10px;
+  border: 1px solid transparent;
+}
+
+:root[data-material="cartoon"] .tree-row:hover:not(:disabled):not(.active):not(.selected) {
+  background-color: color-mix(in srgb, var(--cartoon-pop-peach) 68%, transparent);
+  border-color: color-mix(in srgb, var(--cartoon-line-active) 38%, transparent);
+  box-shadow: none;
+  color: var(--ink-strong);
+}
+
+:root[data-material="cartoon"] .tree-row.active,
+:root[data-material="cartoon"] .tree-row.selected,
+:root[data-material="cartoon"] .toc-item.active,
+:root[data-material="cartoon"] .companion-tab.active {
+  background-color: var(--cartoon-pop-yellow-soft);
+  color: var(--ink-strong);
+  border: 1px solid var(--cartoon-line-active);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+:root[data-material="cartoon"] .koma-theme-card.active,
+:root[data-material="cartoon"] .theme-card.active {
+  background-color: var(--cartoon-pop-yellow-soft);
+  border: 1px solid var(--cartoon-line-active);
+  box-shadow: var(--cartoon-pop-hover-sm);
+}
+
+:root[data-material="cartoon"] .pager-card,
+:root[data-material="cartoon"] .koma-theme-card,
+:root[data-material="cartoon"] .theme-card {
+  border-radius: 14px;
+}
+
+/* Interactive hover pop — cartoon personality awakens on pointer hover */
+:root[data-material="cartoon"] :is(
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .btn-ghost,
+  .btn-icon,
+  .toc-item,
+  .companion-tab,
+  .source-option,
+  .app-select-option,
+  .app-select-sheet-option,
+  .segmented button,
+  .framework-pill,
+  .rail-filter-pill,
+  .settings-pill
+):hover:not(:disabled):not(.active):not(.selected) {
+  background-color: var(--cartoon-pop-peach);
+  border-color: var(--cartoon-line-active);
+  box-shadow: var(--cartoon-pop-hover-sm);
+}
+
+:root[data-material="cartoon"] .app-bar .top-btn-accent:hover:not(:disabled),
+:root[data-material="cartoon"] .rich-drawio-tab.is-active {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid transparent;
+  box-shadow: var(--cartoon-pop-hover-sm);
+}
+
+:root[data-material="cartoon"] .settings-pill.active,
+:root[data-material="cartoon"] .rail-filter-pill.active,
+:root[data-material="cartoon"] .rich-drawio-btn.is-active {
+  background-color: var(--cartoon-pop-yellow-soft);
+  border: 1px solid var(--cartoon-line-active);
+  box-shadow: none;
+}
+
+/* Clean tinted badges & tag pills (no chunky border clutter) */
+:root[data-material="cartoon"] .settings-badge,
+:root[data-material="cartoon"] .sound-pack-pill,
+:root[data-material="cartoon"] .status-pill,
+:root[data-material="cartoon"] .tag-pill,
+:root[data-material="cartoon"] .sticky-sheet-badge,
+:root[data-material="cartoon"] .rich-drawio-badge {
+  border-radius: 999px;
+  background-color: var(--cartoon-pop-yellow-soft);
+  color: var(--ink-strong);
+  border: 1px solid transparent;
+  box-shadow: none;
+  font-weight: 600;
+}
+
+/* ============================================================================
+   5. Inputs, Selects, Segmented Tracks & Switches — Single-Layer Clean Controls
+   ============================================================================ */
+
+:root[data-material="cartoon"] .search-box,
+:root[data-material="cartoon"] .app-select-trigger,
+:root[data-material="cartoon"] .segmented,
+:root[data-material="cartoon"] .companion-tabs {
+  border-radius: 12px;
+  background-color: var(--cartoon-surface-well);
+  border: 1px solid var(--cartoon-line);
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .search-box:hover,
+:root[data-material="cartoon"] .app-select-trigger:hover:not(:disabled) {
+  border-color: var(--cartoon-line-strong);
+  background-color: var(--cartoon-surface-card);
+}
+
+:root[data-material="cartoon"] .search-box:focus-within,
+:root[data-material="cartoon"] .app-select-trigger:focus-visible {
+  background-color: var(--cartoon-surface-card);
+  border-color: var(--accent);
+  box-shadow: var(--cartoon-focus-ring);
+}
+
+:root[data-material="cartoon"] .segmented button.active {
+  border-radius: 9px;
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line);
+  box-shadow: var(--cartoon-rest-sm);
+}
+
+:root[data-material="cartoon"] .koma-switch.settings-switch {
+  border-radius: 999px;
+  border: 1px solid var(--cartoon-line-strong);
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .koma-switch.settings-switch[data-state="checked"] {
+  background-color: var(--accent);
+  border-color: transparent;
+}
+
+:root[data-material="cartoon"] .koma-switch-thumb {
+  border: none;
+}
+
+/* ============================================================================
+   6. Article Rich-Text Container Blocks — Clean Framed Cards, Sharp Content
+   ============================================================================ */
+
+/* 6A. Code Blocks */
+:root[data-material="cartoon"] .snapshot .code-copy-outer-scaffold {
+  padding: 36px 8px 8px;
+  border-radius: 16px;
+  background-color: var(--cartoon-surface-chrome);
+  border: 1px solid var(--cartoon-line);
+  box-shadow: var(--cartoon-rest-sm);
+}
+
+:root[data-material="cartoon"] .snapshot .code-copy-outer-scaffold[data-lang]::before {
+  left: 14px;
+  top: 10px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background-color: var(--cartoon-pop-yellow-soft);
+  border: 1px solid transparent;
+  color: var(--ink-strong);
+  font-weight: 600;
+  opacity: 1;
+}
+
+:root[data-material="cartoon"] .snapshot .code-copy-outer-scaffold pre {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px solid var(--cartoon-line);
+  border-left: 3.5px solid var(--accent);
+  background-color: var(--cartoon-code-mat);
+  background-image: none;
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .snapshot pre:not(.code-copy-outer-scaffold pre):not(.cell-output pre),
+:root[data-material="cartoon"] .editable-body pre {
+  border-radius: 16px;
+  border: 1px solid var(--cartoon-line);
+  border-left: 4px solid var(--accent);
+  background-color: var(--cartoon-code-mat);
+  background-image: none;
+  box-shadow: var(--cartoon-rest-sm);
+}
+
+:root[data-material="cartoon"] .snapshot pre[data-lang]:not(.code-copy-outer-scaffold pre) {
+  padding-top: 42px;
+  background-image: linear-gradient(180deg, var(--cartoon-surface-chrome) 0 34px, var(--cartoon-line) 34px 35px, var(--cartoon-code-mat) 35px 100%);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
+
+:root[data-material="cartoon"] .snapshot .code-copy-button {
+  top: 7px;
+  right: 10px;
+  border-radius: 999px;
+  padding: 3px 11px;
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line);
+  color: var(--ink-strong);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+:root[data-material="cartoon"] .snapshot .cell-output {
+  border-radius: 12px;
+  border: 1px dashed var(--cartoon-line-strong);
+  background-color: var(--cartoon-code-mat);
+}
+
+/* 6B. Figures, Draw.io & Mermaid Cards — Clean Showcase Frame, Crisp Media */
+:root[data-material="cartoon"] .snapshot figure:not(.rich-drawio),
+:root[data-material="cartoon"] .editable-body figure:not(.rich-drawio),
+:root[data-material="cartoon"] figure.rich-drawio,
+:root[data-material="cartoon"] .snapshot .rich-mermaid,
+:root[data-material="cartoon"] .editable-body .rich-mermaid-editor {
+  border-radius: 18px;
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line);
+  box-shadow: var(--cartoon-rest-sm);
+}
+
+:root[data-material="cartoon"] .snapshot figure:not(.rich-drawio),
+:root[data-material="cartoon"] .editable-body figure:not(.rich-drawio) {
+  padding: 14px;
+}
+
+:root[data-material="cartoon"] .snapshot figure:not(.rich-drawio) img,
+:root[data-material="cartoon"] .editable-body figure:not(.rich-drawio) img {
+  border-radius: 11px;
+  border: none;
+}
+
+:root[data-material="cartoon"] .rich-drawio-toolbar {
+  background-color: var(--cartoon-surface-chrome);
+  border-bottom: 1px solid var(--cartoon-line);
+}
+
+:root[data-material="cartoon"] .rich-drawio-actions {
+  border-radius: 11px;
+  background-color: var(--cartoon-surface-well);
+  border: 1px solid var(--cartoon-line);
+}
+
+:root[data-material="cartoon"] .rich-drawio-btn {
+  border-radius: 8px;
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line);
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .rich-drawio-canvas,
+:root[data-material="cartoon"] .snapshot .rich-mermaid-canvas,
+:root[data-material="cartoon"] .editable-body .rich-mermaid-canvas {
+  background-color: var(--bg-elevated);
+  background-image: none;
+}
+
+:root[data-material="cartoon"] .snapshot .rich-mermaid,
+:root[data-material="cartoon"] .editable-body .rich-mermaid-editor {
+  padding: 13px;
+}
+
+:root[data-material="cartoon"] .snapshot .rich-mermaid-canvas,
+:root[data-material="cartoon"] .editable-body .rich-mermaid-canvas {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--cartoon-line);
+}
+
+/* 6C. Tables — Clean Header & Hairline Frame */
+:root[data-material="cartoon"] .snapshot .snapshot-table-scroll,
+:root[data-material="cartoon"] .snapshot > table {
+  border-radius: 16px;
+  border: 1px solid var(--cartoon-line);
+  background-color: var(--cartoon-surface-card);
+  box-shadow: var(--cartoon-rest-sm);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+:root[data-material="cartoon"] .snapshot thead th,
+:root[data-material="cartoon"] .snapshot th {
+  background-color: var(--cartoon-pop-yellow-soft);
+  border-bottom: 1px solid var(--cartoon-line-strong);
+  color: var(--ink-strong);
+  font-weight: 700;
+}
+
+:root[data-material="cartoon"] .snapshot tbody tr:nth-child(even) {
+  background-color: var(--cartoon-row-alt);
+}
+
+:root[data-material="cartoon"] .snapshot tbody tr:hover {
+  background-color: var(--cartoon-row-hover);
+}
+
+:root[data-material="cartoon"] .snapshot .snapshot-table-reset-btn {
+  border-radius: 999px;
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line);
+  box-shadow: none;
+}
+
+/* 6D. Blockquotes, Callouts, Details & Framework Tabs */
+:root[data-material="cartoon"] .snapshot blockquote,
+:root[data-material="cartoon"] .editable-body blockquote,
+:root[data-material="cartoon"] .snapshot .callout,
+:root[data-material="cartoon"] .snapshot .admonition {
+  padding: 15px 19px;
+  border-radius: 16px;
+  border: 1px solid var(--cartoon-line);
+  border-left: 4px solid var(--accent);
+  background-color: var(--cartoon-surface-chrome);
+  box-shadow: none;
+  color: var(--ink);
+}
+
+:root[data-material="cartoon"] .snapshot .callout-warning,
+:root[data-material="cartoon"] .snapshot .admonition.warning {
+  border-left-color: var(--warn);
+  background-color: var(--cartoon-pop-yellow-soft);
+}
+
+:root[data-material="cartoon"] .snapshot .callout-important,
+:root[data-material="cartoon"] .snapshot .admonition.danger {
+  border-left-color: var(--danger);
+  background-color: var(--danger-soft);
+}
+
+:root[data-material="cartoon"] .snapshot details.rich-details,
+:root[data-material="cartoon"] .editable-body .rich-details {
+  border-radius: 16px;
+  border: 1px solid var(--cartoon-line);
+  background-color: var(--cartoon-surface-card);
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .snapshot details.rich-details > summary {
+  padding: 12px 16px;
+  background-color: var(--cartoon-surface-chrome);
+  font-weight: 600;
+  transition: background-color 140ms ease;
+}
+
+:root[data-material="cartoon"] .snapshot details.rich-details > summary:is(:hover, :focus-visible) {
+  background-color: var(--cartoon-pop-yellow-soft);
+}
+
+:root[data-material="cartoon"] .snapshot details.rich-details > .rich-details-body {
+  background-color: var(--cartoon-surface-card);
+  border-top: 1px solid var(--cartoon-line);
+}
+
+:root[data-material="cartoon"] .framework-bar,
+:root[data-material="cartoon"] .snapshot .panel-tabset:not(.framework-seamless) {
+  border-radius: 16px;
+  border: 1px solid var(--cartoon-line);
+  background-color: var(--cartoon-surface-chrome);
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .snapshot .panel-tabset:not(.framework-seamless) .tab-content {
+  background-color: var(--cartoon-surface-card);
+}
+
+/* ============================================================================
+   7. Signature Pure-CSS Cartoon Bouncy Hover Pop & Snappy Press Rebound
+   ============================================================================ */
+
+:root[data-material="cartoon"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .companion-card,
+  .annotation-item,
+  .note-card,
+  .tree-row,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+) {
+  transition:
+    transform 160ms var(--cartoon-pop-ease),
+    box-shadow 160ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+@media (hover: hover) {
+  :root[data-material="cartoon"] :where(
+    .btn-primary,
+    .chapter-pill-btn,
+    .chapter-pager button,
+    .pager-card,
+    .koma-theme-card,
+    .theme-card,
+    .source-card,
+    .companion-card,
+    .annotation-item,
+    .note-card,
+    .rail-footer-btn,
+    .settings-sound-preview-btn,
+    .snapshot .code-copy-button,
+    .rich-drawio-btn,
+    .rich-drawio-edit-btn
+  ):hover:not(:disabled):not(:active) {
+    transform: translate(-1.5px, -2px);
+    border-color: var(--cartoon-line-active);
+    box-shadow: var(--cartoon-pop-hover);
+  }
+}
+
+/* Snappy cartoon press-down & shadow collapse */
+:root[data-material="cartoon"] :where(
+  .btn-primary,
+  .chapter-pill-btn,
+  .app-bar .top-btn,
+  .top-search-pill,
+  .rail-footer-btn,
+  .chapter-pager button,
+  .pager-card,
+  .settings-pill,
+  .rail-filter-pill,
+  .koma-theme-card,
+  .theme-card,
+  .source-card,
+  .tree-row,
+  .companion-tab,
+  .settings-sound-preview-btn,
+  .snapshot .code-copy-button,
+  .snapshot .snapshot-table-reset-btn,
+  .rich-drawio-btn,
+  .rich-drawio-edit-btn,
+  .rich-drawio-tab
+):is(:active, [data-touch-pressed]):not(:disabled) {
+  transform: translate(1px, 1.5px) scale(0.98);
+  box-shadow: var(--cartoon-pop-press);
+}
+
+/* ============================================================================
+   8. Mobile Responsive & Reduced Motion
+   ============================================================================ */
+
+@media (max-width: 768px) {
+  :root[data-material="cartoon"] .koma-drawer-content {
+    border-radius: 22px 22px 0 0;
+  }
+
+  :root[data-material="cartoon"] .snapshot .code-copy-outer-scaffold {
+    padding: 36px 6px 6px;
+    border-radius: 14px;
+  }
+
+  :root[data-material="cartoon"] .mobile-bottom-nav button {
+    border-radius: 12px;
+    border: 1px solid transparent;
+  }
+
+  :root[data-material="cartoon"] .mobile-bottom-nav button.active {
+    background-color: var(--cartoon-pop-yellow-soft);
+    border: 1px solid var(--cartoon-line-active);
+    box-shadow: none;
+  }
+
+  :root[data-material="cartoon"] .mobile-bottom-nav button:is(:active, [data-touch-pressed]) {
+    transform: translateY(1px) scale(0.96);
+    box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-material="cartoon"] * {
+    transition-duration: 0.01ms !important;
+  }
+
+  :root[data-material="cartoon"] *:hover,
+  :root[data-material="cartoon"] *:active,
+  :root[data-material="cartoon"] *[data-touch-pressed] {
+    transform: none !important;
+  }
+}
+
+/* ============================================================================
+   9. Progress Bars, Magnetic Track, Weighted Segments & Quick Stage Pill
+   ============================================================================ */
+
+:root[data-material="cartoon"] {
+  --progress-track-bg: var(--cartoon-surface-well);
+  --progress-track-border: var(--cartoon-line);
+  --progress-track-shadow: none;
+  --progress-thumb-bg: var(--cartoon-pop-yellow);
+  --progress-thumb-border: var(--cartoon-line-strong);
+}
+
+:root[data-material="cartoon"] .progress-bar-track,
+:root[data-material="cartoon"] .weighted-seg-bar {
+  border-width: 1px;
+  border-color: var(--cartoon-line);
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .progress-track-thumb {
+  border-width: 1px;
+  border-color: var(--cartoon-line-strong);
+  box-shadow: var(--cartoon-rest-sm);
+}
+
+:root[data-material="cartoon"] .stage-pills {
+  border: 1px solid var(--cartoon-line);
+  border-radius: 12px;
+  background-color: var(--cartoon-surface-well);
+  box-shadow: none;
+}
+
+:root[data-material="cartoon"] .stage-pills.has-mag-indicator > .mag-active-pill {
+  border-radius: 9px;
+  background-color: var(--cartoon-pop-yellow-soft);
+  box-shadow: inset 0 0 0 1px var(--cartoon-line-active);
+}
+
+:root[data-material="cartoon"] .weighted-seg-popover,
+:root[data-material="cartoon"] .progress-pct-popover,
+:root[data-material="cartoon"] .reading-stage-pill,
+:root[data-material="cartoon"] .reading-stage-popover {
+  background-color: var(--cartoon-surface-card);
+  border: 1px solid var(--cartoon-line-strong);
+  box-shadow: var(--cartoon-rest-md);
+}

@@ -33,10 +33,22 @@ from .file_import import decode_upload
 JOB_TTL = 900.0
 MAX_JOBS = 32
 MAX_RESULT_BYTES = 200 * 1024 * 1024
+MAX_MULTIPART_CONVERT_BYTES = 250 * 1024 * 1024
 SWEEP_INTERVAL = 60.0
 _TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 
 _FILE_SRC = re.compile(r"""(?P<prefix>\bsrc\s*=\s*)(?P<quote>["'])(?P<url>file:[^"']+)(?P=quote)""", re.I)
+_BOUNDARY_RE = re.compile(r"""boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))""", re.IGNORECASE)
+_DISP_NAME_RE = re.compile(r"""\bname\s*=\s*"([^"]*)"|\bname\s*=\s*([^;\s]+)""", re.IGNORECASE)
+_DISP_FILENAME_STAR_RE = re.compile(r"""\bfilename\*\s*=\s*[^']*'[^']*'(?P<val>[^;\r\n]+)""", re.IGNORECASE)
+_DISP_FILENAME_RE = re.compile(
+    r"""\bfilename\s*=\s*"((?:\\.|[^"\\])*)"|\bfilename\s*=\s*([^;\s]+)""",
+    re.IGNORECASE,
+)
+
+
+class ConvertPayloadTooLarge(ValueError):
+    """Raised when a multipart upload or one of its files exceeds the configured byte limit."""
 
 
 class ConvertJobError(RuntimeError):
@@ -130,6 +142,23 @@ class ConvertJobService:
 
     # -- submission -------------------------------------------------------
 
+    def submit_uploaded_files(self, target: Any, raw_items: list[tuple[str, bytes]]) -> dict:
+        resolved_target = self._target(target)
+        if not raw_items:
+            raise ValueError("请提供至少一个文件")
+        items: list[tuple[str, bytes]] = []
+        for raw_name, data in raw_items:
+            filename = self._filename(raw_name)
+            ext = extension_of(filename)
+            if resolved_target not in conversion_targets_for(ext):
+                raise ValueError(f"不支持将 .{ext} 转换为 {resolved_target}")
+            if not data:
+                raise ValueError("文件内容为空")
+            if len(data) > MAX_UPLOAD_BYTES:
+                raise ConvertPayloadTooLarge(f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限")
+            items.append((filename, data))
+        return self._enqueue_files(resolved_target, items)
+
     def submit_files(self, payload: dict) -> dict:
         if not isinstance(payload, dict):
             raise ValueError("请求体必须是 JSON 对象")
@@ -152,6 +181,256 @@ class ConvertJobService:
                 raise ValueError(f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限")
             items.append((filename, data))
         return self._enqueue_files(target, items)
+
+    def submit_multipart_files(self, content_type: str, rfile, content_length: int) -> dict:
+        """Stream a multipart/form-data multi-file convert request directly onto disk without base64 inflation."""
+        if content_length <= 0:
+            raise ValueError("请求体不能为空")
+        if content_length > MAX_MULTIPART_CONVERT_BYTES:
+            raise ConvertPayloadTooLarge(
+                f"批量转换上传总大小超过 {MAX_MULTIPART_CONVERT_BYTES // (1024 * 1024)}MB 上限"
+            )
+        m = _BOUNDARY_RE.search(content_type or "")
+        if not m:
+            raise ValueError("multipart/form-data 缺少 boundary 参数")
+        boundary = (m.group(1) or m.group(2) or "").encode("latin-1")
+        if not boundary:
+            raise ValueError("multipart/form-data boundary 无效")
+
+        directory = Path(tempfile.mkdtemp(prefix="convert-"))
+        target_value: str | None = None
+        staged_inputs: list[Path] = []
+        try:
+            parts = self._stream_multipart_to_dir(rfile, content_length, boundary, directory)
+            for field_name, filename, part_path, part_bytes in parts:
+                if filename is not None:
+                    clean_name = self._filename(filename)
+                    ext = extension_of(clean_name)
+                    size = part_path.stat().st_size if part_path is not None else 0
+                    if size <= 0:
+                        raise ValueError("文件内容为空")
+                    if size > MAX_UPLOAD_BYTES:
+                        raise ConvertPayloadTooLarge(f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限")
+                    index = len(staged_inputs)
+                    dest_folder = directory / "inputs" / str(index)
+                    dest_folder.mkdir(parents=True, exist_ok=True)
+                    dest_path = dest_folder / clean_name
+                    assert part_path is not None
+                    shutil.move(str(part_path), str(dest_path))
+                    staged_inputs.append(dest_path)
+                elif field_name == "target":
+                    target_value = part_bytes.decode("utf-8", "replace").strip()
+
+            resolved_target = self._target(target_value)
+            if not staged_inputs:
+                raise ValueError("请提供至少一个文件")
+            for path in staged_inputs:
+                ext = extension_of(path.name)
+                if resolved_target not in conversion_targets_for(ext):
+                    raise ValueError(f"不支持将 .{ext} 转换为 {resolved_target}")
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+
+        stems = {path.stem for path in staged_inputs}
+        stem = staged_inputs[0].stem if len(stems) == 1 else "converted"
+        return self._register(
+            kind="files",
+            target=resolved_target,
+            count=len(staged_inputs),
+            directory=directory,
+            inputs=staged_inputs,
+            stem=stem,
+        )
+
+    @staticmethod
+    def _parse_part_disposition(header_bytes: bytes) -> tuple[str, str | None]:
+        header_text = header_bytes.decode("utf-8", "replace")
+        disp_line = ""
+        for line in header_text.split("\r\n"):
+            if line.lower().startswith("content-disposition:"):
+                disp_line = line
+                break
+        if not disp_line:
+            return "", None
+        nm = _DISP_NAME_RE.search(disp_line)
+        field_name = (nm.group(1) or nm.group(2) or "").strip() if nm else ""
+        fm_star = _DISP_FILENAME_STAR_RE.search(disp_line)
+        if fm_star:
+            return field_name, unquote(fm_star.group("val").strip().strip('"'))
+        fm = _DISP_FILENAME_RE.search(disp_line)
+        if fm:
+            if fm.group(1) is not None:
+                raw_fn = re.sub(r"\\(.)", r"\1", fm.group(1))
+            else:
+                raw_fn = fm.group(2) or ""
+            return field_name, raw_fn.strip()
+        return field_name, None
+
+    @classmethod
+    def _stream_multipart_to_dir(
+        cls,
+        rfile,
+        content_length: int,
+        boundary: bytes,
+        directory: Path,
+    ) -> list[tuple[str, str | None, Path | None, bytes]]:
+        """Incremental boundary parser writing file parts to disk with bounded memory."""
+        delim = b"--" + boundary
+        next_delim = b"\r\n" + delim
+        staging_dir = directory / "_parts"
+        staging_dir.mkdir(parents=True, exist_ok=True)
+
+        remaining = content_length
+        buf = bytearray()
+
+        def fill(min_bytes: int = 1) -> bool:
+            nonlocal remaining
+            while len(buf) < min_bytes and remaining > 0:
+                chunk = rfile.read(min(65536, remaining))
+                if not chunk:
+                    remaining = 0
+                    return False
+                remaining -= len(chunk)
+                buf.extend(chunk)
+            return len(buf) >= min_bytes
+
+        def _consume_boundary_suffix() -> str | None:
+            """Check bytes immediately following `--boundary` per RFC 2046 §5.1.1.
+            Returns 'end' for `--`, 'next' for optional [ \\t]* + CRLF, or None if not a valid boundary terminator.
+            """
+            fill(2)
+            if buf[:2] == b"--":
+                del buf[:2]
+                return "end"
+            lwsp_checked = 0
+            while lwsp_checked < 1024:
+                fill(lwsp_checked + 2)
+                if lwsp_checked >= len(buf):
+                    return None
+                byte_val = buf[lwsp_checked]
+                if byte_val in (0x20, 0x09):  # SPACE or HTAB (RFC 2046 LWSP)
+                    lwsp_checked += 1
+                    continue
+                if buf[lwsp_checked : lwsp_checked + 2] == b"\r\n":
+                    del buf[: lwsp_checked + 2]
+                    return "next"
+                return None
+            return None
+
+        # Advance to initial boundary (ignoring preamble fragments that are not true boundary lines)
+        initial_state: str | None = None
+        while True:
+            search_from = 0
+            found_valid = False
+            while True:
+                idx = buf.find(delim, search_from)
+                if idx == -1:
+                    break
+                at_line_start = idx == 0 or buf[idx - 1 : idx] == b"\n"
+                after = idx + len(delim)
+                fill(after + 2)
+                if at_line_start:
+                    # Peek past optional LWSP after delim
+                    peek = after
+                    while peek - after < 1024:
+                        fill(peek + 2)
+                        if peek >= len(buf):
+                            break
+                        if buf[peek] in (0x20, 0x09):
+                            peek += 1
+                            continue
+                        break
+                    if buf[after : after + 2] == b"--" or buf[peek : peek + 2] == b"\r\n":
+                        del buf[:after]
+                        initial_state = _consume_boundary_suffix()
+                        found_valid = True
+                        break
+                search_from = idx + 1
+            if found_valid:
+                break
+            if remaining <= 0:
+                raise ValueError("multipart/form-data 格式无效")
+            keep = len(delim) + 1
+            if len(buf) > keep:
+                del buf[: len(buf) - keep]
+            fill(len(buf) + 64)
+
+        results: list[tuple[str, str | None, Path | None, bytes]] = []
+        part_index = 0
+        boundary_state = initial_state
+        while True:
+            if boundary_state == "end":
+                break
+            if boundary_state != "next":
+                raise ValueError("multipart/form-data 分隔符格式无效")
+
+            # Read part headers up to \r\n\r\n
+            while True:
+                hdr_end = buf.find(b"\r\n\r\n")
+                if hdr_end != -1:
+                    header_bytes = bytes(buf[:hdr_end])
+                    del buf[: hdr_end + 4]
+                    break
+                if len(buf) > 65536 or remaining <= 0:
+                    raise ValueError("multipart/form-data 头部格式无效")
+                fill(len(buf) + 1)
+
+            field_name, filename = cls._parse_part_disposition(header_bytes)
+            part_index += 1
+
+            is_file = filename is not None
+            part_path: Path | None = (staging_dir / f"part-{part_index}") if is_file else None
+            fh = part_path.open("wb") if part_path is not None else None
+            small_buf = bytearray()
+            written = 0
+            try:
+                while True:
+                    idx = buf.find(next_delim)
+                    if idx != -1:
+                        tail = bytes(buf[:idx])
+                        del buf[: idx + len(next_delim)]
+                        if fh is not None:
+                            written += len(tail)
+                            if written > MAX_UPLOAD_BYTES:
+                                raise ConvertPayloadTooLarge(
+                                    f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限"
+                                )
+                            fh.write(tail)
+                        else:
+                            if len(small_buf) + len(tail) > 64 * 1024:
+                                raise ValueError("表单字段过大")
+                            small_buf.extend(tail)
+                        boundary_state = _consume_boundary_suffix()
+                        break
+
+                    # Flush safe prefix keeping len(next_delim) bytes in case boundary straddles chunks.
+                    safe_len = len(buf) - len(next_delim)
+                    if safe_len > 0:
+                        chunk_out = bytes(buf[:safe_len])
+                        del buf[:safe_len]
+                        if fh is not None:
+                            written += len(chunk_out)
+                            if written > MAX_UPLOAD_BYTES:
+                                raise ConvertPayloadTooLarge(
+                                    f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 上限"
+                                )
+                            fh.write(chunk_out)
+                        else:
+                            if len(small_buf) + len(chunk_out) > 64 * 1024:
+                                raise ValueError("表单字段过大")
+                            small_buf.extend(chunk_out)
+
+                    if remaining <= 0:
+                        raise ValueError("multipart/form-data 未正常结束")
+                    fill(len(buf) + 1)
+            finally:
+                if fh is not None:
+                    fh.close()
+
+            results.append((field_name, filename, part_path, bytes(small_buf)))
+
+        return results
 
     def submit_export(self, store, chapters, source_id: str, page_id: str | None, fmt: Any, visual: bool = False, framework: str | None = None, variant: str | None = None) -> dict:
         target = str(fmt or "").strip().lower()
@@ -197,7 +476,9 @@ class ConvertJobService:
             stem, markdown, assets = materialize_source(store, chapters, source_id, framework, variant)
         directory = Path(tempfile.mkdtemp(prefix="convert-"))
         try:
-            source = directory / f"{stem}.md"
+            from .file_import import _safe_filename
+
+            source = directory / _safe_filename(f"{stem}.md")
             source.write_text(markdown, encoding="utf-8")
             for name, data in assets.items():
                 path = directory / name
@@ -210,13 +491,15 @@ class ConvertJobService:
                               inputs=[source], stem=stem)
 
     def _enqueue_files(self, target: str, items: list[tuple[str, bytes]]) -> dict:
+        from .file_import import _safe_filename
+
         directory = Path(tempfile.mkdtemp(prefix="convert-"))
         try:
             inputs: list[Path] = []
             for index, (filename, data) in enumerate(items):
                 folder = directory / "inputs" / str(index)
                 folder.mkdir(parents=True, exist_ok=True)
-                path = folder / filename
+                path = folder / _safe_filename(filename)
                 path.write_bytes(data)
                 inputs.append(path)
         except Exception:
@@ -256,7 +539,8 @@ class ConvertJobService:
         name = re.sub(r"[\x00-\x1f]", "", Path(value.replace("\\", "/")).name).strip()
         if not name or name in (".", "..") or "/" in name or "\\" in name:
             raise ValueError("文件名无效")
-        if not is_source_ext(extension_of(name)):
+        ext = extension_of(name)
+        if not is_source_ext(ext) or not conversion_targets_for(ext):
             raise ValueError("不支持的文件类型")
         return name
 
@@ -413,9 +697,22 @@ class ConvertJobService:
             content_type = content_type_for(job.target)
         else:
             result = job.directory / f"{job.stem}.zip"
+            used_arcnames: set[str] = set()
             with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 for path in outputs:
-                    archive.write(path, arcname=path.name)
+                    base_name = path.name
+                    if base_name.lower() not in used_arcnames:
+                        arcname = base_name
+                    else:
+                        seq = 2
+                        while True:
+                            candidate = f"{path.stem} ({seq}){path.suffix}"
+                            if candidate.lower() not in used_arcnames:
+                                arcname = candidate
+                                break
+                            seq += 1
+                    used_arcnames.add(arcname.lower())
+                    archive.write(path, arcname=arcname)
             name = result.name
             content_type = content_type_for("zip")
         size = result.stat().st_size

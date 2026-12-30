@@ -2,26 +2,40 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import re
 import ssl
 import threading
 from functools import lru_cache
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import aiohttp
 import certifi
 
 try:
+    from curl_cffi import CurlOpt
     from curl_cffi.requests import AsyncSession as CurlAsyncSession
     from curl_cffi.requests.errors import RequestsError as CurlRequestsError
 except ImportError:
+    CurlOpt = None
     CurlAsyncSession = None
     CurlRequestsError = None
 
 from .import_control import cancellable
 from .models import SourceConfig
+from .net_guard import (
+    MAX_REDIRECTS,
+    REDIRECT_STATUSES,
+    UnsafeUrlError,
+    allow_private_fetch,
+    is_ip_blocked,
+    make_aiohttp_resolver,
+    validate_proxy_url,
+    validate_redirect_target,
+    validate_url,
+)
 from .page_content import PageAccessError, PageDocument, PageResponseError, requires_browser, validate_resource
 
 
@@ -50,6 +64,40 @@ def _parse_content_type(header: str) -> tuple[str, str | None]:
     return media_type, match.group(1).strip() if match else None
 
 
+def _build_curl_resolve_entry(url: str, ips: list[str]) -> tuple[tuple[str, int], str] | None:
+    """Build a libcurl CURLOPT_RESOLVE entry pinning hostname:port to the pre-validated IP."""
+    if not ips:
+        return None
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").strip().lower().strip("[]").rstrip(".")
+    if not host:
+        return None
+    # Literal IP addresses do not perform DNS lookup.
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        pass
+    port = parsed.port or (443 if (parsed.scheme or "").lower() == "https" else 80)
+    formatted_ips = [f"[{ip}]" if ":" in ip else ip for ip in ips]
+    return (host, port), f"{host}:{port}:{','.join(formatted_ips)}"
+
+
+def _check_primary_ip(primary_ip: object, *, proxy: str) -> None:
+    """Verify libcurl's connected primary_ip is not blocked when not using an explicit proxy."""
+    if not primary_ip or proxy or allow_private_fetch():
+        return
+    raw_ip = str(primary_ip).split("%", 1)[0].strip().strip("[]")
+    if not raw_ip:
+        return
+    try:
+        parsed_ip = ipaddress.ip_address(raw_ip)
+    except ValueError:
+        return
+    if is_ip_blocked(parsed_ip):
+        raise UnsafeUrlError(f"出于安全限制，目标连接解析到受限地址（{raw_ip}）")
+
+
 class DirectSession:
     USER_AGENT = (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -76,6 +124,7 @@ class DirectSession:
         self._session = None
         self._backend: str | None = None
         self._thread = None
+        self._pinned_resolves: dict[tuple[str, int], str] = {}
 
     @staticmethod
     def _prefer_curl_cffi() -> bool:
@@ -94,7 +143,22 @@ class DirectSession:
                 self._thread.start()
             return self._loop
 
-    async def _download(self, url):
+    def _pin_curl_resolve(self, url: str, ips: list[str]) -> None:
+        if CurlOpt is None or self._session is None or self.source.proxy:
+            return
+        entry = _build_curl_resolve_entry(url, ips)
+        if entry is None:
+            return
+        key, resolve_value = entry
+        if len(self._pinned_resolves) >= 256 and key not in self._pinned_resolves:
+            self._pinned_resolves.pop(next(iter(self._pinned_resolves)))
+        self._pinned_resolves[key] = resolve_value
+        opts = dict(getattr(self._session, "curl_options", None) or {})
+        opts[CurlOpt.RESOLVE] = list(self._pinned_resolves.values())
+        self._session.curl_options = opts
+
+    async def _download(self, url, *, referer: str | None = None, max_bytes: int | None = None):
+        clean_proxy = validate_proxy_url(self.source.proxy) if self.source.proxy else ""
         if self._session is None:
             if self._prefer_curl_cffi():
                 bundle = _ca_bundle()
@@ -105,37 +169,107 @@ class DirectSession:
                     timeout=self.source.timeout,
                     max_clients=max(1, self.source.pageConcurrency),
                     verify=verify,
+                    trust_env=bool(clean_proxy),
                 )
                 self._backend = "curl_cffi"
             else:
                 self._session = aiohttp.ClientSession(
                     headers=self.DEFAULT_HEADERS,
                     timeout=aiohttp.ClientTimeout(total=self.source.timeout),
-                    connector=aiohttp.TCPConnector(ssl=_tls_context(), limit=self.source.pageConcurrency),
+                    connector=aiohttp.TCPConnector(
+                        ssl=_tls_context(),
+                        limit=self.source.pageConcurrency,
+                        resolver=make_aiohttp_resolver(),
+                    ),
                     cookie_jar=aiohttp.CookieJar(unsafe=True),
-                    trust_env=True,
+                    trust_env=bool(clean_proxy),
                 )
                 self._backend = "aiohttp"
 
-        if self._backend == "curl_cffi":
-            response = await self._session.get(url, proxy=self.source.proxy or None)
-            content_type, charset = _parse_content_type(response.headers.get("content-type", ""))
-            document = PageDocument(response.content, str(response.url), charset)
-            return response.status_code, content_type, document
+        current_url, current_ips = validate_url(url)
+        extra_headers = {"Referer": referer} if referer else None
 
-        async with self._session.get(url, proxy=self.source.proxy or None) as response:
-            document = PageDocument(await response.read(), str(response.url), response.charset)
-            return response.status, response.content_type, document
+        for _hop in range(MAX_REDIRECTS + 1):
+            if self._backend == "curl_cffi":
+                self._pin_curl_resolve(current_url, current_ips)
+                async with self._session.stream(
+                    "GET",
+                    current_url,
+                    proxy=clean_proxy or None,
+                    allow_redirects=False,
+                    headers=extra_headers,
+                ) as response:
+                    _check_primary_ip(getattr(response, "primary_ip", None), proxy=clean_proxy)
+                    status = response.status_code
+                    location = response.headers.get("location")
+                    if status in REDIRECT_STATUSES and location:
+                        current_url, current_ips = validate_redirect_target(current_url, location)
+                        continue
+                    content_type, charset = _parse_content_type(response.headers.get("content-type", ""))
+                    if max_bytes is not None:
+                        cl = response.headers.get("content-length")
+                        if cl and cl.strip().isdigit() and int(cl.strip()) > max_bytes:
+                            raise DirectRequestError(
+                                f"资源体积超过上限（{max_bytes // (1024 * 1024)}MB）：{current_url}"
+                            )
+                        chunks: list[bytes] = []
+                        total = 0
+                        async for chunk in response.aiter_content():
+                            if not chunk:
+                                continue
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise DirectRequestError(
+                                    f"资源体积超过上限（{max_bytes // (1024 * 1024)}MB）：{current_url}"
+                                )
+                            chunks.append(chunk)
+                        raw = b"".join(chunks)
+                    else:
+                        raw = await response.acontent()
+                    document = PageDocument(raw, str(response.url) or current_url, charset)
+                    return status, content_type, document
 
-    def _get(self, url):
+            async with self._session.get(
+                current_url,
+                proxy=clean_proxy or None,
+                allow_redirects=False,
+                headers=extra_headers,
+            ) as response:
+                status = response.status
+                location = response.headers.get("Location")
+                if status in REDIRECT_STATUSES and location:
+                    current_url, current_ips = validate_redirect_target(current_url, location)
+                    continue
+                if max_bytes is not None:
+                    cl = response.headers.get("Content-Length")
+                    if cl and cl.strip().isdigit() and int(cl.strip()) > max_bytes:
+                        raise DirectRequestError(f"资源体积超过上限（{max_bytes // (1024 * 1024)}MB）：{current_url}")
+                    chunks = []
+                    total = 0
+                    async for chunk in response.content.iter_chunked(64 * 1024):
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise DirectRequestError(f"资源体积超过上限（{max_bytes // (1024 * 1024)}MB）：{current_url}")
+                        chunks.append(chunk)
+                    raw = b"".join(chunks)
+                else:
+                    raw = await response.read()
+                document = PageDocument(raw, str(response.url), response.charset)
+                return status, response.content_type, document
+
+        raise DirectRequestError(f"重定向次数过多：{url}")
+
+    def _get(self, url, *, referer: str | None = None, max_bytes: int | None = None):
         self.check_cancelled()
         loop = self._start()
-        operation = cancellable(self._download(url), self.check_cancelled)
+        operation = cancellable(self._download(url, referer=referer, max_bytes=max_bytes), self.check_cancelled)
         transport_errors: tuple[type[BaseException], ...] = (aiohttp.ClientError, asyncio.TimeoutError)
         if CurlRequestsError is not None:
             transport_errors = (*transport_errors, CurlRequestsError)
         try:
             return asyncio.run_coroutine_threadsafe(operation, loop).result()
+        except UnsafeUrlError:
+            raise
         except transport_errors as exc:
             is_timeout = isinstance(exc, asyncio.TimeoutError) or "timed out" in str(exc).lower()
             detail = "请求超时" if is_timeout else str(exc)
@@ -168,8 +302,8 @@ class DirectSession:
         if status >= 400:
             raise RuntimeError(f"页面返回 HTTP {status}：{url}")
 
-    def request(self, url: str, *, html: bool) -> PageDocument:
-        status, content_type, document = self._get(url)
+    def request(self, url: str, *, html: bool, referer: str | None = None, max_bytes: int | None = None) -> PageDocument:
+        status, content_type, document = self._get(url, referer=referer, max_bytes=max_bytes)
         if status in (401, 403, 429, 521) or (html and status == 503 and requires_browser(document)):
             raise PageAccessError(f"页面需要浏览器访问（HTTP {status}）：{url}")
         if not html and 400 <= status < 500 and status != 408:
@@ -181,8 +315,8 @@ class DirectSession:
             validate_resource(document.html, content_type, url)
         return document
 
-    def fetch(self, url: str, *, html: bool = True) -> tuple[bytes, str]:
-        document = self.request(url, html=html)
+    def fetch(self, url: str, *, html: bool = True, referer: str | None = None, max_bytes: int | None = None) -> tuple[bytes, str]:
+        document = self.request(url, html=html, referer=referer, max_bytes=max_bytes)
         return document.html, document.url
 
     def close(self) -> None:
@@ -196,3 +330,4 @@ class DirectSession:
             self._thread.join()
             self._loop.close()
             self._session = self._loop = self._thread = None
+            self._pinned_resolves.clear()
